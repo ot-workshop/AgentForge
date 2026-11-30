@@ -49,7 +49,11 @@ if (!o.repo) {
   process.stderr.write('usage: node tools/acceptance/index.mjs --repo <checkout> [--json]\n');
   process.exit(2);
 }
-const repo = path.resolve(o.repo);
+// `--repo` may be a symlink (the deploy root's `current` is one). Resolve it once, at
+// the entry: Node 26's `fs.cpSync` copies a top-level symlink of `repo` as a symlink,
+// and when `repo` IS that symlink the scratch copy gets a `current -> <repo>` pointing
+// back at itself, so every later scratch copy fails with EEXIST (#流水线:#15).
+const repo = fs.realpathSync(path.resolve(o.repo));
 if (!fs.existsSync(path.join(repo, 'bin', 'forge.js'))) {
   process.stderr.write(`not an AgentForge checkout: ${repo}\n`);
   process.exit(2);
