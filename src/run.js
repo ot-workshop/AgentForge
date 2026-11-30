@@ -5,7 +5,7 @@
 // orchestrator only.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync, spawn as spawnRuntime } from 'node:child_process';
+import { spawn as spawnRuntime } from 'node:child_process';
 import { EventWriter, readEvents } from './eventlog.js';
 import { acquireRunLock } from './lock.js';
 import { sha256Hex } from './chain.js';
@@ -33,7 +33,7 @@ export function recordFlowPath(flowPath, rootDir) {
   return rel.split(path.sep).join('/');
 }
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, maxRuntimeCalls, resume = null, acceptFlowChange = false }) {
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -283,7 +283,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         // Over the cap: stop here instead of calling the runtime again.
         res = { submit: null, submitError: structuredError({ code: 'E_RUNTIME_QUOTA', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'stop; raise --max-runtime-calls only deliberately', used: runtimeCalls, limit: quota } }) };
       } else {
-        res = invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, checksFile });
+        res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, checksFile, timeoutS: stageTimeoutS ?? DEFAULT_STAGE_TIMEOUT_S });
       }
       let checksShaAfter = sha256Hex(fs.readFileSync(checksFile));
       const checksWritten = checksShaAfter !== checksShaBefore;
@@ -297,8 +297,11 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         // Runner process died: exit 2, one stderr line, no error event (A5.8).
         writeWarnIfHalf(writer, runDir, id, stage);
         writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'crashed', runStartedAt: runStart.ts, drift: driftAccepted });
-        writer.append({ run_id: id, stage, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'crashed' } });
-        const err = new Error(res.stderr.trim().split('\n')[0] || 'runner crashed');
+        // Node lifecycle §2: a crash is told apart from a timeout by `code`, and
+        // its one-line reason rides on `run.end` (no `stage.end` is invented, A5.8).
+        const reason = res.stderr.trim().split('\n')[0] || 'runner crashed';
+        writer.append({ run_id: id, stage, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'crashed', code: 'E_STAGE_CRASHED', reason } });
+        const err = new Error(reason);
         // On a resumed step a crashing runner is the rerun's own failure (a block
         // error, rc=1), not the orchestrator's crash path: the command is `rerun`.
         err.exitCode = resume ? 1 : 2;
@@ -555,6 +558,7 @@ function checkResultIdOf(submit) {
   return sha256Hex(canonicalJson(body)).slice(0, 32);
 }
 
+const DEFAULT_STAGE_TIMEOUT_S = 120;
 const DEFAULT_RUNTIME_TIMEOUT_S = 120;
 const RUNTIME_EVIDENCE_URL = /\b(?:https?|ftp|wss?):\/\//i;
 
@@ -866,7 +870,7 @@ function edgeTargetFromFlow(doc, stages, events, stage, iteration, status, submi
 // A rerun entry point for `forge rerun`: resolves the original run and the resume
 // point, decides the flow-change question, then hands the walk to runLinear with the
 // resume state. Every refusal below happens before the new run directory exists.
-export async function runRerun({ rootDir, originalRunId, fromStage = null, flowPath = null, fake = null, runId = null, acceptFlowChange = false }) {
+export async function runRerun({ rootDir, originalRunId, fromStage = null, flowPath = null, fake = null, runId = null, acceptFlowChange = false, stageTimeoutS }) {
   const original = readOriginalRun(rootDir, originalRunId);
   if (original.error) return { exitCode: 1, beforeWrite: true, error: original.error, runId: null };
   const point = resumePoint(original, fromStage);
@@ -964,40 +968,68 @@ function writeContext(runDir, stage, iteration, ctx) {
   return sha256Hex(body + '\n');
 }
 
-function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs, checksFile }) {
+// Node lifecycle §1: the fake runner gets the same wall clock as the real
+// runtime (DEFAULT_STAGE_TIMEOUT_S, or --stage-timeout). It is started as its
+// own process group so the deadline can kill the whole tree; a `spawnSync` here
+// would block the orchestrator and the deadline could never fire.
+async function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs, checksFile, timeoutS }) {
   const script = path.join(rootDir, 'fixtures', 'fake-runner.js');
   if (!fs.existsSync(script)) {
     return { submit: { v: 1, status: 'ok', artifacts: [], summary: `stub ${stage}`, evidence: [{ check: 'stub', cmd: 'noop', exit: 0 }] } };
   }
-  const res = spawnSync(process.execPath, [script, stage], {
-    cwd: runDir,
-    env: { ...process.env, FORGE_FAKE: fake ?? '1', FORGE_STAGE: stage, FORGE_ITERATION: String(iteration), FORGE_EVENTS: path.join(runDir, 'events.jsonl'), FORGE_CHECKS_FILE: checksFile, FORGE_PREV_SEQ: String(prevSeqs) },
-    encoding: 'utf8',
-  });
-  if (res.status === 2) return { crash: true, stderr: res.stderr ?? '' };
-  const stdout = res.stdout ?? '';
-  if (/^EVENT /m.test(stdout)) return { illegalEvent: true };
-  const start = stdout.indexOf('{');
-  let submit;
-  try {
-    submit = JSON.parse(start >= 0 ? stdout.slice(start) : '{}');
-  } catch {
-    submit = null;
-  }
-  if (!submit || typeof submit !== 'object' || !('status' in submit)) {
-    return {
-      submitError: structuredError({
-        code: 'E_SCHEMA_INVALID',
-        severity: 'block',
-        locatable: false,
-        path: `submit`,
-        ids: [],
-        fix: { action: 'emit a Submit JSON object with status/artifacts/summary/evidence' },
-      }),
-      submit: null,
+  const timeoutErr = () => structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'stage', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise --stage-timeout', stage, timeout_s: timeoutS } });
+  return new Promise((resolve) => {
+    const child = spawnRuntime(process.execPath, [script, stage], {
+      cwd: runDir,
+      env: { ...process.env, FORGE_FAKE: fake ?? '1', FORGE_STAGE: stage, FORGE_ITERATION: String(iteration), FORGE_EVENTS: path.join(runDir, 'events.jsonl'), FORGE_CHECKS_FILE: checksFile, FORGE_PREV_SEQ: String(prevSeqs) },
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    const killTree = () => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
     };
-  }
-  return { submit };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree();
+    }, timeoutS * 1000);
+    const onSignal = () => killTree();
+    process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.removeListener('SIGINT', onSignal);
+      process.removeListener('SIGTERM', onSignal);
+      resolve(result);
+    };
+    child.on('error', () => finish({ crash: true, stderr: 'fake-runner.js could not start' }));
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    child.on('close', (code) => {
+      if (timedOut) return finish({ submitError: timeoutErr(), submit: null });
+      if (code === 2) return finish({ crash: true, stderr });
+      const start = stdout.indexOf('{');
+      let submit;
+      try {
+        submit = JSON.parse(start >= 0 ? stdout.slice(start) : '{}');
+      } catch {
+        submit = null;
+      }
+      if (/^EVENT /m.test(stdout)) return finish({ illegalEvent: true });
+      if (!submit || typeof submit !== 'object' || !('status' in submit)) {
+        return finish({
+          submitError: structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `submit`, ids: [], fix: { action: 'emit a Submit JSON object with status/artifacts/summary/evidence' } }),
+          submit: null,
+        });
+      }
+      finish({ submit });
+    });
+  });
 }
 
 // Forge roots never ship a half-written events.jsonl (A5.9). Runs here are

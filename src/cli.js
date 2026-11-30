@@ -19,8 +19,9 @@ const USAGE = `forge <command> [options]
   append --run <run_id> --event-file <jsonl>  经锁与哈希链追加事件（A5.3）
   serve [--port <n>]                          Live（/healthz /snapshot /events）
   validate <flow.yaml> [--json]          块按 FORGE_ROOT，否则流程文件所在仓库
-  run --run <run_id> --flow <path> [--runtime design] [--max-runtime-calls <n>]
-                                             （--runtime design：只有 design 阶段改用本机真运行时，
+  run --run <run_id> --flow <path> [--stage-timeout <s>] [--runtime design] [--max-runtime-calls <n>]
+                                             （--stage-timeout：每个节点的墙钟上限秒数，默认 120；
+                                               --runtime design：只有 design 阶段改用本机真运行时，
                                                会出网、会产生模型调用；不给就是原来的假执行器）
 `;
 
@@ -163,8 +164,16 @@ export async function main(argv = process.argv.slice(2)) {
             exitCode: 1,
           };
         }
+        const stageTimeout = opts['stage-timeout'] === undefined || opts['stage-timeout'] === true ? undefined : Number(opts['stage-timeout']);
+        if (stageTimeout !== undefined && (!Number.isInteger(stageTimeout) || stageTimeout < 1)) {
+          throw {
+            errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--stage-timeout', ids: [], fix: { action: 'pass a positive integer number of seconds' } })],
+            exitCode: 1,
+          };
+        }
         const res = await runLinear({
           rootDir: root(),
+          stageTimeoutS: stageTimeout,
           flowPath,
           fake: process.env.FORGE_FAKE ?? null,
           runId: opts.run && opts.run !== true ? String(opts.run) : undefined,
@@ -189,6 +198,10 @@ export async function main(argv = process.argv.slice(2)) {
         if (opts.from === true) throw usageError('--from needs a stage name');
         if (opts.flow === true) throw usageError('--flow needs a path');
         const newRunId = opts['new-run'] && opts['new-run'] !== true ? String(opts['new-run']) : null;
+        const stageTimeoutS = opts['stage-timeout'] === undefined || opts['stage-timeout'] === true ? undefined : Number(opts['stage-timeout']);
+        if (stageTimeoutS !== undefined && (!Number.isInteger(stageTimeoutS) || stageTimeoutS < 1)) {
+          throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--stage-timeout', ids: [], fix: { action: 'pass a positive integer number of seconds' } })], exitCode: 1 };
+        }
         const res = await runRerun({
           rootDir: root(),
           originalRunId,
@@ -197,6 +210,7 @@ export async function main(argv = process.argv.slice(2)) {
           fake: process.env.FORGE_FAKE ?? null,
           runId: newRunId,
           acceptFlowChange: !!opts['accept-flow-change'],
+          stageTimeoutS: stageTimeoutS,
         });
         if (res.exitCode !== 0 && res.error && (json || res.beforeWrite)) emitErrors([res.error], json);
         return res.exitCode;

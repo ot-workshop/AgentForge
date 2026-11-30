@@ -96,6 +96,7 @@ error is named once by `E_CONTRACT_MISMATCH`, not also by `E_UNBOUND_INPUT`.
 | `E_FILE_NOT_FOUND` | block | false | `{action, path}` | runtime | — |
 | `E_UNKNOWN_RUN` | block | false | `{action, available[]}` | runtime | — |
 | `E_INVALID_ARGS` | block | false | `{action}` | runtime | — |
+| `E_RUNTIME_TIMEOUT` | block | false | `{action, stage, timeout_s}` | runtime | — |
 
 ## Error-structure tests (one list, consumed by the validator unit tests)
 
@@ -121,9 +122,14 @@ a criterion for each. All four follow the v2.4 §2.3 six-key rule
   rate limit (429), or one run exceeded `--max-runtime-calls` (default: the
   number of stages); `fix` is `{action: "stop; …", used, limit}`. A run stops
   and never continues by itself.
-- `E_RUNTIME_TIMEOUT` (block, not locatable) — a stage exceeded
-  `limits.timeout_s` (default 120 s); `fix` is `{action, stage, timeout_s}` and
-  the runtime's whole process group is killed.
+- `E_RUNTIME_TIMEOUT` (block, not locatable) — **now a row of the table above**
+  (#流水线:#20, node-lifecycle §1): the wall clock of any executor node. The
+  fake runner takes it from `--stage-timeout` (default 120 s), the real runtime
+  from `limits.timeout_s` (same default); `fix` is `{action, stage, timeout_s}`
+  and the node's whole process group is killed. The run ends `failed`, rc=1.
+- `E_STAGE_CRASHED` — not a six-key error but the `run.end.payload.code` of a
+  crashed run (node-lifecycle §2, **待码表定稿**): `{status:"crashed",
+  code:"E_STAGE_CRASHED", reason:"<one line>"}`, no `stage.end` (A5.8), rc=2.
 - `E_RUNTIME_UNAVAILABLE` (block, not locatable) — the binary could not start,
   exited non-zero for another reason, or refused the task book; `fix` is
   `{action, detail}`.
