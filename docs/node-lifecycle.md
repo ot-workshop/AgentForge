@@ -1,0 +1,121 @@
+# Agent 节点生命周期规范（草案，待逐条批注）
+
+状态：**草案**。只写规范，不改代码；`src/` 一行没动。依据 `main = a43821bd`。
+来源：shangxinha 2c39c559 / 4164e015（重点=节点启停、进入、退出规范化；日志与工具调用要看得见），
+员工一号 b70e62cc（排序 1–8）、042f5d96（两条执行器路径都要写、新码标待定、放 `docs/node-lifecycle.md`）、
+a7840ff0（加第 7 条：工具调用清单）。
+
+写法：每条按模板五节写。「判定」一律是**事件序列**：判红靠复跑的用例在事件流里找不到该序列，不靠口头。
+「码」里已有码照 `docs/error-codes.md` 引用；新码写建议名并标 **（待码表定稿）**，本章不宣告它已生效。
+
+一条前提贯穿全篇：编排器是一个进程，节点是它起的一个执行器（当前两条路径见 §0），
+节点做的任何事，最终只通过**事件**被看见。所以"停下来了没有""干净不干净"都必须在事件里落成一句。
+
+码名已按 2018d9cc 裁定：超时两条路径统一用现有的 `E_RUNTIME_TIMEOUT`（`E_STAGE_TIMEOUT` 撤销）；
+中止 `E_STAGE_ABORTED`、崩溃 `E_STAGE_CRASHED` 为建议名（**待码表定稿**）。
+
+## 0. 两条执行器路径（现状，行号以 `main = a43821bd` 为准）
+
+| | 假执行器（默认，P0 验收用它） | 真运行时（`--runtime <stage>`，M2-B） |
+|---|---|---|
+| 调用 | `spawnSync(process.execPath, [fixtures/fake-runner.js, stage])` —— `src/run.js:972` | `spawn(adapter, ..., {detached:true})` —— `src/run.js:597` |
+| 时限 | **没有**：同步阻塞，挂住即整条 run 与 run 锁一起挂住 | `DEFAULT_RUNTIME_TIMEOUT_S = 120`（`src/run.js:558`），可用 AgentSpec `limits.timeout_s` 覆盖（`:576`） |
+| 到点 | — | `kill(-pid, SIGKILL)` 杀整个进程组（`:606`、`:621`），记 `E_RUNTIME_TIMEOUT`（`:626`） |
+| 崩溃 | 退出码 2 → `run.end{status:"crashed"}`，无 `stage.end`（`:297-301`） | 非 0 且无 Submit → 同样按崩溃；有 `runtimeError` 时记错误 |
+| 伪造事件 | stdout 行首 `EVENT ` → `E_ILLEGAL_STAGE_WRITE`（`:979`、`:509-520`） | 不走这条路（真运行时没有这条口子） |
+| 节点能读到的 | cwd=run 目录；环境变量含 `FORGE_EVENTS`（自己这次的事件文件，`:974`）、`FORGE_CHECKS_FILE` | cwd=run 目录；任务书经 stdin |
+| 中止 | 编排器收 SIGINT/SIGTERM → 只杀已经在跑的真运行时进程组（`:611-612`、`:621`），假执行器同步在跑时杀不到 |
+| 运行锁 | `.forge/runs/<id>/.events.lock` 目录锁，run 全程持有（`src/lock.js:12`、`src/run.js:189`） | 同左 |
+
+下面的 1–7 每一条都要**在两条路径上各判一次**，除非该条只对其中一条有意义（写明是哪条）。
+
+---
+
+### 1. 单节点时限
+
+现状：假执行器 `spawnSync` 无超时（`src/run.js:972`），一次挂住整条 run 与锁一起等；真运行时只有当它在 `--runtime <stage>` 路径上时才有 120 s 默认（`src/run.js:558`/`576`），到点杀进程组（`:606`）。
+目标：任何执行器启动的节点都有墙钟上限；未配置时有一个默认值，写 `limits.timeout_s` 则用写的；到点由编排器**按整个进程组**杀掉——**超时之后这一组的后代进程不能留下**，并把"为什么结束"写进事件。
+判定：`run.start → stage.start(s) → stage.end(failed, error.code="E_RUNTIME_TIMEOUT", payload.error.fix.timeout_s=<N>) → run.end(failed)`；到点后 `stage.start` 与 `stage.end` 之间的时间差不超过 N + 一个收尾窗口（收尾窗口另定，建议 ≤ 5 s）；**`stage.end` 之后不允许再出现该 run 的任何事件**（与 §4 同一条判定）。
+反例：节点起一个 `sleep 10` 的子进程再返回（或直接挂住），时限 1 s —— 应该判红：run 不能挂住，必须在 ~1 s 后落 `stage.end(failed, E_RUNTIME_TIMEOUT)`、以 rc=1 结束，且之后事件流不再增长。
+码：`E_RUNTIME_TIMEOUT`（两条路径同一个码，2018d9cc 裁定）；码表里加这一行时含义写成"任何执行器节点的墙钟上限"（见 `docs/error-codes.md` 的 Runtime errors 注记，尚未成为码表行）。`E_STAGE_TIMEOUT` 撤销。
+
+### 2. 四类退出分清：正常返回 / 超时 / 被中止 / 崩溃
+
+现状：正常返回 = `stage.end(payload.status)`（`:310-315`）；崩溃 = `run.end{status:"crashed"}` 且**不写** `stage.end`（`:297-301`，A5.8），`payload` 里没有码；超时只存在于真运行时路径（见 §1）；"被中止"没有实现——编排器收到 SIGINT/SIGTERM 时只杀真运行时进程组（`:611-612`），假执行器路径不杀，也不会写任何事件，run 目录里留下"进行到一半"的状态。
+目标：四类退出**各有各的事件与码**，任何两种都不能记成同一句"失败"：
+- 正常返回（无论 ok/failed）→ `stage.end`，`payload.status` ∈ `ok|failed`；
+- 超时 → `stage.end(failed)` + `payload.error.code = "E_RUNTIME_TIMEOUT"`；
+- 被中止 → 一条编排器写的 `stage.end(failed)` + `payload.error.code = "E_STAGE_ABORTED"`（并记谁、因为什么、停在哪一步）；
+- 崩溃 → `stage.end` **之前**结束，`run.end{status:"crashed", code:"E_STAGE_CRASHED", reason:"<一行>"}`，不伪造 `stage.end`（保持 A5.8）。
+判定：
+- 正常：`… → stage.end(status:ok) → …`
+- 超时：`stage.start → stage.end(failed, E_RUNTIME_TIMEOUT) → run.end(failed)`
+- 中止：`stage.start → stage.end(failed, E_STAGE_ABORTED, payload.stoppedBy) → run.end(status:"aborted", code:"E_STAGE_ABORTED")`
+- 崩溃：`stage.start → run.end(status:"crashed", code:"E_STAGE_CRASHED", reason:"<一行>")，其间没有任何 stage.end`
+"被中止"与"超时"的区分**只看 `payload.error.code`**，不看 status（两者都是 `failed`）。
+反例：把超时也写成 `run.end{status:"crashed"}`（与崩溃不分）→ 判红；把中止写成 `stage.end(status:"failed")` 但不带 `stoppedBy` 与码 → 判红；"崩溃"时补写一条 `stage.end` → 判红（违反 A5.8）；崩溃的 `run.end` 不带 `code` → 判红。
+码：超时 `E_RUNTIME_TIMEOUT`；中止 `E_STAGE_ABORTED`（待码表定稿）；崩溃 `E_STAGE_CRASHED`（待码表定稿，写进 `run.end.payload.code`，一行说明写进 `reason`）。
+页面呈现（给 shangxinha 报进度用）：记录页每一步的状态徽标必须分四色/四文案——「成功 / 失败（正文码）/ 超时 / 被中止」，崩溃在运行级单独显示「崩溃（原因）」，不能再都显示成"失败"。
+
+### 3. 中止：谁能停、停下留什么事件
+
+现状：没有用户可用的中止入口；编排器进程收到 SIGINT/SIGTERM 才会杀真运行时进程组（`src/run.js:611-612`），假执行器在同进程同步调用时收不到处理，也就没有任何事件落盘。
+目标：**只有人**能中止——一条由人触发的命令或端点（不经过 agent 代持），可以停一个正在跑的 run；停下时必须写清楚"谁、因何、停在哪一步、到哪一步为止已产出可复用的结果"。编排器收到 SIGINT/SIGTERM 属于"进程被外部杀掉"，**不算中止**（它不写中止事件，最多在下次启动时发现锁残留）。
+判定：`run.start → stage.start(s) → [人触发中止] → stage.end(failed, E_STAGE_ABORTED, payload.stoppedBy={name, at}) → run.end(status:"aborted", code:"E_STAGE_ABORTED")`；此后**不再有**任何该 run 的 `stage.start`/`stage.end`；已完成的步结果原样保留，可用 `forge rerun --run <id>` 从失败步续跑。
+反例：中止后编排器继续进入下一个 stage（多出一条 `stage.start`）→ 判红；中止不留事件、只靠退出码 → 判红；`stoppedBy.name` 由 agent 里的某个工具代填（人没出面）→ 判红；把 SIGTERM 造成的半途而废记成"被中止"→ 判红。
+码：`E_STAGE_ABORTED`（待码表定稿）；`fix` 建议 `{action:"rerun-from-here", run_id, stage}`。
+
+### 4. 残留进程：节点返回后子进程一起收，收不掉算不干净退出
+
+现状：假执行器同步且自身不派生；真运行时以 `detached:true` 起、按进程组杀（`:597`、`:606`），但**没有在正常返回之后核对进程组是否清空**；`docs/runtime-binding.md` §4 实测过"阶段返回后后代进程仍能追加事件文件"。`FORGE_EVENTS` 直接把自己这次的事件文件路径交给假执行器（`:974`）。
+目标：**返回时整个进程组必须已被收掉**——假执行器（同进程模型）下就是"不许派生"；真运行时按组杀完之后再核对一次组里没有存活成员。收不掉（仍有存活成员）就在这一步记"退出不干净"。
+判定：`stage.end` 之后**不出现任何该 run 的新事件**（后代进程已死，写不进来）；若仍出现，编排器记 `log{warn, kind:"proc-left", pids:[…]}` 并把这次退出记为不干净。`proc-left` 是"没做到"的证据，**不是合格的一半**。
+反例：节点起一个 5 s 后写文件的子进程再立刻返回 → 判红：返回后事件流仍增长、或出现 `proc-left` 都算没达标。现有实测（runtime-binding §4 第 1 条）正是这个反例。
+码：不新增错误码；"不干净"是 warn（rc 不受影响），用 warn 事件判定。是否升级为 block 待定（建议 M3 真隔离时再升）。
+
+### 5. 输入墙（第二层）：读不到本次运行的事件文件、改不了检查文件
+
+现状：检查文件 `checks.lock` 每阶段重写固定内容、阶段后比 sha，被改过就回滚并记 `E_PERMISSION_GAP`（`src/run.js:275`、`:530`，A4.4）——这是**事后**发现；事件文件本身**直接**交给节点（`FORGE_EVENTS`，`:974`），节点能读；同机同用户下节点也能读写仓库其他文件（`docs/runtime-binding.md` §4 第 2、3 条实测）。
+目标：节点只能拿到这次交给它的任务书与上一步产物；读不到自己这次运行的事件文件；检查文件对它不可写（从"事后发现"升级为"写不进"）。
+本轮**不改 `FORGE_EVENTS`**（它还要留给别的读者用）；改法是节点拿到的是只读副本或独立 cwd。这一步做不到，就在规范里记"本阶段未验"，不写成已成立。
+判定：
+- 能读：`stage.end(submit)` 正常，事件流里没有与读事件文件相关的异常；
+- 读不到：节点尝试读 `FORGE_EVENTS` 指向的文件 → 读失败（记录在 evidence 的 `exit` 或 `stderr` 摘要），编排器照常收 Submit；
+- 改不了：`stage.end` **不出现** `E_PERMISSION_GAP`，且 `checks.lock` 的 sha 在阶段前后相等。
+反例：把 `FORGE_EVENTS` 从环境里删掉、改名为只读副本 —— 节点仍能通过 cwd 找到 `events.jsonl` → 判红（"删一个变量"不算隔离，必须用只读挂载/独立 cwd 之类真手段，或显式记为未验）。
+码：不改码；`E_PERMISSION_GAP` 的判定与现状相同，只是它应当**永远不出现**（出现了说明墙没生效），也就是说验收里它出现即判红。
+
+### 6. 人开启 / 人验收
+
+现状：Flow 里 `gate` 字段已在 schema（`protocol/v1/flow-graph.json:22`），校验器只认 `human`/`human*` 并直接报 `E_GATE_NO_APPROVER`（`src/validate.js:400-402`）——即目前写人工闸门就会被拒；生成一次运行的"开启"只有 `forge run --run --flow`（`src/cli.js:104`）；没有"验收"这一动作；事件 actor 已允许 `human`（`protocol/v1/event.json:21`），但没有任何地方写它。
+目标：人用一条命令"开启"一次运行（给目标 + 验收标准）；用另一条命令"验收"这次运行，验收与否写进事件流，agent 不能代写、不能改。开启 = `forge run --goal <文本> --acceptance <引用>`（不新增只做转发的命令，2018d9cc）；验收 = `forge accept <run_id> …`。
+判定：
+- 开启：`run.start` 的 `payload` 带 `goal`/`acceptance`，且 `actor.kind:"human"`；
+- 验收：`gate.decision(actor.kind:"human", payload.decision:"pass|fail", payload.by, payload.criteriaRef)` 紧跟被验收那一步的 `stage.end` 之后、下一 `stage.start` 之前；
+- 拒绝：没带 `goal`/`acceptance` 的 run **不允许**被 `forge accept`；任何 `actor.kind != "human"` 的 `gate.decision` 与 `run.start.actor.kind != "human"` 的验收 → 判红。
+反例：让 agent 的 Submit 里写 `gate.decision: pass` 绕开人 → 判红；验收命令不查开启时登记的验收标准（自说自话通过）→ 判红；对没有 `acceptance` 的 run 执行 `forge accept` 成功 → 判红。
+码：现有 `E_GATE_NO_APPROVER` 照引用；没登记验收标准就验收 → 建议 `E_GATE_NO_CRITERIA`（待码表定稿）；agent 代写验收 → 建议 `E_GATE_NOT_HUMAN`（待码表定稿）。
+
+### 7. 节点的工具调用清单（看得见）
+
+现状：Submit 里只有 `summary` + `evidence[{check, cmd, exit}]`（`src/run.js` 的 `judgeSubmit`、`fixtures/fake-runner.js` 尾部），没有"调了哪些工具、各自参数与结果"；真有内容要等接真运行时。
+目标：每一步都带一段结构化清单：工具名、参数摘要（截断 + 密钥形状一律遮掉）、结果摘要、耗时、成功与否；空清单写空数组，不省略字段。截断长度先定 **256 字符**；字段名随 `protocol/v1/submit.json` 定（是否新增 `tools[]` 一并定）。
+判定：事件里这一步的清单与其 Submit 对得上；空清单写 `[]`（字段存在）；含密钥形状的参数在事件与日志里出现即判红。
+反例：把原文参数整段写进事件（包括 token）→ 判红。
+码：不新增错误码；遮不干净属实现缺陷，用测试钉住（`docs/error-codes.md` 的"密钥不进事件流/日志"约束在这里成为可复跑测试）。
+硬要求（员工一号 7ba1c363）：清单从第一天起就按"密钥形状一律遮掉、长度截断"写——宁可少显示也不把密钥写进事件流和日志。密钥形状的判定是**正则形状命中即判红**（`sk-`、`ghp_`、`AKIA`、`Bearer ` 之类），**只用于判定、不用于扫描仓库**。
+
+---
+
+## 附：本节结论对现有判据的影响
+
+- 不改 A4/A5 的任何判据；第 2、4、5 条是给现有行为**补**"分得清 / 看得出来"的判定。
+- 码：超时统一 `E_RUNTIME_TIMEOUT`（已有，尚未成为码表行）；中止 `E_STAGE_ABORTED`、崩溃 `E_STAGE_CRASHED`、`E_GATE_NO_CRITERIA`、`E_GATE_NOT_HUMAN` 为建议名（**待码表定稿**，本轮只做描述）；定稿后按 `docs/error-codes.md` 的规则补行、补 fixture 或 `# doc-only:`。
+
+## 落地顺序（员工一号 2018d9cc / 33edbede 排的，三步，每步一个 PR、带反例测试，不合并着推）
+
+1. **第 1 + 2 条**（单节点时限 + 四类退出分清）：假执行器路径也能被时限掐断，这是"停不下来"的根。
+2. **第 3 + 4 条**（中止 + 残留进程回收）。
+3. **第 5 + 6 + 7 条**（输入墙 + 人开启/验收命令 + 每步工具调用清单 + 运行记录页上的四种退出显示）。
+
+这一批全部用假执行器验证，不接真模型、不出网、不碰凭据（shangxinha 226c8525 / 员工一号 33edbede）；真模型接入作为"额外功能"排在后面。
