@@ -15,20 +15,21 @@ import { validateFlow } from './validate.js';
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const UI_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 
-// The deploy version the served runs belong to (#流水线:#16): the basename of what
-// `<root>/current` points at — `deploy.sh` names that directory after the merged sha.
-// Read-only, resolved once per request; "unknown" when the root has no `current`
-// (a dev checkout) rather than a guess.
+// The deploy version the served runs belong to (#流水线:#16). A deployed tree is
+// either the sha directory itself (`deploy.sh` starts `serve` from `<root>/<sha>/`) or
+// is reached through the deploy root's `current` link; both are the merged sha, so both
+// are tried, most specific first. A dev checkout (neither name is a sha) is "unknown"
+// rather than a guess.
 export function deployVersion(rootDir) {
-  const link = path.join(rootDir, 'current');
-  try {
-    const real = fs.realpathSync(link);
-    const name = path.basename(real);
-    if (name === path.basename(rootDir)) return null;
-    return name || null;
-  } catch {
-    return null;
-  }
+  const named = (p) => {
+    try {
+      const base = path.basename(fs.realpathSync(p));
+      return /^[0-9a-f]{7,40}$/i.test(base) ? base : null;
+    } catch {
+      return null;
+    }
+  };
+  return named(rootDir) ?? named(path.join(rootDir, 'current'));
 }
 
 function loadAllRuns(rootDir) {

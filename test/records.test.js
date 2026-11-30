@@ -177,13 +177,24 @@ test('#流水线:#16 实时：页面在流关闭后重连，第二次读数补�
   }
 });
 
-test('#流水线:#16 部署版本取 <root>/current 的目录名，没有 current 时是未知', () => {
-  const base = root();
-  assert.equal(deployVersion(base), null);
-  const target = path.join(path.dirname(base), 'd0a1df26b278f56129439864a6f1d33e32a84591');
-  fs.mkdirSync(target, { recursive: true });
-  fs.symlinkSync(target, path.join(base, 'current'));
-  assert.equal(deployVersion(base), 'd0a1df26b278f56129439864a6f1d33e32a84591');
+test('#流水线:#16 部署版本：服务根自己就是 sha 目录（真实部署）与经 current 指向（部署根）都取 sha，开发检出为未知', () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-deploy-'));
+  const sha = 'd0a1df26b278f56129439864a6f1d33e32a84591';
+  // deploy.sh starts `serve` from <root>/<sha>/: no `current` inside it.
+  const shaDir = path.join(parent, sha);
+  fs.mkdirSync(shaDir, { recursive: true });
+  assert.equal(deployVersion(shaDir), sha);
+  // The deploy root: `<root>/current -> <root>/<sha>`.
+  const root = path.join(parent, 'root');
+  fs.mkdirSync(root, { recursive: true });
+  fs.symlinkSync(shaDir, path.join(root, 'current'));
+  assert.equal(deployVersion(root), sha);
+  // A dev checkout: neither the directory nor `current` is a sha.
+  const dev = path.join(parent, 'checkout');
+  fs.mkdirSync(dev, { recursive: true });
+  assert.equal(deployVersion(dev), null);
+  fs.mkdirSync(path.join(dev, 'current'));
+  assert.equal(deployVersion(dev), null);
 });
 
 test('#流水线:#16 /ui /snapshot /events 的行为不变', async () => {
