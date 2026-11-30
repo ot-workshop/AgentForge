@@ -46,3 +46,20 @@ textarea { font: 12px/1.4 ui-monospace, monospace; min-height: 56px; }
 button.danger { color: #b91c1c; }
 .row { display: flex; gap: 6px; margin-top: 8px; }
 .row button { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid #c4cad2; border-radius: 5px; background: #fff; cursor: pointer; }
+
+/* Execution progress (#流水线:#17): the node's cell in the selected run. The colour
+   only mirrors `/snapshot`'s `status` word; the badge text is the server's `key`. */
+.node.run-pending { border-style: dashed; }
+.node.run-running { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,.18); }
+.node.run-ok      { border-color: #15803d; box-shadow: 0 0 0 2px rgba(21,128,61,.18); }
+.node.run-failed  { border-color: #b91c1c; box-shadow: 0 0 0 2px rgba(185,28,28,.2); }
+.node .badge.run { background: #6b7280; }
+.node .badge.run.pending { background: #9ca3af; }
+.node .badge.run.running { background: #2563eb; }
+.node .badge.run.ok      { background: #15803d; }
+.node .badge.run.failed  { background: #b91c1c; }
+#run-info .rounds { margin: .2rem 0 0; padding-left: 1.1rem; font-size: 12px; }
+#run-info .rounds li.status-ok { color: #15803d; }
+#run-info .rounds li.status-failed { color: #b91c1c; }
+#run-info .rounds li.status-running { color: #2563eb; }
+#run-info p.run-end { margin: .3rem 0; font-weight: 600; }

@@ -3,6 +3,8 @@
 // orchestrator; validation goes through the repository's own validator
 // (`forge serve` -> POST /validate, or `./bin/forge.js validate <file>`).
 import { emptyFlow, parseFlow, exportFlow, semantics } from './flow-yaml.js';
+// Pure progress rules (no DOM): tested by node --test in test/canvas-live.test.js.
+import { pickRun, cellForNode, statusClass, endLine, failureNote, mergeEvents, roundLines } from './canvas-live.js';
 
 const NODE_W = 190;
 const NODE_H = 60;
@@ -21,7 +23,18 @@ const state = {
   warnings: [],
   linking: null, // { from, x, y }
   nextId: 1,
+  // Read-only execution progress (#流水线:#17). Cells come from `/snapshot` verbatim;
+  // the page never derives a status. `runs` is in `/snapshot` order.
+  runs: [],
+  runId: null,
+  cells: [], // runs[].stages[] of `runId`, as /snapshot gave them
+  runEnd: null, // the run's run.end projection, when it has ended
+  lastSeq: 0,
+  liveTimer: null,
+  liveSource: null,
 };
+
+const STATUS_LABEL = { pending: '未开始', running: '运行中', ok: '成功', failed: '失败' };
 
 // ---------- small helpers ----------
 function say(text, isErr = false) {
@@ -155,6 +168,7 @@ function render() {
   renderNodes();
   renderEdges();
   renderInspector();
+  renderProgressPanel();
 }
 
 function renderNodes() {
@@ -168,6 +182,16 @@ function renderNodes() {
     const head = elt('header');
     head.append(elt('span', 'id', n.id));
     if (state.flow.entry === n.id) head.append(elt('span', 'badge entry', 'entry'));
+    const prog = runCellFor(n.id);
+    if (prog) {
+      // The marker is the node's cell in the selected run: `key` and `status` are the
+      // server's words, only the colour class is the page's.
+      node.classList.add('run', `run-${statusClass(prog.cell.status)}`);
+      node.dataset.runKey = prog.cell.key;
+      const b = elt('span', `badge run ${statusClass(prog.cell.status)}`, `${prog.cell.key}·${prog.cell.status}`);
+      b.title = prog.reason;
+      head.append(b);
+    }
     node.append(head);
     node.append(elt('div', 'body', n.uses || '（未选块）'));
     const pin = elt('div', 'port in');
@@ -191,6 +215,136 @@ function renderNodes() {
       startDrag(e, id, node);
     });
   }
+}
+
+// ---------- execution progress (read-only, #流水线:#17) ----------
+// "The node's current round" is the cell with the highest iteration for the node's id
+// in the selected run; every round of it stays visible in the inspector. Nothing here
+// decides a status: `pending/running/ok/failed` is `/snapshot`'s word for the cell.
+function runCellFor(nodeId) {
+  const cell = cellForNode(state.cells, nodeId);
+  if (!cell) return null;
+  const note = failureNote(cell.status, state.runEnd?.payload);
+  let reason = `key=${cell.key} status=${cell.status} lastSeq=${cell.lastSeq}（来自 /snapshot runs[].stages[]）`;
+  if (note) reason += `\n${note}`;
+  return { cell, reason };
+}
+
+function runEndText() {
+  if (!state.runId) return '';
+  return endLine(state.runEnd?.payload ?? null);
+}
+
+function stopLive() {
+  if (state.liveTimer) clearTimeout(state.liveTimer);
+  if (state.liveSource) state.liveSource.close();
+  state.liveTimer = null;
+  state.liveSource = null;
+}
+
+function foldEvents(events) {
+  const next = mergeEvents({ lastSeq: state.lastSeq, runEnd: state.runEnd }, events);
+  state.lastSeq = next.lastSeq;
+  state.runEnd = next.runEnd;
+}
+
+// One tick = `/snapshot` (cells are the status source) + `/events?since=lastSeq` (the
+// run.end and the seq the page has reached). `/events` closes an empty result set at
+// once (A2.4b), so a closed stream is a tick, not an error: the next tick carries the
+// page's last seq. Same shape as the records page (#流水线:#16).
+const LIVE_TICK_MS = 2000;
+
+async function liveTick() {
+  const id = state.runId;
+  if (!id) return;
+  try {
+    const r = await fetch('/snapshot', { headers: { Accept: 'application/json' } });
+    if (r.ok) {
+      const snap = await r.json();
+      if (state.runId !== id) return;
+      state.runs = snap.runs ?? [];
+      const run = state.runs.find((x) => x.run_id === id);
+      if (run) state.cells = run.stages ?? [];
+    }
+    const ev = await fetch(`/events?run=${encodeURIComponent(id)}&since=${state.lastSeq}`, { headers: { Accept: 'text/event-stream' } });
+    if (ev.ok) {
+      const text = await ev.text();
+      const events = text.split('\n\n').filter(Boolean).map((f) => JSON.parse(f.replace(/^data: /, '')));
+      foldEvents(events);
+    }
+  } catch {
+    /* a failed tick leaves the last status on screen; the next tick retries */
+  }
+  if (state.runId !== id) return;
+  render();
+  if (state.runId && !state.runEnd) {
+    state.liveTimer = setTimeout(liveTick, LIVE_TICK_MS);
+    // A tab stays awake because it has other work; a headless check must be able to
+    // end while the tick is pending, so only the pending timer is unref'd.
+    state.liveTimer?.unref?.();
+  }
+}
+
+async function selectRun(id) {
+  stopLive();
+  state.runId = id || null;
+  state.runEnd = null;
+  state.lastSeq = 0;
+  state.cells = [];
+  if (!id) {
+    render();
+    return;
+  }
+  const r = await fetch('/snapshot', { headers: { Accept: 'application/json' } });
+  if (r.ok) {
+    const snap = await r.json();
+    state.runs = snap.runs ?? [];
+    const run = state.runs.find((x) => x.run_id === id);
+    if (run) state.cells = run.stages ?? [];
+  }
+  await liveTick();
+}
+
+async function loadRuns() {
+  try {
+    const r = await fetch('/snapshot', { headers: { Accept: 'application/json' } });
+    if (!r.ok) return;
+    const snap = await r.json();
+    state.runs = snap.runs ?? [];
+  } catch {
+    state.runs = [];
+  }
+}
+
+function renderProgressPanel() {
+  const sel = el('run-select');
+  if (!sel) return;
+  sel.replaceChildren();
+  sel.append(new Option('（不看运行）', ''));
+  for (const r of state.runs) sel.append(new Option(`${r.run_id}${r.run_started_at ? ` · ${r.run_started_at}` : ''}`, r.run_id));
+  sel.value = state.runId ?? '';
+  const info = el('run-info');
+  if (!info) return;
+  info.replaceChildren();
+  if (!state.runId) {
+    info.append(elt('p', 'muted', '选一次运行后，节点上会显示它的状态；状态来自 /snapshot，页面不推算。'));
+    return;
+  }
+  info.append(elt('p', `run-end ${state.runEnd?.payload?.status ?? 'running'}`, runEndText()));
+  const rounds = elt('ul', 'rounds');
+  for (const r of roundLines(state.cells)) {
+    const li = elt('li', `status-${statusClass(r.status)}`, `${r.key} · ${r.status} · lastSeq ${r.lastSeq}`);
+    li.dataset.key = r.key;
+    rounds.append(li);
+  }
+  if (!roundLines(state.cells).length) rounds.append(elt('li', 'muted', '这次运行还没有阶段。'));
+  info.append(rounds);
+}
+
+function startLive() {
+  if (!state.runId) return;
+  state.liveTimer = setTimeout(liveTick, LIVE_TICK_MS);
+  state.liveTimer?.unref?.();
 }
 
 function startDrag(e, id, node) {
@@ -355,6 +509,18 @@ function renderNodeInspector(box, n) {
     render();
   });
   box.append(field('节点 id', nid));
+  if (state.runId) {
+    const mine = state.cells.filter((c) => c.stage === n.id);
+    if (mine.length) {
+      const ul = elt('ul', 'rounds node-rounds');
+      for (const c of mine) {
+        const li = elt('li', `status-${c.status}`, `${c.key} · ${c.status} · lastSeq ${c.lastSeq}`);
+        li.dataset.key = c.key;
+        ul.append(li);
+      }
+      box.append(elt('p', 'muted', `这次运行（${state.runId}）里这个节点的各轮：`), ul);
+    }
+  }
   const uses = document.createElement('select');
   uses.append(new Option('（未选块）', ''));
   for (const b of state.blocks) uses.append(new Option(b.ref, b.ref));
@@ -681,6 +847,19 @@ function highlightErrors(errs) {
     if (opt?.dataset.yaml) openText(opt.dataset.yaml, opt.dataset.file);
   });
   render();
+  if (srv) {
+    await loadRuns();
+    const pick = new URL(location.href).searchParams.get('run');
+    const wanted = pickRun(state.runs, pick);
+    const selRun = el('run-select');
+    if (selRun) {
+      selRun.addEventListener('change', () => selectRun(selRun.value || null));
+      // A run in the URL survives a reload; a pick does not need to.
+      location.hash = '';
+    }
+    await selectRun(wanted);
+    startLive();
+  }
   // Read-only hooks for the headless self-check (no server-side equivalent):
   // open a flow, add blocks, connect, export.
   window.__canvas = {
@@ -700,5 +879,11 @@ function highlightErrors(errs) {
     setText: (value) => {
       output.textContent = String(value);
     },
+    // #流水线:#17: the same read-only surface the page uses, for the headless check.
+    selectRun,
+    runCellFor,
+    runEndText,
+    loadRuns,
+    liveTick,
   };
 })();
