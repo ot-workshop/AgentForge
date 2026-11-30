@@ -7,6 +7,8 @@ One read-only entry point that judges the five final-stage standards
 ```sh
 node tools/acceptance/index.mjs --repo <checkout>          # human-readable
 node tools/acceptance/index.mjs --repo <checkout> --json   # machine-readable
+# `--repo` may be a symlink (the deploy root's `current` is one): the entry resolves it
+# once with realpath, so `--repo <deploy root>/current` judges the real checkout.
 AF_REPO=<checkout> node --test --test-timeout=120000 tools/acceptance/test/   # the suite's own red probes (slow, see below)
 ```
 

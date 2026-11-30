@@ -74,6 +74,10 @@ export function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+// A recursive copy keeps top-level symlinks as symlinks (Node 26). If `src` is a
+// symlink to the checkout itself (`current`), the copy carries a link back to the
+// original and a second copy of the copy fails with EEXIST; callers pass the
+// realpath'd checkout (index.mjs resolves `--repo` once), so do not rely on this.
 export function copyDir(src, dst) {
   fs.cpSync(src, dst, { recursive: true });
 }
