@@ -1,0 +1,14 @@
+body { font: 14px/1.5 system-ui, sans-serif; margin: 0; padding: 1.2rem 1.6rem; color: #1b1f23; }
+header h1 { margin: 0 0 .3rem; font-size: 1.4rem; }
+.version { margin: 0; color: #555; }
+.hint { color: #666; font-size: .9rem; }
+table { border-collapse: collapse; width: 100%; margin: .6rem 0 1rem; }
+th, td { text-align: left; padding: .25rem .5rem; border-bottom: 1px solid #e3e6ea; vertical-align: top; }
+th { color: #555; font-weight: 600; font-size: .85rem; }
+tr.running td { background: #f4f9ff; }
+tr.failed td { background: #fff6f6; }
+.status-ok { color: #146c2e; } .status-failed { color: #b3261e; } .status-running { color: #0b57d0; }
+.seq { font-family: ui-monospace, monospace; color: #0b57d0; cursor: help; }
+ol#timeline { padding-left: 1.4rem; }
+ol#timeline li { margin: .1rem 0; }
+.raw { font-family: ui-monospace, monospace; font-size: .8rem; color: #444; white-space: pre-wrap; }
