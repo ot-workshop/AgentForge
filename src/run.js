@@ -5,7 +5,7 @@
 // orchestrator only.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync, spawn as spawnRuntime } from 'node:child_process';
+import { spawn as spawnRuntime } from 'node:child_process';
 import { EventWriter, readEvents } from './eventlog.js';
 import { acquireRunLock } from './lock.js';
 import { sha256Hex } from './chain.js';
