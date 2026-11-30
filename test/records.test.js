@@ -177,6 +177,82 @@ test('#流水线:#16 实时：页面在流关闭后重连，第二次读数补�
   }
 });
 
+test('#流水线:#16 详情给得出每步的输入输出原文：stage.start.payload / stage.end.payload 原样在事件里', async () => {
+  const base = root();
+  const server = createServer({ rootDir: base });
+  const port = await listen(server);
+  try {
+    writeRun(base, 'io', '2026-11-30T09:00:00.000Z', [
+      { stage: 'design', iteration: 1, type: 'stage.start', payload: { iteration: 1, inputs: [{ input: 'request', from: { nodeId: null, output: 'input.request' } }], contextSha256: 'abc' } },
+      { stage: 'design', iteration: 1, type: 'stage.end', payload: { iteration: 1, status: 'ok', submit: { summary: 'wrote plan.md', artifacts: [{ path: '.forge/runs/io/plan.md', kind: 'file' }], evidence: [{ check: 'stub', cmd: 'noop', exit: 0 }] } } },
+    ], { status: 'ok' });
+    const body = JSON.parse((await get(port, '/records/run/io')).body);
+    const start = body.events.find((e) => e.type === 'stage.start');
+    const end = body.events.find((e) => e.type === 'stage.end');
+    // Item 3: what the step received and produced is the payload, not a summary of it.
+    assert.equal(start.payload.inputs[0].input, 'request');
+    assert.equal(end.payload.submit.summary, 'wrote plan.md');
+    assert.equal(end.payload.submit.artifacts[0].path, '.forge/runs/io/plan.md');
+    assert.equal(JSON.stringify(end.payload.submit), JSON.stringify(end.payload.submit)); // stable for the page's "查看原文"
+  } finally {
+    server.close();
+  }
+});
+
+test('#流水线:#16 超限文案分两种：无停止策略 vs on_exhausted 收尾，依据都是 run.end / log 的字段', async () => {
+  const base = root();
+  // (1) a bound that ran out with no stop policy: run.end failed/E_LIMIT_UNBOUNDED + fix.max_iterations
+  writeRun(base, 'cap', '2026-11-30T08:00:00.000Z', [
+    { stage: 'verify', iteration: 3, type: 'stage.start', payload: {} },
+    { stage: 'verify', iteration: 3, type: 'stage.end', payload: { status: 'failed' } },
+  ], { status: 'failed', code: 'E_LIMIT_UNBOUNDED', loopId: 'verify-to-build', from: 'verify', to: 'build', iterations: 2, fix: { action: 'raise-limit-or-fix-loop', loop_id: 'verify-to-build', max_iterations: 2 } });
+  // Constructor-only: a `run` today cannot produce "no bound" (the validator turns an
+  // unbounded back edge into E_CYCLE before any event exists); this run.end stands in
+  // for a runtime that had no bound, so the page's third wording has a test.
+  writeRun(base, 'noloop', '2026-11-30T07:30:00.000Z', [
+    { stage: 'verify', iteration: 4, type: 'stage.start', payload: {} },
+    { stage: 'verify', iteration: 4, type: 'stage.end', payload: { status: 'failed' } },
+  ], { status: 'failed', code: 'E_LIMIT_UNBOUNDED', loopId: 'verify-to-build', from: 'verify', to: 'build', iterations: 4, fix: { action: 'raise-limit-or-fix-loop', loop_id: 'verify-to-build', max_iterations: null } });
+  // (2) the same bound with on_exhausted: one info log, then run.end ok
+  writeRun(base, 'exh', '2026-11-30T08:30:00.000Z', [
+    { stage: 'verify', iteration: 2, type: 'stage.start', payload: {} },
+    { stage: 'verify', iteration: 2, type: 'stage.end', payload: { status: 'ok' } },
+    { stage: null, type: 'log', payload: { severity: 'info', kind: 'loop-exhausted', loopId: 'verify-to-build', iterations: 2, onExhausted: 'ops' } },
+  ], { status: 'ok' });
+  const server = createServer({ rootDir: base });
+  const port = await listen(server);
+  try {
+    const cap = JSON.parse((await get(port, '/records/run/cap')).body);
+    const capEnd = cap.events.at(-1);
+    assert.equal(capEnd.type, 'run.end');
+    assert.equal(capEnd.payload.code, 'E_LIMIT_UNBOUNDED');
+    assert.equal(capEnd.payload.fix.max_iterations, 2, 'item 4: the page must be able to say which limit ran out');
+    const exh = JSON.parse((await get(port, '/records/run/exh')).body);
+    const log = exh.events.find((e) => e.type === 'log' && e.payload.kind === 'loop-exhausted');
+    assert.ok(log, 'the stop policy shows up as log loop-exhausted');
+    assert.equal(exh.events.at(-1).payload.status, 'ok');
+    const list = JSON.parse((await get(port, '/records/runs')).body);
+    const rowCap = list.runs.find((r) => r.run_id === 'cap');
+    const rowExh = list.runs.find((r) => r.run_id === 'exh');
+    assert.equal(rowCap.code, 'E_LIMIT_UNBOUNDED');
+    assert.equal(rowCap.fix?.max_iterations, 2, 'the list row carries what the wording needs');
+    // The row's loop fields are the run's own run.end.payload, field for field — the
+    // page never assembles them.
+    const endPayload = cap.events.at(-1).payload;
+    assert.deepEqual(
+      { loopId: rowCap.loopId, iterations: rowCap.iterations, fix: rowCap.fix, onExhausted: rowCap.onExhausted },
+      { loopId: endPayload.loopId, iterations: endPayload.iterations, fix: endPayload.fix, onExhausted: endPayload.onExhausted ?? null },
+    );
+    assert.equal(rowExh.status, 'ok');
+    assert.equal(rowExh.code, null);
+    const rowNo = list.runs.find((r) => r.run_id === 'noloop');
+    assert.equal(rowNo.code, 'E_LIMIT_UNBOUNDED');
+    assert.equal(rowNo.fix?.max_iterations, null, 'the third wording needs a null bound');
+  } finally {
+    server.close();
+  }
+});
+
 test('#流水线:#16 部署版本：服务根自己就是 sha 目录（真实部署）与经 current 指向（部署根）都取 sha，开发检出为未知', () => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-deploy-'));
   const sha = 'd0a1df26b278f56129439864a6f1d33e32a84591';

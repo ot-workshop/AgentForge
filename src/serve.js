@@ -160,7 +160,21 @@ export function recordList(rootDir, limit = RECORDS_LIMIT) {
     const end = [...events].reverse().find((e) => e.type === 'run.end') ?? null;
     const status = end ? (end.payload?.status ?? 'ended') : 'running';
     const startTs = r.run_started_at ?? started.get(r.run_id) ?? manifestStart(rootDir, r.run_id);
-    return { run_id: r.run_id, run_started_at: startTs, status, code: end?.payload?.code ?? null, lastSeq: r.lastSeq, cells: r.stages.length };
+    // The failure wording needs the loop's fields too (item 4): the loop id, how often
+    // it ran and the bound it hit, straight from run.end.payload — nothing derived.
+    const p = end?.payload ?? {};
+    return {
+      run_id: r.run_id,
+      run_started_at: startTs,
+      status,
+      code: p.code ?? null,
+      loopId: p.loopId ?? null,
+      iterations: p.iterations ?? null,
+      fix: p.fix ?? null,
+      onExhausted: p.onExhausted ?? null,
+      lastSeq: r.lastSeq,
+      cells: r.stages.length,
+    };
   });
   runs.sort((a, b) => String(b.run_started_at ?? '').localeCompare(String(a.run_started_at ?? '')));
   return { runs: runs.slice(0, limit) };
