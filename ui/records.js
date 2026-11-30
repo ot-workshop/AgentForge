@@ -15,13 +15,45 @@
   }
 
   // "为什么失败" comes from the run's own run.end payload, never from inferred state.
-  function endText(end) {
+  // The run's own ending, word for word from `run.end.payload` (#流水线:#16 item 4):
+  // `E_LIMIT_UNBOUNDED` is the one code that says which loop and which stop it hit, so
+  // the two shapes it can take are told apart by the fields present, never by guessing:
+  //   failed + E_LIMIT_UNBOUNDED            <- the loop had a bound and ran out, no stop
+  //   ok     + info log loop-exhausted      <- the loop had a bound and took on_exhausted
+  //   failed + fix.max_iterations == null   <- the loop never had a bound
+  function endText(end, events = []) {
     if (!end) return { label: '进行中', cls: 'running' };
     const p = end.payload ?? {};
-    if (p.status === 'ok') return { label: '成功', cls: 'ok' };
-    if (p.code === 'E_LIMIT_UNBOUNDED') return { label: '失败：达到循环上限，已按停止策略收尾', cls: 'failed', code: p.code };
-    if (p.status === 'failed') return { label: '失败', cls: 'failed', code: p.code ?? null };
+    if (p.code === 'E_LIMIT_UNBOUNDED') {
+      const loop = p.loopId ? `循环 ${p.loopId}` : '循环';
+      const limit = p.fix?.max_iterations;
+      if (limit == null) return { label: `失败：${loop} 未设上限`, cls: 'failed', code: p.code, detail: 'run.end.payload.fix.max_iterations 为空' };
+      return {
+        label: `失败：${loop} 已达到上限（${limit} 次）且没有停止策略`,
+        cls: 'failed',
+        code: p.code,
+        detail: `run.end.payload: iterations=${p.iterations ?? '?'} / fix.max_iterations=${limit} / fix.action=${p.fix?.action ?? '?'}`,
+      };
+    }
+    if (p.status === 'ok') {
+      const log = [...events].reverse().find((e) => e.type === 'log' && e.payload?.kind === 'loop-exhausted');
+      if (log) return { label: `达到次数上限（${log.payload.iterations} 次），已按停止策略收尾（${log.payload.onExhausted}）`, cls: 'ok', code: null, detail: 'run.end.payload.status=ok，前一事件是 log loop-exhausted' };
+      return { label: '成功', cls: 'ok' };
+    }
+    if (p.status === 'failed') return { label: '失败', cls: 'failed', code: p.code ?? null, detail: p.code ? null : 'run.end.payload.status=failed（无 code）' };
     return { label: p.status ?? '已结束', cls: '', code: p.code ?? null };
+  }
+
+  // One `stage.start`/`stage.end` pair as the page shows it: the payloads verbatim
+  // (#流水线:#16 item 3). Long values are not cut: the cell shows a short digest with a
+  // "查看原文" toggle that reveals the exact event payload.
+  function digest(obj) {
+    const s = JSON.stringify(obj ?? {});
+    return s.length > 120 ? `${s.slice(0, 120)}… (${s.length} 字符)` : s;
+  }
+
+  function details(text) {
+    return `<details><summary>查看原文</summary><pre class="raw">${esc(text)}</pre></details>`;
   }
 
   async function showList() {
@@ -33,7 +65,7 @@
     const tbody = $('runs').querySelector('tbody');
     tbody.innerHTML = '';
     for (const run of rows) {
-      const t = endText(run.status === 'running' ? null : { payload: { status: run.status, code: run.code } });
+      const t = endText(run.status === 'running' ? null : { payload: { status: run.status, code: run.code, loopId: run.loopId, iterations: run.iterations, fix: run.fix } });
       const tr = document.createElement('tr');
       tr.className = run.status === 'running' ? 'running' : t.cls === 'failed' ? 'failed' : '';
       tr.innerHTML = `<td>${esc(run.run_started_at ?? '未知')}</td>` +
@@ -50,14 +82,29 @@
     if (wanted) showDetail(wanted);
   }
 
+  // The events of one cell, in seq order. `stage.start` and `stage.end` are the only
+  // two events the server writes for it; their payloads are shown as they are.
+  function cellEvents(c) {
+    return [...state.events.values()].filter((e) => e.stage === c.stage && e.iteration === c.iteration).sort((a, b) => a.seq - b.seq);
+  }
+
   function renderCells(cells) {
     const tbody = $('steps').querySelector('tbody');
     tbody.innerHTML = '';
     for (const c of cells) {
+      const evs = cellEvents(c);
+      const start = evs.find((e) => e.type === 'stage.start');
+      const end = [...evs].reverse().find((e) => e.type === 'stage.end');
+      const io = (ev) => {
+        if (!ev) return '<span class="muted">（还没有这条事件）</span>';
+        const text = JSON.stringify(ev.payload ?? {}, null, 0);
+        return `<span class="seq" title="${esc(text)}">#${esc(ev.seq)}</span> <span class="raw">${esc(digest(ev.payload))}</span> ${details(JSON.stringify(ev.payload ?? {}, null, 2))}`;
+      };
       const tr = document.createElement('tr');
       tr.innerHTML = `<td>${esc(c.stage)}</td><td>@${esc(c.iteration)}</td>` +
         `<td class="status-${esc(c.status)}">${esc(c.status)}</td>` +
-        `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>`;
+        `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>` +
+        `<td>${io(start)}</td><td>${io(end)}</td>`;
       tbody.appendChild(tr);
     }
   }
@@ -196,8 +243,9 @@
     renderCells(state.cells);
     renderTimeline();
     const end = [...state.events.values()].find((e) => e.type === 'run.end');
-    const t = endText(end);
+    const t = endText(end, [...state.events.values()]);
     $('detail-state').textContent = end ? `${t.label}${t.code ? ` · ${t.code}` : ''}` : '进行中（实时更新）';
+    $('detail-why').textContent = end && t.detail ? `依据：${t.detail}` : '';
     if (!end) connectLive(runId);
   }
 
