@@ -339,11 +339,18 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         const used = gotoCount.get(loopId) ?? 0;
         const limit = Number.isInteger(taken.edge.max_iterations) && taken.edge.max_iterations > 0 ? taken.edge.max_iterations : null;
         if (limit == null) {
-          // The validator refuses a back edge without a positive bound (E_LIMIT_UNBOUNDED),
-          // so `run` never sees one; refuse rather than invent a bound.
-          const err = structuredError({ code: 'E_LIMIT_UNBOUNDED', severity: 'block', locatable: false, path: `flows/${flowRecord}#${loopId}`, ids: [taken.edge.from, taken.edge.to], fix: { action: 'raise-limit-or-fix-loop', loop_id: loopId, max_iterations: null } });
+          // The validator refuses a back edge without a positive bound (E_CYCLE), so
+          // `run` never sees one on its own. A rerun with `--accept-flow-change` can:
+          // the edit may have left the flow as a shape that no longer walks (员工一号
+          // 09b72e0f). That is an edge with no bound at all, not a bound that ran out:
+          // `loopId` repeats the edge's own declared id — or stays `null` when the
+          // edge has none; a synthesized `from->to` would read as a real loop. And
+          // `iterations` = the goto count the walk really made through this edge.
+          const edgeId = taken.edge.id ?? null;
+          const edgePath = edgeId ?? `${taken.edge.from}->${taken.edge.to}`;
+          const err = structuredError({ code: 'E_LIMIT_UNBOUNDED', severity: 'block', locatable: false, path: `flows/${flowRecord}#${edgePath}`, ids: [taken.edge.from, taken.edge.to], fix: { action: 'raise-limit-or-fix-loop', loop_id: edgeId, max_iterations: null } });
           writeWarnIfHalf(writer, runDir, id, stage);
-          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: err.code, loopId, from: taken.edge.from, to: taken.edge.to, iterations: used, fix: err.fix } });
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: err.code, loopId: edgeId, from: taken.edge.from, to: taken.edge.to, iterations: used, fix: err.fix } });
           writer.sync();
           writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
           return { exitCode: 1, runId: id, error: err };

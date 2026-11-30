@@ -131,10 +131,15 @@ test('#流水线:#18 单独 E_MISSING_EXIT 必须拒；E_MISSING_EXIT 随 E_CYCL
   assert.ok(['E_UNKNOWN_REF', 'E_UNBOUND_INPUT', 'E_CONTRACT_MISMATCH'].includes(refCode), refCode);
   assert.ok(!RERUN_ACCEPTABLE_CODES.has(refCode));
   assert.ok(!fs.existsSync(path.join(root, '.forge', 'runs', 'refused')));
-  // 单独 E_MISSING_EXIT 的端到端：走 CLI `validate` 证明形状（有界回边不算环 → 只报出口）；
-  // rerun 端到端在下面用"同一 flow 文件 + `--accept-flow-change`"跑，见注释。
-  const only = path.join(root, 'flows/only-exit.yaml');
-  fs.writeFileSync(only, `id: only-missing-exit-3
+});
+
+// The two shapes 员工一号 e7269597 gave, end to end through `rerun --accept-flow-change`:
+//   - a BOUNDED back edge (verify -> build, max_iterations: 2) is not counted as a cycle,
+//     but the graph still has no terminal node: `validate` reports E_MISSING_EXIT alone.
+//     Alone it means "this flow really has no exit" — refused, and no run dir is made.
+//   - a self loop (build -> build, no bound) reports E_MISSING_EXIT + E_CYCLE: the exit
+//     complaint rides along with the tolerated shape code, so the rerun starts.
+const ONLY_MISSING_EXIT = `id: only-missing-exit-3
 version: 1
 entry: design
 nodes:
@@ -151,15 +156,108 @@ edges:
     to: build
   - from: build
     to: verify
-  - from: verify
+  - id: back
+    from: verify
     to: build
-    on:
-      from: check.result
-      status: fail
     max_iterations: 2
-`);
+`;
+const SELF_LOOP = `id: self-loop-no-limit
+version: 1
+entry: design
+nodes:
+  - id: design
+    uses: block:design@1
+    with:
+      request: "{{input.request}}"
+  - id: build
+    uses: block:build@1
+edges:
+  - from: design
+    to: build
+  - id: self
+    from: build
+    to: build
+`;
+
+test('#流水线:#18 单独 E_MISSING_EXIT（有界回边、无出口）端到端被拒：rc=1 且不建 run 目录', () => {
+  const root = project_();
+  assert.equal(forge(root, ['run', '--run', 'm0', '--flow', 'flows/main.yaml'], 'fail-build').status, 1);
+  fs.writeFileSync(path.join(root, 'flows/only-exit.yaml'), ONLY_MISSING_EXIT);
   const v = forge(root, ['validate', 'flows/only-exit.yaml', '--json']);
-  assert.deepEqual(JSON.parse(v.stdout).errors.map((e) => e.code), ['E_MISSING_EXIT'], 'the shape 员工一号 gave');
+  assert.deepEqual(JSON.parse(v.stdout).errors.map((e) => e.code), ['E_MISSING_EXIT'], 'the shape alone, as given');
+  const before = fs.readdirSync(path.join(root, '.forge', 'runs')).sort();
+  const r = forge(root, ['rerun', '--run', 'm0', '--new-run', 'refused', '--flow', 'flows/only-exit.yaml', '--accept-flow-change', '--json']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).errors.map((e) => e.code), ['E_MISSING_EXIT']);
+  assert.deepEqual(fs.readdirSync(path.join(root, '.forge', 'runs')).sort(), before, 'no run dir for the refused rerun');
+});
+
+test('#流水线:#18 E_MISSING_EXIT 与 E_CYCLE 同报（build->build 自环）在 --accept-flow-change 下放行', () => {
+  const root = project_();
+  assert.equal(forge(root, ['run', '--run', 'l0', '--flow', 'flows/main.yaml'], 'fail-build').status, 1);
+  fs.writeFileSync(path.join(root, 'flows/self.yaml'), SELF_LOOP);
+  const v = forge(root, ['validate', 'flows/self.yaml', '--json']);
+  assert.deepEqual(JSON.parse(v.stdout).errors.map((e) => e.code).sort(), ['E_CYCLE', 'E_MISSING_EXIT'], 'both reported together');
+  const r = forge(root, ['rerun', '--run', 'l0', '--new-run', 'tolerated', '--flow', 'flows/self.yaml', '--accept-flow-change', '--json']);
+  // Tolerated means the walk may start, not that the self loop is walkable: it has
+  // no bound, so the walk takes build@1 once and stops at that edge with the
+  // unbounded-edge ending (the edge's own declared id `self`, 0 gotos). What is
+  // asserted here is that this shape is NOT refused up front for E_MISSING_EXIT.
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const errCode = JSON.parse(r.stdout).errors[0].code;
+  assert.notEqual(errCode, 'E_MISSING_EXIT', 'the exit complaint rode along with E_CYCLE');
+  assert.notEqual(errCode, 'E_CYCLE');
+  assert.equal(errCode, 'E_LIMIT_UNBOUNDED');
+  const evs = events(root, 'tolerated');
+  assert.deepEqual(keys(evs), ['build@1'], 'the walk starts at the failed cell');
+  const end = evs.find((e) => e.type === 'run.end').payload;
+  assert.equal(end.loopId, 'self', 'the declared id, never a synthesized from->to');
+  assert.equal(end.fix.loop_id, 'self');
+  assert.equal(end.iterations, 0);
+  assert.ok(!JSON.stringify(evs).includes('build->build'), 'no synthesized from->to loopId');
+});
+
+test('#流水线:#18 接受流程变更后原来的上限没了：run.end 不发明 loopId，iterations 记真实 goto 数（员工一号 09b72e0f）', () => {
+  const root = project_();
+  const bounded = fs.readFileSync(path.join(root, 'fixtures/loop-bounded.yaml'), 'utf8');
+  // The edit removes the bound of verify -> build only: it becomes an unbounded back
+  // edge, and the rest of the flow still has its exit (verify -> ops).
+  fs.writeFileSync(path.join(root, 'flows/nobound.yaml'), bounded.replace('    max_iterations: 2\n', ''));
+  // The same, plus one index-less self loop whose only exit complaint is its own:
+  // the walk takes build@4 first and stops on the unbounded verify -> build edge;
+  // the self loop is never reached.
+  fs.writeFileSync(path.join(root, 'flows/nobound-self.yaml'), `${bounded.replace('    max_iterations: 2\n', '')}  - from: ops\n    to: ops\n`);
+  const cases = [{ flow: 'nobound' }, { flow: 'nobound-self' }];
+  for (const c of cases) {
+    // Every case runs on its own original run, so the goto count it starts with is 2.
+    assert.equal(forge(root, ['run', '--run', `o-${c.flow}`, '--flow', 'fixtures/loop-bounded.yaml'], 'retry-verify:5').status, 1);
+    const r = forge(root, ['rerun', '--run', `o-${c.flow}`, '--new-run', `n-${c.flow}`, '--flow', `flows/${c.flow}.yaml`, '--accept-flow-change', '--json']);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    const evs = events(root, `n-${c.flow}`);
+    assert.deepEqual(keys(evs), ['build@4'], `${c.flow}: starts at the back edge target, then the unbounded edge stops the walk`);
+    const end = evs.find((e) => e.type === 'run.end').payload;
+    assert.equal(end.code, 'E_LIMIT_UNBOUNDED');
+    // No bound at all is not "the bound ran out": no loopId is invented (the walk keeps
+    // the parsed edge, which carries no raw declaration, so this is null), and
+    // `iterations` is what this walk really did through that edge (0 gotos), not 0-from-a
+    // made-up loop counter or 2-from-the-original.
+    assert.equal(end.loopId, null, `${c.flow}: never a synthesized loopId`);
+    assert.equal(end.fix.loop_id, null, `${c.flow}: the same value in fix`);
+    assert.equal(end.iterations, 0, `${c.flow}: this walk took no goto through that edge`);
+    assert.equal(end.fix.max_iterations, null);
+    assert.equal(`${end.from}->${end.to}`, 'build->verify');
+    assert.ok(!JSON.stringify(evs).includes('build->verify'), `${c.flow}: no synthesized from->to loopId`);
+  }
+  // The same edit on a flow whose only back edge is an index-less self loop (no
+  // declared id): the single build@1 then stops on it, and again nothing is invented.
+  fs.writeFileSync(path.join(root, 'flows/selfonly.yaml'), SELF_LOOP);
+  assert.equal(forge(root, ['run', '--run', 'o-self', '--flow', 'flows/main.yaml'], 'fail-build').status, 1);
+  const rs = forge(root, ['rerun', '--run', 'o-self', '--new-run', 'n-self', '--flow', 'flows/selfonly.yaml', '--accept-flow-change', '--json']);
+  assert.equal(rs.status, 1, rs.stdout + rs.stderr);
+  const selfEnd = events(root, 'n-self').find((e) => e.type === 'run.end').payload;
+  assert.equal(selfEnd.loopId, 'self', 'an edge that does declare an id keeps it');
+  assert.equal(selfEnd.iterations, 0);
+  assert.equal(`${selfEnd.from}->${selfEnd.to}`, 'build->build');
 });
 
 test('#流水线:#18 续跑入口不写 stage.start/stage.end.payload.iteration：重跑后同一格是 @2，不是 @1', () => {
