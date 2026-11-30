@@ -68,11 +68,15 @@
       const t = endText(run.status === 'running' ? null : { payload: { status: run.status, code: run.code, loopId: run.loopId, iterations: run.iterations, fix: run.fix } });
       const tr = document.createElement('tr');
       tr.className = run.status === 'running' ? 'running' : t.cls === 'failed' ? 'failed' : '';
+      // A rerun row says what it continues, from its own run.start.payload (#流水线:#18);
+      // a run without that value shows nothing extra.
+      const res = run.resumedFrom;
+      const resumed = res ? ` <span class="muted">（续跑自 ${esc(res.run_id)}@${esc(res.stage)}@${esc(res.iteration)}）</span>` : '';
       tr.innerHTML = `<td>${esc(run.run_started_at ?? '未知')}</td>` +
         `<td class="status-${esc(run.status)}">${esc(t.label)}</td>` +
         `<td>${esc(t.code ?? run.code ?? '')}</td>` +
         `<td>${esc(run.cells)}</td>` +
-        `<td><a href="/records#${encodeURIComponent(run.run_id)}">${esc(run.run_id)}</a></td>`;
+        `<td><a href="/records#${encodeURIComponent(run.run_id)}">${esc(run.run_id)}</a>${resumed}</td>`;
       tbody.appendChild(tr);
     }
     $('list-empty').hidden = rows.length > 0;

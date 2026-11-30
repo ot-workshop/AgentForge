@@ -331,6 +331,10 @@ function renderProgressPanel() {
     return;
   }
   info.append(elt('p', `run-end ${state.runEnd?.payload?.status ?? 'running'}`, runEndText()));
+  // A rerun says what it continues, read from its own run.start.payload (#流水线:#18).
+  const resumeEv = [...state.events.values()].find((e) => e.type === 'run.start');
+  const resumedFrom = resumeEv?.payload?.resumed_from;
+  if (resumedFrom) info.append(elt('p', 'muted resumed', `续跑自 ${resumedFrom.run_id}@${resumedFrom.stage}@${resumedFrom.iteration}`));
   const rounds = elt('ul', 'rounds');
   for (const r of roundLines(state.cells)) {
     const li = elt('li', `status-${statusClass(r.status)}`, `${r.key} · ${r.status} · lastSeq ${r.lastSeq}`);

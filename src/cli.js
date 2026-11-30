@@ -3,7 +3,7 @@ import path from 'node:path';
 import { verifyChain } from './eventlog.js';
 import { readEvents } from './eventlog.js';
 import { replayJsonl, snapshot } from './project.js';
-import { runLinear } from './run.js';
+import { runLinear, runRerun } from './run.js';
 import { createServer } from './serve.js';
 import { validateFlow, validateP0, loadYamlFile } from './validate.js';
 import { appendEvents } from './append.js';
@@ -175,6 +175,29 @@ export async function main(argv = process.argv.slice(2)) {
         // One shape for both modes: -e prints a JSON error object; plain forks
         // print the `code: path` line (as before). A beforeWrite refusal has no run
         // dir, so this is the only way the caller learns why nothing ran.
+        if (res.exitCode !== 0 && res.error && (json || res.beforeWrite)) emitErrors([res.error], json);
+        return res.exitCode;
+      }
+      case 'rerun': {
+        // `forge rerun --run <原 run_id> [--from <stage>] [--flow <path>] [--run <new id>]`
+        // (#流水线:#18): a new run that continues the original one from its failed step.
+        if (opts._.length) {
+          throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: `rerun ${opts._.join(' ')}`, ids: [], fix: { action: 'name the original run with --run <id>', got: opts._ } })], exitCode: 1 };
+        }
+        const originalRunId = opts.run && opts.run !== true ? String(opts.run) : null;
+        if (!originalRunId) throw usageError('rerun needs --run <原 run_id>');
+        if (opts.from === true) throw usageError('--from needs a stage name');
+        if (opts.flow === true) throw usageError('--flow needs a path');
+        const newRunId = opts['new-run'] && opts['new-run'] !== true ? String(opts['new-run']) : null;
+        const res = await runRerun({
+          rootDir: root(),
+          originalRunId,
+          fromStage: opts.from ? String(opts.from) : null,
+          flowPath: opts.flow ? path.resolve(String(opts.flow)) : null,
+          fake: process.env.FORGE_FAKE ?? null,
+          runId: newRunId,
+          acceptFlowChange: !!opts['accept-flow-change'],
+        });
         if (res.exitCode !== 0 && res.error && (json || res.beforeWrite)) emitErrors([res.error], json);
         return res.exitCode;
       }
