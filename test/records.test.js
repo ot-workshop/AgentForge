@@ -304,3 +304,31 @@ test('#流水线:#16 /ui /snapshot /events 的行为不变', async () => {
     server.close();
   }
 });
+
+test('#流水线:#18 记录页列表的 resumedFrom 就是 run.start.payload.resumed_from 原样；没有这条的 run 不显示', async () => {
+  const base = root();
+  const dir = path.join(base, '.forge', 'runs', 'child');
+  fs.mkdirSync(dir, { recursive: true });
+  const w = new EventWriter(dir, []).open();
+  const resumed_from = { run_id: 'orig', stage: 'build', iteration: 1, seq: 5, prior: [{ stage: 'design', iteration: 1, status: 'ok', seq: 3, artifacts: [{ path: 'out/design', kind: 'tree' }], summary: 'design done' }] };
+  w.append({ run_id: 'child', stage: null, actor: { kind: 'orchestrator', name: 't' }, type: 'run.start', payload: { flow: 'flows/main.yaml', fake: '1', resumed_from } });
+  w.append({ run_id: 'child', stage: 'build', iteration: 1, actor: { kind: 'orchestrator', name: 't' }, type: 'stage.start', payload: {} });
+  w.append({ run_id: 'child', stage: 'build', iteration: 1, actor: { kind: 'orchestrator', name: 't' }, type: 'stage.end', payload: { status: 'ok' } });
+  w.append({ run_id: 'child', stage: null, actor: { kind: 'orchestrator', name: 't' }, type: 'run.end', payload: { status: 'ok' } });
+  w.close();
+  writeRun(base, 'plain', '2026-11-30T08:00:00.000Z', [
+    { stage: 'design', iteration: 1, type: 'stage.start', payload: {} },
+    { stage: 'design', iteration: 1, type: 'stage.end', payload: { status: 'ok' } },
+  ], { status: 'ok' });
+  const server = createServer({ rootDir: base });
+  const port = await listen(server);
+  try {
+    const list = JSON.parse((await get(port, '/records/runs')).body);
+    const row = list.runs.find((r) => r.run_id === 'child');
+    assert.deepEqual(row.resumedFrom, resumed_from, 'field for field, straight from run.start.payload');
+    const plain = list.runs.find((r) => r.run_id === 'plain');
+    assert.equal(plain.resumedFrom, null);
+  } finally {
+    server.close();
+  }
+});

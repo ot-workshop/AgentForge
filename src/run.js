@@ -13,6 +13,7 @@ import { structuredError } from './errors.js';
 import { canonicalJson } from './canonical.js';
 import { parseYaml } from './yamlish.js';
 import { backEdgesOfScc, validateFlow, validateP0 } from './validate.js';
+import { project } from './project.js';
 import { stronglyConnectedIds } from './graph.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
@@ -32,7 +33,7 @@ export function recordFlowPath(flowPath, rootDir) {
   return rel.split(path.sep).join('/');
 }
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, maxRuntimeCalls }) {
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, maxRuntimeCalls, resume = null, acceptFlowChange = false }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -66,13 +67,30 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
   // lets through, judged the way the CLI's `validate` judges it — before the
   // run dir, the lock or any event exists.
   if (doc && flowPath) {
-    const found = [...validateP0(doc, { file: flowRecord ?? flowPath })];
+    const all = [...validateP0(doc, { file: flowRecord ?? flowPath })];
     // Same project root the CLI's `validate` uses: FORGE_ROOT (what `run` was
     // given) when set, else the nearest directory with `blocks/`.
-    if (!found.length) {
+    if (!all.length) {
       const projectDir = process.env.FORGE_ROOT ? path.resolve(process.env.FORGE_ROOT) : findProjectDir(path.dirname(flowPath), rootDir);
-      found.push(...validateFlow(doc, { file: flowRecord ?? flowPath, p0: false, projectDir }));
+      all.push(...validateFlow(doc, { file: flowRecord ?? flowPath, p0: false, projectDir }));
     }
+    // `--accept-flow-change` means "I accept that this flow no longer passes the
+    // current shape checks" — and only those: a flow with an unresolved reference, a
+    // missing entry/exit, a seam mismatch or a permission gap is still refused with
+    // its own code. Anything the validator adds later is refused by default.
+    // A graph the walk cannot follow (an edge naming a node that does not exist) is a
+    // reference error even when the validator reported only shape codes: the walk would
+    // start on a target that is not there.
+    if (resume && (acceptFlowChange || resume.acceptFlowChange) && graphBrokenForWalk(doc)) {
+      return {
+        exitCode: 1,
+        runId: runId ?? null,
+        beforeWrite: true,
+        error: structuredError({ code: 'E_UNKNOWN_REF', severity: 'block', locatable: false, path: `${flowRecord ?? flowPath}#edges`, ids: [], fix: { action: 'an edge names a node that does not exist in this flow', known: stages } }),
+      };
+    }
+    const relaxed = Boolean(resume && (acceptFlowChange || resume.acceptFlowChange));
+    const found = relaxed ? filterRerunErrors(all) : all;
     if (found.length) return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: found[0] };
   }
   // M2-B: the real runtime may only replace a stage the flow actually has.
@@ -182,7 +200,23 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     if (!tailOk) writer.append({ ...notesRun, type: 'log', payload: { severity: 'warn', message: 'trailing partial line truncated before append' } });
     // A fresh run id with an empty run dir must start at seq 1 (A5.4).
     if (isNewRun && writer.nextSeq !== 1) writer.resetChain();
-    const runStart = writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.start', payload: { flow: flowRecord, fake: fake ?? null } });
+    // `resumed_from` / `flowChange` are this command's own record inside the open
+    // `run.start.payload` (#流水线:#18): which run and step this one continues, and
+    // the flow bytes before/after when the edit was accepted. `prior` is the
+    // original run's own `stage.end.payload.submit` for every step before the resume
+    // point — copied verbatim, never recomputed, and those steps get no events here.
+    const runStart = writer.append({
+      run_id: id,
+      stage: null,
+      actor: { kind: 'orchestrator', name: 'forge' },
+      type: 'run.start',
+      payload: {
+        flow: flowRecord,
+        fake: fake ?? null,
+        ...(resume ? { resumed_from: resume.resumedFrom } : {}),
+        ...(resume && acceptFlowChange ? { flowChange: resume.flowChange } : {}),
+      },
+    });
     if (driftAccepted) {
       writer.append({ run_id: id, stage: null, iteration: 1, actor: { kind: 'orchestrator', name: 'forge' }, type: 'ref.drift', payload: { drift: driftAccepted, acceptedBy: 'flag' } });
     }
@@ -198,26 +232,45 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // written and the target is not entered — the run ends right here, after the
     // stage.end of the turn that just finished (第 3 次不写 stage.start/stage.end).
     const graph = buildGraph(doc, stages);
+    // A rerun starts at the resume point: prior steps' artifacts come from
+    // `run.start.payload.resumed_from.prior` (the original run's own submit), the two
+    // counters continue from the original run's events, and the walk begins at the
+    // resume stage — no `stage.start` of an earlier step is ever written here.
     const ctxChain = new Map();
-    const gotoCount = new Map();
-    const visitCount = new Map();
-    let cursor = graph.entry;
+    const gotoCount = new Map(resume ? Object.entries(resume.gotoCount) : []);
+    const visitCount = new Map(resume ? Object.entries(resume.visitCount) : []);
+    if (resume) {
+      for (const p of resume.resumedFrom.prior ?? []) {
+        if (p.artifacts) ctxChain.set(p.stage, p.artifacts.map((a) => (typeof a === 'string' ? a : a?.path)).filter((x) => typeof x === 'string'));
+      }
+    }
+    let cursor = resume ? resume.from.stage : graph.entry;
     let pending = null; // the edge that brought us to `cursor`, if any
     for (;;) {
       const stage = cursor;
-      const visited = (visitCount.get(stage) ?? 0) + 1;
+      // A resumed start keeps the number `resumePoint` decided (a failed cell reruns
+      // as its own number); every other entry is one more than before.
+      const resumedHere = resume && resume.from && stage === resume.from.stage && !resume.from.consumed;
+      if (resumedHere) resume.from.consumed = true;
+      // A resumed start continues from the original's own count for that stage, so a
+      // failed cell keeps its number and the walk's next entry is one more.
+      const visited = resumedHere ? resume.from.iteration : (visitCount.get(stage) ?? 0) + 1;
       visitCount.set(stage, visited);
       const iteration = visited;
       const prevArtifacts = pending ? (ctxChain.get(pending.from) ?? []) : [];
       const ctx = { runId: id, stage, iteration, prevArtifacts };
       const contextSha = writeContext(runDir, stage, iteration, ctx);
+      // The stage's own entry count is written in the TWO places the reader looks at,
+      // and never in `payload` (#流水线:#18): a resumed start can carry a number that is
+      // not its ordinal (a failed cell reruns as its own number), so a reader that
+      // rendered the payload would borrow it and `@2` would come back as `@1`.
       writer.append({
         run_id: id,
         stage,
         iteration,
         actor: { kind: 'orchestrator', name: 'forge' },
         type: 'stage.start',
-        payload: { iteration, inputs: [], contextSha256: contextSha },
+        payload: { inputs: [], contextSha256: contextSha },
       });
       const checksFile = path.join(runDir, 'checks.lock');
       fs.writeFileSync(checksFile, CHECKER_CONTENT);
@@ -246,7 +299,9 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'crashed', runStartedAt: runStart.ts, drift: driftAccepted });
         writer.append({ run_id: id, stage, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'crashed' } });
         const err = new Error(res.stderr.trim().split('\n')[0] || 'runner crashed');
-        err.exitCode = 2;
+        // On a resumed step a crashing runner is the rerun's own failure (a block
+        // error, rc=1), not the orchestrator's crash path: the command is `rerun`.
+        err.exitCode = resume ? 1 : 2;
         throw err;
       }
       const judged = judgeSubmit({ res, checksWritten, id, stage, flowRecord });
@@ -256,7 +311,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         iteration,
         actor: { kind: 'orchestrator', name: 'forge' },
         type: 'stage.end',
-        payload: { iteration, status: judged.status, submit: res.submit ?? null, ...(judged.error ? { error: judged.error } : {}) },
+        payload: { status: judged.status, submit: res.submit ?? null, ...(judged.error ? { error: judged.error } : {}) },
       });
       ctxChain.set(stage, Array.isArray(res.submit?.artifacts) ? res.submit.artifacts.filter((a) => a && typeof a.path === 'string').map((a) => a.path) : []);
       const out = graph.out.get(stage) ?? [];
@@ -284,11 +339,18 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         const used = gotoCount.get(loopId) ?? 0;
         const limit = Number.isInteger(taken.edge.max_iterations) && taken.edge.max_iterations > 0 ? taken.edge.max_iterations : null;
         if (limit == null) {
-          // The validator refuses a back edge without a positive bound (E_LIMIT_UNBOUNDED),
-          // so `run` never sees one; refuse rather than invent a bound.
-          const err = structuredError({ code: 'E_LIMIT_UNBOUNDED', severity: 'block', locatable: false, path: `flows/${flowRecord}#${loopId}`, ids: [taken.edge.from, taken.edge.to], fix: { action: 'raise-limit-or-fix-loop', loop_id: loopId, max_iterations: null } });
+          // The validator refuses a back edge without a positive bound (E_CYCLE), so
+          // `run` never sees one on its own. A rerun with `--accept-flow-change` can:
+          // the edit may have left the flow as a shape that no longer walks (员工一号
+          // 09b72e0f). That is an edge with no bound at all, not a bound that ran out:
+          // `loopId` repeats the edge's own declared id — or stays `null` when the
+          // edge has none; a synthesized `from->to` would read as a real loop. And
+          // `iterations` = the goto count the walk really made through this edge.
+          const edgeId = taken.edge.id ?? null;
+          const edgePath = edgeId ?? `${taken.edge.from}->${taken.edge.to}`;
+          const err = structuredError({ code: 'E_LIMIT_UNBOUNDED', severity: 'block', locatable: false, path: `flows/${flowRecord}#${edgePath}`, ids: [taken.edge.from, taken.edge.to], fix: { action: 'raise-limit-or-fix-loop', loop_id: edgeId, max_iterations: null } });
           writeWarnIfHalf(writer, runDir, id, stage);
-          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: err.code, loopId, from: taken.edge.from, to: taken.edge.to, iterations: used, fix: err.fix } });
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: err.code, loopId: edgeId, from: taken.edge.from, to: taken.edge.to, iterations: used, fix: err.fix } });
           writer.sync();
           writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
           return { exitCode: 1, runId: id, error: err };
@@ -328,6 +390,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
           payload: { from: taken.edge.from, to: taken.edge.to, iteration: gotoNo, loopId, edge: edgePayload, ...(checkResultId ? { checkResultId } : {}) },
         });
         pending = taken.edge;
+        pending.loopNo = gotoNo;
         cursor = taken.edge.to;
         continue;
       }
@@ -613,6 +676,246 @@ function findProjectDir(start, fallback) {
     if (up === dir) return path.resolve(fallback);
     dir = up;
   }
+}
+
+// With `--accept-flow-change` a rerun may continue on a flow whose SHAPE the current
+// validator no longer likes (员工一号 e359879b). Only these codes are tolerated; every
+// other code — and every code added to the validator later — still refuses the rerun.
+export const RERUN_ACCEPTABLE_CODES = new Set(['E_CYCLE', 'E_P0_UNSUPPORTED']);
+// `E_MISSING_EXIT` rides along with a tolerated `E_CYCLE`: a finite flow whose only
+// cycle is the loop under repair has no terminal node by that very fact, and
+// `E_CYCLE`/`E_MISSING_EXIT` are inseparable there (see docs/error-codes.md). Anything
+// else — an unknown reference, an unbound input, a seam or permission error — refuses.
+export function filterRerunErrors(errors, accepted = RERUN_ACCEPTABLE_CODES) {
+  // Return the errors that still refuse the rerun. A shape code in `accepted` is
+  // dropped; `E_MISSING_EXIT` is dropped only when the same report also has an
+  // `E_CYCLE` (a finite flow closed by the loop under repair has no terminal node by
+  // that very fact) — alone it means the flow really has no exit and stays.
+  const hasCycle = errors.some((e) => e && e.code === 'E_CYCLE');
+  const drop = (e) => accepted.has(e && e.code) || (e && e.code === 'E_MISSING_EXIT' && hasCycle);
+  return errors.filter((e) => !drop(e));
+}
+
+// Structural errors that must stop a rerun before the walk starts even when every
+// validator complaint was tolerated: the walk itself would otherwise crash on a graph
+// whose edges name nodes that do not exist.
+function graphBrokenForWalk(doc) {
+  if (!doc || !Array.isArray(doc.nodes)) return false;
+  const ids = new Set(doc.nodes.map((n) => n.id));
+  return (doc.edges ?? []).some((e) => !ids.has(e.from) || !ids.has(e.to));
+}
+
+// ---- rerun: continue a finished run from a failed (or chosen) step (#流水线:#18) --------
+// Everything here is decided before any event of the new run exists: which original
+// run, whether it has ended, which step to continue from, and whether the flow bytes
+// changed. A refusal therefore leaves no run directory behind.
+
+const RERUN_REFUSED = (code, fix, extra = {}) => ({ ...structuredError({ code, severity: 'block', locatable: false, path: '--run', ids: [], fix }), ...extra });
+
+// The original run as a rerun sees it: projected events, its manifest, and its end.
+export function readOriginalRun(rootDir, runId) {
+  const dir = path.join(rootDir, '.forge', 'runs', runId);
+  const file = path.join(dir, 'events.jsonl');
+  if (!fs.existsSync(file)) return { error: RERUN_REFUSED('E_UNKNOWN_RUN', { action: 'pass a run id listed by `forge snapshot`', run_id: runId }) };
+  let events;
+  try {
+    events = [...project(readEvents(file).events, 0)];
+  } catch (e) {
+    return { error: RERUN_REFUSED('E_EVENT_CORRUPT', { action: 'the original run events cannot be read; rerun is refused', detail: String(e?.message ?? e).slice(0, 200) }) };
+  }
+  const start = events.find((e) => e.type === 'run.start');
+  const end = [...events].reverse().find((e) => e.type === 'run.end') ?? null;
+  let manifest = null;
+  try {
+    manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  } catch {
+    manifest = null;
+  }
+  // The flow the original run used, as parsed now: the walk needs the edges to know
+  // where a failed step leads. A flow that no longer parses leaves `doc` null.
+  let doc = null;
+  let stages = [];
+  const flowRel = manifest?.flow?.path ?? null;
+  if (flowRel) {
+    try {
+      const { doc: d, stages: st } = loadFlow(path.resolve(rootDir, flowRel));
+      doc = d;
+      stages = st;
+    } catch {
+      doc = null;
+    }
+  }
+  return { runId, dir, events, start, end, manifest, doc, stages };
+}
+
+// The step a rerun continues from, and the counters it continues with.
+//   default: the first `stage.end` (in event order) whose status is not ok;
+//   --from:  the last entry of that stage in the original run.
+// An unfinished original run is refused: copying results from a file being written
+// is not a resume.
+export function resumePoint(original, fromStage = null) {
+  const { events } = original;
+  if (!original.end) {
+    return { error: RERUN_REFUSED('E_RUN_IN_PROGRESS', { action: 'wait for the original run to end (run.end), then rerun', run_id: original.runId }) };
+  }
+  const cells = [];
+  const visits = new Map();
+  for (const ev of events) {
+    if (ev.type === 'stage.start') visits.set(ev.stage, (visits.get(ev.stage) ?? 0) + 1);
+    if (ev.type !== 'stage.end') continue;
+    cells.push({ stage: ev.stage, iteration: ev.iteration, status: ev.payload?.status ?? 'ended', seq: ev.seq });
+  }
+  const stagesSeen = [...new Set(cells.map((c) => c.stage))];
+  let target;
+  // A run that ended at a loop bound has no failing step of its own to redo: its last
+  // turn was recorded and the bound simply ran out. The step that has to be "redone"
+  // is the stage the bound sends control back to — the back edge's target of the
+  // last turn — so the walk continues there with what is already spent (员工一号 e359879b).
+  const limitStop = original.end?.payload?.status === 'failed' && original.end?.payload?.code === 'E_LIMIT_UNBOUNDED';
+  if (limitStop && fromStage == null && original.doc) {
+    const graph = buildGraph(original.doc, original.stages ?? []);
+    const backId = original.end?.payload?.loopId ?? null;
+    const back = [...graph.back].find((e) => (e.id ?? `${e.from}->${e.to}`) === backId) ?? null;
+    const last = cells[cells.length - 1];
+    const viaBack = back && last && last.stage === back.from ? last : null;
+    if (viaBack) {
+      target = { stage: viaBack.stage, iteration: viaBack.iteration, status: viaBack.status, seq: viaBack.seq, backTo: back.to };
+    }
+  }
+  if (!target && fromStage != null) {
+    target = [...cells].reverse().find((c) => c.stage === fromStage) ?? null;
+    if (!target) return { error: RERUN_REFUSED('E_UNKNOWN_STAGE', { action: 'pass a stage that appears in the original run', run_id: original.runId, stage: fromStage, available: stagesSeen }) };
+  } else if (!target) {
+    target = cells.find((c) => c.status !== 'ok') ?? null;
+    if (!target) return { error: RERUN_REFUSED('E_NOTHING_TO_RERUN', { action: 'the original run has no failed step; pass --from <stage> to start over at a chosen stage', run_id: original.runId, available: stagesSeen }) };
+  }
+  // Prior steps: every `stage.end` before the resume point's `stage.end`, in event
+  // order, deduplicated by (stage, iteration). They get no events in the new run;
+  // their results ride in `resumed_from.prior`, copied from the original submit.
+  const prior = [];
+  for (const ev of events) {
+    // A bound stop redoes its last turn as well: that turn is not a prior result then.
+    if (ev.seq >= target.seq && !(target.backTo && ev.seq === target.seq && ev.type === 'stage.end')) break;
+    if (ev.type !== 'stage.end') continue;
+    const submit = ev.payload?.submit ?? null;
+    prior.push({
+      stage: ev.stage,
+      iteration: ev.iteration,
+      status: ev.payload?.status ?? 'ended',
+      seq: ev.seq,
+      artifacts: submit?.artifacts ?? [],
+      summary: submit?.summary ?? null,
+      checkResultId: null,
+    });
+  }
+  // Counters never restart: `stage.start.iteration` is the stage's own entry count
+  // and `flow.goto.iteration` the back edge's own firing count, both as the original
+  // run left them.
+  const visitCount = {};
+  for (const [stage, n] of visits) visitCount[stage] = n;
+  const gotoCount = {};
+  for (const ev of events) {
+    if (ev.type !== 'flow.goto') continue;
+    const id = ev.payload?.loopId;
+    if (id) gotoCount[id] = Math.max(gotoCount[id] ?? 0, ev.payload.iteration ?? 0);
+  }
+  // Where the walk starts (员工一号 e359879b):
+  //   - the step failed on its own (run.end did not end at a loop bound): start at
+  //     that same cell again, its own entry number — "fix this step and run it";
+  //   - the run ended at a loop bound (`E_LIMIT_UNBOUNDED`): the original stopped on
+  //     purpose, `prior` keeps the failed turn, and the walk continues at the stage
+  //     that turn's edge leads to, with the stage's own entry count continuing.
+  let nextStage = target.backTo ?? null;
+  if (!nextStage && limitStop && original.doc) nextStage = edgeTargetFromFlow(original.doc, original.stages ?? [], events, target.stage, target.iteration, target.status);
+  const startStage = nextStage ?? target.stage;
+  let startIteration;
+  if (nextStage) {
+    startIteration = (visitCount[startStage] ?? 0) + 1;
+  } else {
+    // Run the failed cell again: the number is the one it already had, and its own
+    // recorded result is no longer a "prior" step (it is about to be redone).
+    startIteration = target.iteration;
+    const at = prior.findIndex((p) => p.stage === target.stage && p.iteration === target.iteration && p.seq === target.seq);
+    if (at >= 0) prior.splice(at, 1);
+  }
+  return {
+    from: { stage: startStage, iteration: startIteration, seq: target.seq, failed: { stage: target.stage, iteration: target.iteration }, limitStop },
+    resumedFrom: { run_id: original.runId, stage: target.stage, iteration: target.iteration, seq: target.seq, prior },
+    visitCount,
+    gotoCount,
+  };
+}
+
+// The stage a `stage.end` of `stage` travelled to, read off the flow the original run
+// used and the statuses the original run recorded (not from whatever the submit said
+// after that point): either the `on` edge naming that submit status (an `on: fail`
+// edge for a failed step, `on: pass` for an ok one), or the plain edge.
+function edgeTargetFromFlow(doc, stages, events, stage, iteration, status, submitStatus) {
+  const graph = buildGraph(doc, stages);
+  const out = graph.out?.get(stage) ?? [];
+  const ev = events.find((e) => e.type === 'stage.end' && e.stage === stage && e.iteration === iteration);
+  const submit = ev?.payload?.submit?.status ?? submitStatus;
+  const taken = out.find((e) => e.on && typeof e.on === 'object' && (
+    (e.on.status === 'pass' && status === 'ok') ||
+    (e.on.status === 'fail' && status === 'failed' && submit === 'failed') ||
+    (e.on.status === 'error' && status === 'failed' && submit !== 'failed')
+  ));
+  return (taken ?? out.find((e) => !(e.on && typeof e.on === 'object')))?.to ?? null;
+}
+
+// A rerun entry point for `forge rerun`: resolves the original run and the resume
+// point, decides the flow-change question, then hands the walk to runLinear with the
+// resume state. Every refusal below happens before the new run directory exists.
+export async function runRerun({ rootDir, originalRunId, fromStage = null, flowPath = null, fake = null, runId = null, acceptFlowChange = false }) {
+  const original = readOriginalRun(rootDir, originalRunId);
+  if (original.error) return { exitCode: 1, beforeWrite: true, error: original.error, runId: null };
+  const point = resumePoint(original, fromStage);
+  if (point.error) return { exitCode: 1, beforeWrite: true, error: point.error, runId: null };
+  // A flow that changed after the original run may not pass today's shape checks; with
+  // `--accept-flow-change` the walk must still start from the point decided above, so
+  // only the shape codes are tolerated (RERUN_ACCEPTABLE_CODES) — see the gate below.
+  const originalFlow = original.manifest?.flow ?? null;
+  const resolvedFlow = flowPath ? path.resolve(flowPath) : originalFlow?.path ? path.resolve(rootDir, originalFlow.path) : null;
+  let currentSha = null;
+  if (resolvedFlow && fs.existsSync(resolvedFlow)) currentSha = sha256Hex(fs.readFileSync(resolvedFlow));
+  const flowRecordedSha = originalFlow?.sha256 ?? null;
+  // `--flow <other>` names the flow the rerun will walk. When it is not the original
+  // flow, its own bytes are what matter — the original's sha says nothing about it —
+  // so "changed" is judged only for the original flow (员工一号 e7269597). A flow that
+  // was never recorded (edited in place before the original run wrote its manifest)
+  // has no "before" to compare with and is not judged as changed either.
+  const sameFlowAsOriginal = !flowPath || !originalFlow?.path || path.resolve(resolvedFlow) === path.resolve(rootDir, originalFlow.path);
+  if (originalFlow?.path && !originalFlow.sha256) originalFlow.sha256 = currentSha;
+  const changed = sameFlowAsOriginal ? currentSha !== flowRecordedSha : false;
+  if (changed && !acceptFlowChange) {
+    return {
+      exitCode: 1,
+      beforeWrite: true,
+      runId: null,
+      error: structuredError({
+        code: 'E_FLOW_CONTENT_DRIFT',
+        severity: 'block',
+        locatable: false,
+        path: originalFlow?.path ?? 'flow',
+        ids: [`run:${original.runId}`],
+        fix: { action: 'review the edit, then rerun with --accept-flow-change', recordedSha256: flowRecordedSha, actualSha256: currentSha },
+      }),
+    };
+  }
+  const res = await runLinear({
+    rootDir,
+    flowPath: resolvedFlow,
+    fake,
+    runId: runId ?? undefined,
+    resume: { ...point, flowChange: { from: flowRecordedSha, to: currentSha }, acceptFlowChange },
+    // The strictness flag is passed both ways: `runLinear` reads the `resume` object
+    // (so a caller that builds one directly cannot silently relax the validator) and
+    // the explicit option that `run` itself never sets.
+    acceptFlowChange,
+  });
+  // A resumed step that fails is this command's block failure, not a crash.
+  if (res.exitCode === 2) return { ...res, exitCode: 1 };
+  return res;
 }
 
 function loadFlow(flowPath) {

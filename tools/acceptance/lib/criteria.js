@@ -30,6 +30,18 @@ function patchFile(copy, file, from, to) {
   return `${file}: ${from.trim()} -> ${to.trim()}`;
 }
 
+// Same as `patchFile` for a pattern that must match exactly once (formatting changes
+// in the source must not silently turn a red into "patch point not found").
+function patchFileRe(copy, file, re, to) {
+  const f = path.join(copy, file);
+  const s = fs.readFileSync(f, 'utf8');
+  const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
+  const hits = s.match(global) ?? [];
+  if (hits.length !== 1) throw new Error(`${file}: patch point found ${hits.length}x: ${re}`);
+  fs.writeFileSync(f, s.replace(re, to));
+  return `${file}: ${hits[0].trim()} -> ${to.trim()}`;
+}
+
 // A red for a row that is cheap to judge: copy the checkout, break one thing, re-run
 // ONLY that row in a child (`probes/m3-row.mjs`, which loads THIS suite, so the copy's
 // own suite is never picked up). The row is red when it reports `fail` and its
@@ -1016,8 +1028,12 @@ export function m3_entryCount(repo, { reds: withReds = WITH_REDS } = {}) {
     ], 'read m3-entry events.jsonl');
     const reds = withReds
       ? [
-          redOn(repo, 'M3.red1 reset-visit-count', '阶段计数每次写 1（不复用之前的进入数）', (copy) => patchFile(copy, 'src/run.js', 'const visited = (visitCount.get(stage) ?? 0) + 1;', 'const visited = 1;'), id, starts),
-          redOn(repo, 'M3.red2 goto-number', '阶段的 iteration 借 goto 的号（design@2 写成 @1）', (copy) => patchFile(copy, 'src/run.js', '      const iteration = visited;\n', '      const iteration = 1;\n'), id, starts),
+          // Both reds are marker-free: a whitespace-insensitive regex on a short line
+          // keeps them tied to the logic rather than to the current formatting.
+          redOn(repo, 'M3.red1 reset-visit-count', '阶段计数每次写 1（不复用之前的进入数）', (copy) => patchFileRe(copy, 'src/run.js', /^[ \t]*const iteration = visited;[ \t]*$/m, '      const iteration = 1;'), id, starts),
+          // Borrowing the goto's number = the walk counts entries per edge instead of
+          // per stage: the back edge lands on the goto number, then counts up from it.
+          redOn(repo, 'M3.red2 goto-number', '阶段的 iteration 借 goto 的号（design@2 写成 @1）', (copy) => patchFileRe(copy, 'src/run.js', /^[ \t]*const visited = resumedHere \? resume\.from\.iteration : \(visitCount\.get\(stage\) \?\? 0\) \+ 1;[ \t]*$/m, '      const visited = pending ? pending.loopNo : (visitCount.get(stage) ?? 0) + 1;'), id, starts),
         ]
       : [];
     const failed = checks.filter((c) => !c.ok);

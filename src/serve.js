@@ -156,7 +156,11 @@ export function recordList(rootDir, limit = RECORDS_LIMIT) {
     for (const item of project(r.events, 0)) if (item.type === 'run.start') started.set(item.run_id, item.ts);
   }
   const runs = snap.runs.map((r) => {
-    const events = project((byId.get(r.run_id) ?? { events: [] }).events, 0);
+    const events = [...project((byId.get(r.run_id) ?? { events: [] }).events, 0)];
+    const startEv = events.find((e) => e.type === 'run.start');
+    // A rerun names the run it continues in its own `run.start.payload` (#流水线:#18):
+    // the row repeats that value as it is, and only when it is there.
+    const resumedFrom = startEv?.payload?.resumed_from ?? null;
     const end = [...events].reverse().find((e) => e.type === 'run.end') ?? null;
     const status = end ? (end.payload?.status ?? 'ended') : 'running';
     const startTs = r.run_started_at ?? started.get(r.run_id) ?? manifestStart(rootDir, r.run_id);
@@ -172,6 +176,7 @@ export function recordList(rootDir, limit = RECORDS_LIMIT) {
       iterations: p.iterations ?? null,
       fix: p.fix ?? null,
       onExhausted: p.onExhausted ?? null,
+      resumedFrom,
       lastSeq: r.lastSeq,
       cells: r.stages.length,
     };
