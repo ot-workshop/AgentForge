@@ -881,9 +881,9 @@ export async function v4_loops(repo, { reds: withReds = WITH_REDS } = {}) {
       `gotos=${JSON.stringify(opGotos.map((g) => `${g.payload.from}->${g.payload.to} ${g.payload.loopId}`))} started=${startsOf(opJ.events).join(' ')} run.end=${JSON.stringify(lastOf(opJ.events)?.payload ?? null)}`,
     ], 'FORGE_FAKE=retry-verify:2 forge run --run v14-on-priority --flow fixtures/lb-on-priority.yaml（同一形状在 red8 下是 gotos=[]、进了 gate）');
 
-    // M3 (员工二号's fifth mutation: a second entry as a new cell) and M4 (`on:` outranks a
-    // plain edge) are NOT judged here: 员工一号 1c4df2e6 took them out of PR #16 and opens
-    // them as separate tasks after the merge, so this row reports them as uncovered.
+    // M4 (`on:` outranks the plain edge) is judged by the M4a/M4 checks above; M3 (a stage
+    // counting its own entries) has its own row in this file (`m3_entryCount`), so this
+    // row no longer reports either as uncovered.
     // ---- reds: break one thing at a time; each must turn this row red. Each red re-runs
     // the row (without its reds) on the mutated copy in a child process, bounded by
     // RED_TIMEOUT_MS, so a mutation that makes `run` hang is reported, not waited on.
@@ -944,7 +944,7 @@ export async function v4_loops(repo, { reds: withReds = WITH_REDS } = {}) {
     return row(id, standard, ok ? 'pass' : 'fail', checks.map((c) => c.cmd), ok ? checks.map((c) => `${c.cid}: ${c.raw}`).join(' | ') : `failed: ${failed.map((c) => `${c.cid} [${c.raw}]`).join(' | ')}`, {
       checks: checks.map((c) => ({ id: c.cid, status: c.ok ? 'pass' : 'fail', raw: c.raw })),
       reds: withReds ? reds : [],
-      notes: '两条"负面"分开判：无上限回边 = validate 的 E_CYCLE（E_LIMIT_UNBOUNDED 只由运行时产出，见 src/validate.js）；运行时超限 = run.end failed/E_LIMIT_UNBOUNDED。形状在仓外副本里生成，入库的 fixture 只有 loop-bounded.yaml。共享回边（retry-t）归员工一号 test/loops.test.js，不在本条。**未覆盖**：M3（同一阶段经普通边再次进入仍是新格子）与 M4（`on:` 边优先于普通边）按员工一号 1c4df2e6 从本条摘出，合并后单开任务',
+      notes: '两条"负面"分开判：无上限回边 = validate 的 E_CYCLE（E_LIMIT_UNBOUNDED 只由运行时产出，见 src/validate.js）；运行时超限 = run.end failed/E_LIMIT_UNBOUNDED。形状在仓外副本里生成，入库的 fixture 只有 loop-bounded.yaml。共享回边（retry-t）归员工一号 test/loops.test.js，不在本条。M3（阶段自己计数，见 `M3 阶段自己计数` 行）与 M4（`on: fail` 优先，见本条 M4a/M4 ）已各自落地',
     });
   } finally {
     removeDir(dir);
