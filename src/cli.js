@@ -3,7 +3,7 @@ import path from 'node:path';
 import { verifyChain } from './eventlog.js';
 import { readEvents } from './eventlog.js';
 import { replayJsonl, snapshot } from './project.js';
-import { runLinear, runRerun } from './run.js';
+import { runLinear, runRerun, writeAbortRequest } from './run.js';
 import { createServer } from './serve.js';
 import { validateFlow, validateP0, loadYamlFile } from './validate.js';
 import { appendEvents } from './append.js';
@@ -17,6 +17,9 @@ const USAGE = `forge <command> [options]
   snapshot --run <run_id>                    投影后的状态（JSON）
   verify --check-refs --run <run_id>         引用漂移检测（A7.2）
   append --run <run_id> --event-file <jsonl>  经锁与哈希链追加事件（A5.3）
+  abort --run <run_id> --by <name> [--reason <text>]
+                                             人触发的中止：停一个正在跑的 run，落
+                                             stage.end(failed,E_STAGE_ABORTED,stoppedBy) → run.end(aborted)
   serve [--port <n>]                          Live（/healthz /snapshot /events）
   validate <flow.yaml> [--json]          块按 FORGE_ROOT，否则流程文件所在仓库
   run --run <run_id> --flow <path> [--stage-timeout <s>] [--runtime design] [--max-runtime-calls <n>]
@@ -255,6 +258,21 @@ export async function main(argv = process.argv.slice(2)) {
         if (!res.ok) emitErrors(res.errors, json);
         else if (json) process.stdout.write(JSON.stringify({ ok: true }) + '\n');
         return res.ok ? 0 : 1;
+      }
+      case 'abort': {
+        // Node lifecycle §3: only a person stops a run, and says who. `--by` is
+        // never filled in by this command; a missing name is a refusal.
+        if (opts.run === undefined || opts.run === true) throw usageError('--run <run_id> required');
+        if (opts.by === undefined || opts.by === true) throw usageError('--by <name> required: who is stopping this run');
+        if (opts.reason === true) throw usageError('--reason needs text');
+        const res = writeAbortRequest({ rootDir: root(), runId: String(opts.run), name: String(opts.by), reason: opts.reason === undefined ? '' : String(opts.reason) });
+        if (res.error) {
+          emitErrors([res.error], json);
+          return res.exitCode;
+        }
+        if (json) process.stdout.write(JSON.stringify({ ok: true, run_id: res.runId, request: res.request }) + '\n');
+        else process.stdout.write(`abort requested: run ${res.runId} by ${res.request.name}${res.request.reason ? ` (${res.request.reason})` : ''}\n`);
+        return 0;
       }
       case 'append': {
         const res = appendEvents({ rootDir: root(), runId: opts.run, eventFile: opts['event-file'] });
