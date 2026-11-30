@@ -252,6 +252,13 @@ test('C5 /ui is served as HTML and the block library comes from blocks/', async 
     assert.equal(js.status, 200);
     const css = await request(port, { p: '/ui/canvas.css' });
     assert.equal(css.status, 200);
+    // #流水线:#17: the canvas page imports this module; it must be served, and the
+    // page must actually reference it (the wiring check the task asks for).
+    const live = await request(port, { p: '/ui/canvas-live.js' });
+    assert.equal(live.status, 200);
+    assert.match(live.headers['content-type'], /javascript/);
+    assert.match(js.body, /from '\.\/canvas-live\.js'/);
+    for (const fn of ['pickRun(', 'cellForNode(', 'statusClass(', 'failureNote(', 'mergeEvents(']) assert.ok(js.body.includes(fn), fn);
     assert.equal((await request(port, { p: '/ui/nope.js' })).status, 404);
     assert.equal((await request(port, { method: 'POST', p: '/ui' })).status, 405);
   });
