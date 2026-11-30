@@ -206,6 +206,13 @@ test('#流水线:#16 超限文案分两种：无停止策略 vs on_exhausted 收
     { stage: 'verify', iteration: 3, type: 'stage.start', payload: {} },
     { stage: 'verify', iteration: 3, type: 'stage.end', payload: { status: 'failed' } },
   ], { status: 'failed', code: 'E_LIMIT_UNBOUNDED', loopId: 'verify-to-build', from: 'verify', to: 'build', iterations: 2, fix: { action: 'raise-limit-or-fix-loop', loop_id: 'verify-to-build', max_iterations: 2 } });
+  // Constructor-only: a `run` today cannot produce "no bound" (the validator turns an
+  // unbounded back edge into E_CYCLE before any event exists); this run.end stands in
+  // for a runtime that had no bound, so the page's third wording has a test.
+  writeRun(base, 'noloop', '2026-11-30T07:30:00.000Z', [
+    { stage: 'verify', iteration: 4, type: 'stage.start', payload: {} },
+    { stage: 'verify', iteration: 4, type: 'stage.end', payload: { status: 'failed' } },
+  ], { status: 'failed', code: 'E_LIMIT_UNBOUNDED', loopId: 'verify-to-build', from: 'verify', to: 'build', iterations: 4, fix: { action: 'raise-limit-or-fix-loop', loop_id: 'verify-to-build', max_iterations: null } });
   // (2) the same bound with on_exhausted: one info log, then run.end ok
   writeRun(base, 'exh', '2026-11-30T08:30:00.000Z', [
     { stage: 'verify', iteration: 2, type: 'stage.start', payload: {} },
@@ -229,8 +236,18 @@ test('#流水线:#16 超限文案分两种：无停止策略 vs on_exhausted 收
     const rowExh = list.runs.find((r) => r.run_id === 'exh');
     assert.equal(rowCap.code, 'E_LIMIT_UNBOUNDED');
     assert.equal(rowCap.fix?.max_iterations, 2, 'the list row carries what the wording needs');
+    // The row's loop fields are the run's own run.end.payload, field for field — the
+    // page never assembles them.
+    const endPayload = cap.events.at(-1).payload;
+    assert.deepEqual(
+      { loopId: rowCap.loopId, iterations: rowCap.iterations, fix: rowCap.fix, onExhausted: rowCap.onExhausted },
+      { loopId: endPayload.loopId, iterations: endPayload.iterations, fix: endPayload.fix, onExhausted: endPayload.onExhausted ?? null },
+    );
     assert.equal(rowExh.status, 'ok');
     assert.equal(rowExh.code, null);
+    const rowNo = list.runs.find((r) => r.run_id === 'noloop');
+    assert.equal(rowNo.code, 'E_LIMIT_UNBOUNDED');
+    assert.equal(rowNo.fix?.max_iterations, null, 'the third wording needs a null bound');
   } finally {
     server.close();
   }
