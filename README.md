@@ -11,6 +11,7 @@ Status: **draft, not pushed**. This tree is the working copy of @员工三号.
 - `src/project.js` — the single projection function (full replay and SSE both call it).
 - `src/eventlog.js` — events.jsonl reader/verifier/writer (hash chain, half-line rule).
 - `src/lock.js` — exclusive run writer guard (`E_EVENTS_LOCKED`).
+- `src/procgroup.js` — residual-process check for node lifecycle §4: is the node's process group empty after return; emits the `proc-left` warn shape (not yet wired into `run.js`).
 - `src/run.js` — linear orchestrator (design → build → verify) + fake runner contract.
 - `src/serve.js` — Live: `/healthz`, `/snapshot`, `/events?since=N` (SSE), plus the M2-A canvas routes below.
 - `test/` — A1, A2.1/A2.2/A2.4, A4.1/A4.3, A5.2/A5.4/A5.5/A5.8/A5.9/A5.11/A5.12.
