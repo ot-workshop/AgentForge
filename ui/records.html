@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>运行记录 · AgentForge</title>
+<link rel="stylesheet" href="/records.css">
+</head>
+<body>
+<header>
+  <h1>运行记录</h1>
+  <p class="version">部署版本（服务端）：<span id="version">…</span></p>
+  <p class="hint">数字与 <code>/snapshot</code>、事件文件一致；每个步骤的点号指向事件 <code>seq</code>，悬停可看原文。</p>
+</header>
+<main>
+  <section id="list-pane">
+    <table id="runs">
+      <thead><tr><th>开始时间</th><th>状态</th><th>错误码</th><th>步骤</th><th>run</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p id="list-empty" hidden>还没有运行记录。</p>
+  </section>
+  <section id="detail-pane" hidden>
+    <p><a href="/records">← 全部运行</a></p>
+    <h2 id="detail-title"></h2>
+    <p id="detail-state"></p>
+    <table id="steps">
+      <thead><tr><th>阶段</th><th>第几次</th><th>状态</th><th>seq</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <h3>过程</h3>
+    <ol id="timeline"></ol>
+  </section>
+</main>
+<script src="/records.js"></script>
+</body>
+</html>

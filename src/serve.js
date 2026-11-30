@@ -15,6 +15,23 @@ import { validateFlow } from './validate.js';
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const UI_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 
+// The deploy version the served runs belong to (#流水线:#16). A deployed tree is
+// either the sha directory itself (`deploy.sh` starts `serve` from `<root>/<sha>/`) or
+// is reached through the deploy root's `current` link; both are the merged sha, so both
+// are tried, most specific first. A dev checkout (neither name is a sha) is "unknown"
+// rather than a guess.
+export function deployVersion(rootDir) {
+  const named = (p) => {
+    try {
+      const base = path.basename(fs.realpathSync(p));
+      return /^[0-9a-f]{7,40}$/i.test(base) ? base : null;
+    } catch {
+      return null;
+    }
+  };
+  return named(rootDir) ?? named(path.join(rootDir, 'current'));
+}
+
 function loadAllRuns(rootDir) {
   const runsDir = path.join(rootDir, '.forge', 'runs');
   const out = [];
@@ -103,10 +120,102 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
       req.on('close', () => clearInterval(timer));
       return;
     }
+    // Run records page (#流水线:#16): a read-only view over the same projection.
+    // `/healthz`, `/snapshot` and `/events` above keep their exact behaviour.
+    if (recordsRoute(req, res, url, { rootDir, uiDir })) return;
     // Canvas prototype routes (M2-A). They are additive and last: /healthz,
     // /snapshot and /events above are evaluated exactly as before.
     if (!canvasRoute(req, res, url, { rootDir, uiDir })) sendJson(res, 404, { error: 'not found' });
   });
+}
+
+// ---- run records page (#流水线:#16) --------------------------------------------
+// Reads the run list in the order v2.4 §3.1 fixes (`manifest.run_started_at`, never
+// mtime), takes every cell from `snapshot()` and every step/seq from `project()`,
+// and adds nothing of its own to what an event says.
+const RECORDS_UI = { '/records': 'records.html', '/records.html': 'records.html', '/records.js': 'records.js', '/records.css': 'records.css' };
+const RECORDS_LIMIT = 50;
+
+function manifestStart(rootDir, id) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(rootDir, '.forge', 'runs', id, 'manifest.json'), 'utf8'));
+    return j.run_started_at ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// One line per run: start time, status and, for a failed run, the code the run
+// itself ended with (run.end.payload). No status is inferred from anything else.
+export function recordList(rootDir, limit = RECORDS_LIMIT) {
+  const all = loadAllRuns(rootDir);
+  const byId = new Map(all.map((r) => [r.id, r]));
+  const snap = snapshot(merged(all));
+  const started = new Map();
+  for (const r of all) {
+    for (const item of project(r.events, 0)) if (item.type === 'run.start') started.set(item.run_id, item.ts);
+  }
+  const runs = snap.runs.map((r) => {
+    const events = project((byId.get(r.run_id) ?? { events: [] }).events, 0);
+    const end = [...events].reverse().find((e) => e.type === 'run.end') ?? null;
+    const status = end ? (end.payload?.status ?? 'ended') : 'running';
+    const startTs = r.run_started_at ?? started.get(r.run_id) ?? manifestStart(rootDir, r.run_id);
+    return { run_id: r.run_id, run_started_at: startTs, status, code: end?.payload?.code ?? null, lastSeq: r.lastSeq, cells: r.stages.length };
+  });
+  runs.sort((a, b) => String(b.run_started_at ?? '').localeCompare(String(a.run_started_at ?? '')));
+  return { runs: runs.slice(0, limit) };
+}
+
+// One run in full: the snapshot cells (verbatim) plus the projected events, which
+// carry every seq the page links to and the goto/end facts the page prints.
+export function recordRun(rootDir, id) {
+  const all = loadAllRuns(rootDir);
+  const run = all.find((r) => r.id === id);
+  if (!run) return null;
+  const events = [...project(run.events, 0)];
+  const cell = snapshot(merged([run])).runs.find((r) => r.run_id === id) ?? null;
+  return { run_id: id, cells: cell?.stages ?? [], events };
+}
+
+function recordsRoute(req, res, url, { rootDir, uiDir }) {
+  if (url.pathname === '/records' || RECORDS_UI[url.pathname]) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      methodNotAllowed(res, ['GET', 'HEAD']);
+      return true;
+    }
+    const file = path.join(uiDir, RECORDS_UI[url.pathname]);
+    if (!fs.existsSync(file)) return sendJson(res, 404, { error: 'not found' });
+    res.writeHead(200, { 'Content-Type': UI_TYPES[path.extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    if (req.method === 'HEAD') return res.end();
+    res.end(fs.readFileSync(file));
+    return true;
+  }
+  if (url.pathname === '/records/runs') {
+    if (req.method !== 'GET') {
+      methodNotAllowed(res, ['GET']);
+      return true;
+    }
+    sendJson(res, 200, { version: deployVersion(rootDir), ...recordList(rootDir) });
+    return true;
+  }
+  const m = /^\/records\/run\/([^/]+)$/.exec(url.pathname);
+  if (m) {
+    if (req.method !== 'GET') {
+      methodNotAllowed(res, ['GET']);
+      return true;
+    }
+    const id = decodeURIComponent(m[1]);
+    const body = recordRun(rootDir, id);
+    if (!body) {
+      sendJson(res, 404, {
+        errors: [structuredError({ code: 'E_UNKNOWN_RUN', severity: 'block', locatable: false, path: 'GET /records/run', ids: [`run:${id}`], fix: { action: 'pass a run id listed by GET /records/runs', available: recordList(rootDir).runs.map((r) => r.run_id) } })],
+      });
+      return true;
+    }
+    sendJson(res, 200, { version: deployVersion(rootDir), ...body });
+    return true;
+  }
+  return false;
 }
 
 const uiPaths = new Set(['/', '/index.html', '/canvas.html', '/canvas.js', '/canvas.css', '/flow-yaml.js', '/blocks.json', '/samples.json']);
