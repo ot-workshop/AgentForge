@@ -97,6 +97,8 @@ error is named once by `E_CONTRACT_MISMATCH`, not also by `E_UNBOUND_INPUT`.
 | `E_UNKNOWN_RUN` | block | false | `{action, available[]}` | runtime | — |
 | `E_INVALID_ARGS` | block | false | `{action}` | runtime | — |
 | `E_RUNTIME_TIMEOUT` | block | false | `{action, stage, timeout_s}` | runtime | — |
+| `E_RUN_ENDED` | block | false | `{action}` | runtime | — |
+| `E_RUN_NOT_ACTIVE` | block | false | `{action}` | runtime | — |
 
 ## Error-structure tests (one list, consumed by the validator unit tests)
 
@@ -130,6 +132,15 @@ a criterion for each. All four follow the v2.4 §2.3 six-key rule
 - `E_STAGE_CRASHED` — not a six-key error but the `run.end.payload.code` of a
   crashed run (node-lifecycle §2, **待码表定稿**): `{status:"crashed",
   code:"E_STAGE_CRASHED", reason:"<one line>"}`, no `stage.end` (A5.8), rc=2.
+- `E_STAGE_ABORTED` (block, not locatable) — a person stopped the run
+  (node-lifecycle §3, `forge abort --run <id> --by <name>`; **待码表定稿**): the
+  live stage gets one `stage.end{failed, error.code, payload.stoppedBy={name, at},
+  payload.reason}`, then `run.end{status:"aborted", code:"E_STAGE_ABORTED"}`, and
+  no `stage.start`/`stage.end` after it; rc=1; `fix` is `{action:
+  "rerun-from-here", run_id, stage}`. SIGINT/SIGTERM is not an abort and writes
+  none of this. `forge abort` itself refuses with `E_UNKNOWN_RUN` (no such run),
+  `E_RUN_ENDED` (already has `run.end`) or `E_RUN_NOT_ACTIVE` (no orchestrator
+  holds the run's lock).
 - `E_RUNTIME_UNAVAILABLE` (block, not locatable) — the binary could not start,
   exited non-zero for another reason, or refused the task book; `fix` is
   `{action, detail}`.
