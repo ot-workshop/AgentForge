@@ -3,9 +3,9 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge } from './records-live.js';
+import { stepBadge, runBadge, toolSummary } from './records-live.js';
 
-(() => {
+const page = (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const state = { version: null, runId: null, events: new Map(), source: null, lastSeq: 0 };
@@ -93,15 +93,15 @@ import { stepBadge, runBadge } from './records-live.js';
 
   // The events of one cell, in seq order. `stage.start` and `stage.end` are the only
   // two events the server writes for it; their payloads are shown as they are.
-  function cellEvents(c) {
-    return [...state.events.values()].filter((e) => e.stage === c.stage && e.iteration === c.iteration).sort((a, b) => a.seq - b.seq);
+  function cellEvents(c, events = state.events) {
+    return [...events.values()].filter((e) => e.stage === c.stage && e.iteration === c.iteration).sort((a, b) => a.seq - b.seq);
   }
 
-  function renderCells(cells) {
+  function renderCells(cells, events = state.events) {
     const tbody = $('steps').querySelector('tbody');
     tbody.innerHTML = '';
     for (const c of cells) {
-      const evs = cellEvents(c);
+      const evs = cellEvents(c, events);
       const start = evs.find((e) => e.type === 'stage.start');
       const end = [...evs].reverse().find((e) => e.type === 'stage.end');
       const io = (ev) => {
@@ -110,13 +110,33 @@ import { stepBadge, runBadge } from './records-live.js';
         return `<span class="seq" title="${esc(text)}">#${esc(ev.seq)}</span> <span class="raw">${esc(digest(ev.payload))}</span> ${details(JSON.stringify(ev.payload ?? {}, null, 2))}`;
       };
       const badge = stepBadge(c, end);
+      const tools = toolRow(c, end);
       const tr = document.createElement('tr');
       tr.innerHTML = `<td>${esc(c.stage)}</td><td>@${esc(c.iteration)}</td>` +
         `<td class="status-${esc(badge.cls)}" title="${esc(badge.detail ?? '')}">${esc(badge.label)}</td>` +
         `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>` +
         `<td>${io(start)}</td><td>${io(end)}</td>`;
       tbody.appendChild(tr);
+      if (tools) tbody.appendChild(tools);
     }
+  }
+
+  // §7 tool list of one cell: one small table under the cell's row, values as the
+  // event wrote them (already masked and cut to 256 by src/tools.js). A `null` from
+  // toolSummary means the field was not there (older run) and nothing is shown; an
+  // empty array is said out loud so "no tools" and "not recorded" differ on sight.
+  function toolRow(c, end) {
+    const t = toolSummary(end);
+    if (!t) return '';
+    const span = 6;
+    const open = `<tr class="tools" data-for="${esc(c.stage)}@${esc(c.iteration)}"><td></td><td colspan="${span - 1}">`;
+    const notice = '工具（stage.end.payload.tools；256 字符截断、密钥形状已遮）：';
+    if (t.count === 0) return `${open}<span class="muted">${notice}无（空数组）</span></td></tr>`;
+    const rows = t.items.map((x) => `<tr><td>${esc(x.name)}</td><td class="raw">${esc(x.args)}</td><td class="raw">${esc(x.result)}</td>` +
+      `<td>${esc(x.duration_ms ?? '')}${x.duration_ms != null ? ' ms' : ''}</td>` +
+      `<td class="status-${x.ok === true ? 'ok' : x.ok === false ? 'failed' : 'pending'}">${x.ok === true ? '成功' : x.ok === false ? '失败' : '未记'}</td></tr>`).join('');
+    return `${open}<div class="muted">${notice}${t.count} 条</div>` +
+      `<table class="tools-table"><thead><tr><th>工具</th><th>参数</th><th>结果</th><th>耗时</th><th>成功</th></tr></thead><tbody>${rows}</tbody></table></td></tr>`;
   }
 
   function gotoText(ev) {
@@ -265,6 +285,17 @@ import { stepBadge, runBadge } from './records-live.js';
     return showList();
   }
 
-  window.addEventListener('hashchange', route);
-  route();
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('hashchange', route);
+    route();
+  }
+  return { renderCells };
 })();
+
+// `node --test` reaches the paint path through this: the same renderCells the page
+// uses, handed its own event set. Nothing runs at import time without a DOM.
+export const renderCellsForTest = (cells, events) => {
+  const map = new Map();
+  for (const ev of events) map.set(ev.seq, ev);
+  return page.renderCells(cells, map);
+};

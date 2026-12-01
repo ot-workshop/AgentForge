@@ -15,3 +15,7 @@ tr.aborted td { background: #f3f0fa; }
 ol#timeline { padding-left: 1.4rem; }
 ol#timeline li { margin: .1rem 0; }
 .raw { font-family: ui-monospace, monospace; font-size: .8rem; color: #444; white-space: pre-wrap; }
+tr.tools td { background: #fafbfc; }
+table.tools-table { width: auto; margin: .2rem 0 .4rem; font-size: .85rem; }
+table.tools-table th, table.tools-table td { padding: .1rem .4rem; }
+table.tools-table td.raw { max-width: 28rem; word-break: break-all; }
