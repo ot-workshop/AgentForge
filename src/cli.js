@@ -24,6 +24,11 @@ const USAGE = `forge <command> [options]
                                              人触发的中止：停一个正在跑的 run，落
                                              stage.end(failed,E_STAGE_ABORTED,stoppedBy) → run.end(aborted)
   serve [--port <n>]                          Live（/healthz /snapshot /events）
+  credential set <name> --stdin | --file <f> [--replace] [--note <text>]
+                                             人把凭据放进本机文件（0600，默认 ~/.forge/credentials.json）；
+                                             只收名字，从不回显值；已存在必须 --replace
+  credential list                            名字 + 创建时间 + 被哪些 Flow 引用（没有值）
+  credential rm <name>                       删一个（同样只报名字）
   validate <flow.yaml> [--json]          块按 FORGE_ROOT，否则流程文件所在仓库
   run --run <run_id> --flow <path> [--stage-timeout <s>] [--runtime design] [--max-runtime-calls <n>]
                                              [--by <name> --goal <text> --acceptance <ref>]
@@ -83,6 +88,55 @@ function flowProjectDir(absFlow) {
 function emitErrors(errors, json) {
   if (json) process.stdout.write(JSON.stringify({ errors }) + '\n');
   else for (const e of errors) process.stderr.write(`${e.code}: ${e.path || ''}${e.fix?.action ? ` — ${e.fix.action}` : ''}\n`);
+}
+
+// Credential objects (员工一号 7d5e5805): a person puts a value into this
+// machine's file; Flow / task book / events only ever name it `cred://<name>`.
+// Every branch reports the NAME and never the value. Returns the exit code, or
+// throws the same error objects the other commands throw (so -e prints them the
+// usual way).
+async function credentialCommand(opts, json) {
+  const Cred = await import('./credentials.js');
+  const action = opts._[0] ?? null;
+  const name = opts._[1] ?? null;
+  if (action === 'list') {
+    if (opts._.length > 1) throw { errors: [Cred.credError('E_INVALID_ARGS', 'credential list takes no name', 'list every registered credential')], exitCode: 1 };
+    const store = Cred.storePath(root());
+    const listed = Cred.listCredentials({ rootDir: root() });
+    if (json) {
+      process.stdout.write(JSON.stringify({ v: 1, path: store, credentials: listed }) + '\n');
+    } else {
+      process.stdout.write(`credentials: ${store}${listed.length ? '' : '（空）'}\n`);
+      for (const c of listed) process.stdout.write(`${c.name}  created ${c.created_at || 'unknown'}  refs ${c.refs.length ? c.refs.join(', ') : '-'}\n`);
+    }
+    return 0;
+  }
+  if (action === 'rm') {
+    if (!name || opts._.length > 2) throw { errors: [Cred.credError('E_INVALID_ARGS', 'credential rm', 'credential rm takes exactly one name')], exitCode: 1 };
+    const res = Cred.removeCredential({ rootDir: root(), name });
+    process.stdout.write(json ? JSON.stringify({ v: 1, removed: res.name }) + '\n' : `removed ${res.name}\n`);
+    return 0;
+  }
+  if (action === 'set') {
+    if (!name || opts._.length > 2) throw { errors: [Cred.credError('E_INVALID_ARGS', 'credential set', 'credential set takes exactly one name')], exitCode: 1 };
+    const fromStdin = !!opts.stdin;
+    const fromFile = typeof opts.file === 'string' && opts.file !== '';
+    if (fromStdin === fromFile) throw { errors: [Cred.credError('E_INVALID_ARGS', 'credential set', 'give the value with --stdin or --file <f>, not both and not neither')], exitCode: 1 };
+    if (opts.replace && opts.replace !== true) throw { errors: [Cred.credError('E_INVALID_ARGS', '--replace', '--replace takes no value')], exitCode: 1 };
+    let value;
+    if (fromFile) {
+      const f = path.resolve(String(opts.file));
+      if (!fs.existsSync(f)) throw { errors: [Cred.credError('E_FILE_NOT_FOUND', '--file <path>', 'pass an existing file holding the value')], exitCode: 1 };
+      value = Cred.readValueFile(f);
+    } else {
+      value = Cred.readValueStdin();
+    }
+    const note = typeof opts.note === 'string' ? opts.note : '';
+    const res = Cred.setCredential({ rootDir: root(), name, value, replace: opts.replace === true, note });
+    process.stdout.write(json ? JSON.stringify({ v: 1, stored: res.name, replaced: res.replaced }) + '\n' : `${res.replaced ? 'replaced' : 'stored'} ${res.name}\n`);
+    return 0;
+  }
+  throw { errors: [Cred.credError('E_INVALID_ARGS', `credential ${action ?? ''}`.trim(), 'use `forge credential set|list|rm`')], exitCode: 1 };
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -201,7 +255,7 @@ export async function main(argv = process.argv.slice(2)) {
         // One shape for both modes: -e prints a JSON error object; plain forks
         // print the `code: path` line (as before). A beforeWrite refusal has no run
         // dir, so this is the only way the caller learns why nothing ran.
-        if (res.exitCode !== 0 && res.error && (json || res.beforeWrite)) emitErrors([res.error], json);
+        if (res.exitCode !== 0 && res.error && (json || res.beforeWrite || res.errorSeverity !== 'silent')) emitErrors([res.error], json);
         return res.exitCode;
       }
       case 'rerun': {
@@ -324,6 +378,9 @@ export async function main(argv = process.argv.slice(2)) {
         process.on('SIGINT', stop);
         process.on('SIGTERM', stop);
         return null;
+      }
+      case 'credential': {
+        return credentialCommand(opts, json);
       }
       case 'snapshot': {
         const { events } = readEvents(runFile(opts));

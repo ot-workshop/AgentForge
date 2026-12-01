@@ -145,6 +145,26 @@ a criterion for each. All four follow the v2.4 §2.3 six-key rule
   exited non-zero for another reason, or refused the task book; `fix` is
   `{action, detail}`.
 
+Credential objects (M3 block 4, 员工一号 7d5e5805; **new names, unused until the
+credential PR lands** — no row added to the table above yet):
+
+- `E_CREDENTIAL_NOT_FOUND` (block, not locatable) — a flow's `env` names
+  `cred://<name>` and this machine has no value under that name. The node is
+  **not started** (no `stage.start`), the run gets one
+  `run.start → run.end{status:"failed", code}` pair; rc=1; `fix.action` tells the
+  person who runs the server to `forge credential set <name> --stdin` there.
+  There is no fallback to a same-named variable already in the environment.
+- `E_CREDENTIAL_EXISTS` (block, not locatable) — `forge credential set` for a name
+  that already holds a value, without `--replace`. Nothing is written.
+- `E_CREDENTIAL_REF_INVALID` (block, not locatable) — a node's `env` value is not
+  exactly `cred://<name>` (a literal, a bad name, a bad variable name, or a
+  malformed entry). Refused before the run dir, the lock or any event; `path` is
+  `nodes.<id>.env[.<KEY>]`.
+- `E_CREDENTIAL_FILE_INVALID` (block, not locatable) — the credential file is not
+  JSON or not `{"v":1,"credentials":{…}}`. The command never overwrites it.
+- `E_CREDENTIAL_FILE_LOCATION` (block, not locatable) — the store path is inside
+  `.forge/runs/` (it would be copied with the run and reachable through `..`).
+
 A real runtime's Submit whose `evidence[].cmd` or `check` holds a URL is
 `E_SCHEMA_INVALID` with `path` at that evidence entry: the runtime goes to the
 network, the products may not depend on it.

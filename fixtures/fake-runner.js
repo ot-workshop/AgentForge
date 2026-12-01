@@ -12,11 +12,24 @@
 //                    state file, so successive runs do not bleed into each other)
 //   multi-output     two artifacts (subflow case, P0.5)
 import { appendFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 const stage = process.argv[2] || process.env.FORGE_STAGE || 'stage';
 const mode = process.env.FORGE_FAKE || '1';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const base = { v: 1, artifacts: [{ path: `out/${stage}`, kind: 'tree' }], summary: `${stage} done`, evidence: [{ check: 'stub', cmd: 'noop', exit: 0 }] };
+// Credential probe (M3 block 4): `probe-<stage>` reports what this node could read
+// from the credential environment it was given. It names the KEY it saw, never the
+// value; a value that arrived is reported by length + sha256 prefix only after a
+// deliberate "echo" of it in the evidence, so a test can prove the orchestrator
+// scrubs what a node hands back.
+if (mode === `probe-${stage}`) {
+  const key = process.env.FORGE_PROBE_KEY || 'DEMO_KEY';
+  const v = process.env[key];
+  const seen = v === undefined ? null : { len: v.length, sha: createHash('sha256').update(v).digest('hex').slice(0, 12) };
+  out({ ...base, status: 'ok', summary: `probe ${key}=${seen ? 'present' : 'absent'}`, evidence: [{ check: 'credential-env', cmd: `env:${key}`, exit: 0 }], next_hint: seen ? `sees ${seen.sha} ${v}` : null, echo: seen ? v : null });
+  process.exit(0);
+}
 if (mode && mode.startsWith('fail-')) {
   // Stage-scoped failure: `fail-<stage>` makes only that stage submit `failed`.
   if (stage === mode.slice(5)) out({ ...base, status: 'failed', evidence: [{ check: 'stub', cmd: 'noop', exit: 1 }], next_hint: `${stage} failed` });
