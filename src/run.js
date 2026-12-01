@@ -67,7 +67,7 @@ function resolveValueTemplate(value, { produced, stage }) {
   return produced.get(key).get(out);
 }
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null }) {
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -284,6 +284,9 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         fake: fake ?? null,
         // #28: only declared params, already typed; an empty map means "none declared".
         params: runParams,
+        // #36: a child run names the run, stage and turn of the sub-pipeline node
+        // that started it; a run a person started has no parent.
+        ...(parent ? { parent: { run_id: String(parent.run_id), stage: String(parent.stage), iteration: Number(parent.iteration) || 1 } } : {}),
         ...(openedBy ? { goal: String(openedBy.goal), acceptance: String(openedBy.acceptance) } : {}),
         ...(resume ? { resumed_from: resume.resumedFrom } : {}),
         ...(resume && acceptFlowChange ? { flowChange: resume.flowChange } : {}),
@@ -348,6 +351,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const prevArtifacts = pending ? (ctxChain.get(pending.from) ?? []) : [];
       const nodeDef = doc?.nodes?.find((n) => n.id === stage) ?? {};
       const plain = isPlainNode(nodeDef);
+      const isPipeline = nodeDef.type === 'pipeline';
       const isCall = nodeDef.type === 'call';
       // #29: a plain node's `with:` values reference earlier outputs by value. A
       // reference to something never produced stops the run before this stage starts.
@@ -408,8 +412,40 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         iteration,
         actor: { kind: 'orchestrator', name: 'forge' },
         type: 'stage.start',
-        payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS) },
+        // #36: a sub-pipeline node names the child flow and its sha256 at the moment
+        // of the call (the same bytes the child run's manifest will record).
+        payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), ...(isPipeline ? { pipeline: { path: pipelineRecordPath(nodeDef.pipeline, rootDir), sha256: pipelineSha(nodeDef.pipeline, rootDir), version: nodeDef.version ?? null, wait: nodeDef.wait ?? 'blocking' } } : {}) },
       });
+      if (isPipeline) {
+        const sub = await runSubPipeline({
+          node: nodeDef, parentRun: id, stage, iteration, rootDir, runDir,
+          childParams: pipelineChildParams(nodeDef, { produced: ctxValues, stage, callValues, flowParams: runParams }),
+          validateParent: true,
+        });
+        writeWarnIfHalf(writer, runDir, id, stage);
+        writer.append({
+          run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end',
+          payload: { status: sub.status, submit: sub.submit, tools: [], ...(sub.error ? { error: sub.error } : {}) },
+        });
+        if (sub.submit?.outputs) ctxValues.set(`${stage}@${iteration}`, new Map([['sub_pipeline', sub.submit.outputs.sub_pipeline]]));
+        const takenSub = pickEdge(graph.out.get(stage) ?? [], sub.status, sub.submit.status);
+        if (!takenSub) {
+          if (sub.status !== 'ok') {
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed' } });
+            writer.sync();
+            writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
+            return { exitCode: 1, runId: id, error: sub.error };
+          }
+          const nextAfterSub = graph.linear ? graph.nodes[graph.nodes.indexOf(stage) + 1] : null;
+          if (nextAfterSub == null) break;
+          pending = null;
+          cursor = nextAfterSub;
+          continue;
+        }
+        pending = takenSub.raw;
+        cursor = takenSub.edge.to;
+        continue;
+      }
       if (plain) {
         // #29: a script node runs one command in its own directory; a judge node
         // compares a value and never starts a process. Both end with a normal
@@ -789,6 +825,148 @@ export function judgeRunEndFailed(error, used) {
     return { status: 'failed', code: error.code, loopId: error.fix.loop_id, from: error.ids[0], to: error.ids[1], iterations: used, fix: error.fix };
   }
   return { status: 'failed' };
+}
+
+// ---- sub-pipeline node (#流水线:#36) ----------------------------------------
+// A `type: pipeline` node starts a separate run of another flow in this project.
+// The child is its own run: its own run dir, events, chain and manifest; the only
+// link back is `run.start.payload.parent`. `wait: blocking` holds the parent until
+// the child ends; `wait: async` returns at once and the parent's run.end never
+// means the child succeeded (the records page shows it as still running).
+
+const PIPELINE_TIMEOUT_4294967 = 4294967; // setTimeout's own ceiling (ms)
+
+// The child flow path as the project records it (relative, `/` separators).
+export function pipelineRecordPath(pipeline, rootDir) {
+  if (typeof pipeline !== 'string' || !pipeline.trim()) return null;
+  return recordFlowPath(path.resolve(rootDir, pipeline), rootDir);
+}
+
+// sha256 of the child flow's bytes right now: "the version at the moment of the call".
+export function pipelineSha(pipeline, rootDir) {
+  if (typeof pipeline !== 'string' || !pipeline.trim()) return null;
+  const f = path.resolve(rootDir, pipeline);
+  return fs.existsSync(f) ? sha256Hex(fs.readFileSync(f)) : null;
+}
+
+// `with:` maps a param of the child flow to a value: `{{params.x}}` (the parent's
+// param) is expanded first, a whole `{{node.output}}` reference takes the value the
+// parent run already produced, anything else is a literal. Values stay literal.
+function pipelineChildParams(node, { produced, stage, flowParams }) {
+  const out = {};
+  const withObj = node?.with && typeof node.with === 'object' && !Array.isArray(node.with) ? node.with : {};
+  for (const [k, v] of Object.entries(withObj)) {
+    if (typeof v === 'string') {
+      const t = expandParams(v, flowParams);
+      out[k] = resolveValueTemplate(t, { produced, stage });
+    } else out[k] = v;
+  }
+  return out;
+}
+
+// Run one child run to completion (blocking) or start it and detach (async).
+// Returns { status, submit, error? } in the same shape every other node ends with.
+async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runDir, childParams }) {
+  const sub = { status: 'failed', submit: null, ctrl: null, child: null };
+  const pipeline = node?.pipeline;
+  const where = `nodes.${stage}`;
+  const done = (error) => ({ status: 'failed', error, submit: { v: 1, status: 'failed', artifacts: [], summary: `sub-pipeline ${stage}: ${error.code}`, evidence: [{ check: 'pipeline', cmd: String(pipeline ?? ''), exit: 1 }] } });
+  if (typeof pipeline !== 'string' || !pipeline.trim()) return done(structuredError({ code: 'E_SUBPIPELINE_NOT_FOUND', severity: 'block', locatable: false, path: `${where}.pipeline`, ids: [stage], fix: { action: 'name the child flow: `pipeline: flows/<name>.yaml`' } }));
+  const childAbs = path.resolve(rootDir, pipeline);
+  const rec = recordFlowPath(childAbs, rootDir);
+  if (rec === null || !fs.existsSync(childAbs)) return done(structuredError({ code: 'E_SUBPIPELINE_NOT_FOUND', severity: 'block', locatable: false, path: `${where}.pipeline`, ids: [stage], fix: { action: 'the child flow must exist inside this project', pipeline, rootDir } }));
+  // `version: sha256:<hex>` names the bytes this call is meant for. There is no
+  // history store: a mismatch (or an unreadable child) is refused before any run.
+  if (typeof node.version === 'string') {
+    const want = /^sha256:([0-9a-f]{64})$/.exec(node.version);
+    if (!want) return done(structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `${where}.version`, ids: [stage], fix: { action: 'version is `sha256:<64 hex>`', got: node.version } }));
+    if (pipelineSha(pipeline, rootDir) !== want[1]) return done(structuredError({ code: 'E_FLOW_VERSION_MISMATCH', severity: 'block', locatable: false, path: `${where}.version`, ids: [stage], fix: { action: 'no history store: a version pin can only match the flow as it is now', pipeline: rec, wanted: node.version, actual: `sha256:${pipelineSha(pipeline, rootDir) ?? ''}` } }));
+  }
+  // The child names a run after the parent's (`<parent>-<stage>-<turn>`); a run
+  // already ended under that id would refuse the start, so it gets the next free
+  // number of the same shape. A run still live under it is not ours to touch.
+  let childId = `${parentRun}-${stage}-${iteration}`;
+  for (let n = 2; fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'manifest.json')); n++) {
+    const finished = fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')) && readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events.some((e) => e.type === 'run.end');
+    if (!finished) {
+      return done(structuredError({ code: 'E_SUBPIPELINE_NOT_FOUND', severity: 'block', locatable: false, path: `runs/${childId}`, ids: [childId], fix: { action: 'a run under that id is still live; the child is not started', run_id: childId } }));
+    }
+    childId = `${parentRun}-${stage}-${iteration}-${n}`;
+  }
+  // The child's own declarations judge the params it is given (types, required,
+  // unknown names) before the child run exists.
+  let childDoc = null;
+  try { childDoc = parseYaml(fs.readFileSync(childAbs, 'utf8'), childAbs); } catch { return done(structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `${where}.pipeline`, ids: [stage], fix: { action: 'the child flow is valid YAML', pipeline: rec } })); }
+  const wantParams = resolveParams(childDoc?.params, childParams);
+  if (wantParams.error) return done(structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: `${where}.with`, ids: [stage], fix: { action: 'the child flow judges its own params', pipeline: rec, detail: wantParams.error.fix ?? null } }));
+  const wait = node.wait ?? 'blocking';
+  const args = [path.join(rootDir, 'bin', 'forge.js'), 'run', '--run', childId, '--flow', rec, '--parent', `${parentRun}:${stage}:${iteration}`, ...Object.entries(wantParams.params).flatMap(([k, v]) => ['--param', `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`])];
+  const env = { ...process.env, FORGE_ROOT: rootDir };
+  const exitOf = (code) => (code == null ? 1 : code);
+  if (wait === 'async') {
+    const child = spawnRuntime(process.execPath, args, { cwd: rootDir, env, detached: true, stdio: 'ignore' });
+    child.unref();
+    const outputs = { sub_pipeline: { run_id: childId, status: 'running', wait: 'async' } };
+    return {
+      status: 'ok',
+      submit: { v: 1, status: 'ok', artifacts: [], summary: `sub-pipeline ${childId} started (async, still running)`, evidence: [{ check: 'pipeline', cmd: rec, exit: 0, wait: 'async' }], outputs, runtime: { name: 'pipeline', wait: 'async' } },
+    };
+  }
+  // Both waits watch the child for the whole run, on the event loop's own timers:
+  // `spawnSync` would block the timers that carry the parent's abort down.
+  // The child runs in its own process. Both waits keep this loop on its timers (a
+  // `spawnSync` here would block the timers that carry the parent's abort down).
+  const ok = await new Promise((resolve) => {
+    const child = spawnRuntime(process.execPath, args, { cwd: rootDir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (c) => (out += c));
+    child.stderr.on('data', (c) => (err += c));
+    let killed = false;
+    let exited = undefined;
+    const timer = setTimeout(() => { killed = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }, PIPELINE_TIMEOUT_4294967);
+    // The parent's abort cascades: the child gets its own abort request (the same
+    // §3 path a person's abort takes) and ends `run.end{aborted}` on its own, which
+    // the child's own exit then reports here.
+    // Polled on this loop, not an event: a child that took an abort carries its own
+    // `run.end{aborted}`, and the parent reads that end rather than the exit code.
+    const watch = setInterval(() => {
+      const dir = path.join(rootDir, '.forge', 'runs', childId);
+      // The child's own end is the answer: a child that took an abort carries
+      // `run.end{aborted}`. Until it is there, keep carrying the parent's abort down.
+      const file = path.join(dir, 'events.jsonl');
+      const a = readAbort(runDir);
+      // `cascade: false`: the child carries its own children down itself.
+      if (a && !fs.existsSync(path.join(dir, ABORT_FILE))) {
+        try { writeAbortRequest({ rootDir, runId: childId, name: a.name, reason: a.reason || 'parent aborted', cascade: false }); } catch { /* nothing live to stop yet */ }
+      }
+      if (!fs.existsSync(file)) return;
+      const ended = readEvents(file).events.some((e) => e.type === 'run.end');
+      if (!ended) return;
+      clearTimeout(timer);
+      clearInterval(watch);
+      resolve({ code: 0, out, err });
+    }, 50);
+    // The exit is only the fallback: a child killed before it could end has no
+    // `run.end`, and the exit code is then the parent's only fact about it.
+    child.on('close', (childCode) => { exited = killed ? null : childCode; });
+    child.on('error', (e) => { err += String(e?.message ?? e); exited = null; });
+  });
+  const childEvents = fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')) ? readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events : [];
+  const end = [...childEvents].reverse().find((e) => e.type === 'run.end');
+  const status = end?.payload?.status ?? (exitOf(ok.code) === 0 ? 'ok' : 'failed');
+  // A failed child run names its own failing node: `run.end.payload` may carry a
+  // code (aborted, limit) or only `failed`; then the last failed stage.end's code
+  // is the child's reason.
+  const lastFailedStage = [...childEvents].reverse().find((e) => e.type === 'stage.end' && (e.payload?.status ?? '') !== 'ok');
+  const code = end?.payload?.code ?? (end?.payload?.status && end.payload.status !== 'ok' ? (lastFailedStage?.payload?.error?.code ?? 'E_SUBPIPELINE_FAILED') : (exitOf(ok.code) === 0 ? null : 'E_STAGE_FAILED'));
+  const outputs = { sub_pipeline: { run_id: childId, status, ...(code ? { code } : {}) } };
+  const failed = status !== 'ok';
+  return {
+    status: failed ? 'failed' : 'ok',
+    submit: { v: 1, status: failed ? 'failed' : 'ok', artifacts: [], summary: `sub-pipeline ${childId}: ${status}${code ? ` (${code})` : ''}`, evidence: [{ check: 'pipeline', cmd: rec, exit: exitOf(ok.code), wait: 'blocking' }], outputs, runtime: { name: 'pipeline', wait: 'blocking' } },
+    error: failed ? structuredError({ code: status === 'aborted' || code === 'E_LIMIT_UNBOUNDED' ? code : 'E_SUBPIPELINE_FAILED', severity: 'block', locatable: false, path: `runs/${childId}/events.jsonl#run.end`, ids: [`run:${childId}`, `stage:${stage}`], fix: { action: 'open the child run, fix it, rerun the parent', run_id: childId, status, ...(code ? { code } : {}) } }) : null,
+  };
 }
 
 // The stage's Submit, judged once: which `status` the stage.end records and
@@ -1446,7 +1624,7 @@ export function readAbort(runDir) {
   }
 }
 
-export function writeAbortRequest({ rootDir, runId, name, reason }) {
+export function writeAbortRequest({ rootDir, runId, name, reason, cascade = true }) {
   const runDir = path.join(rootDir, '.forge', 'runs', runId);
   if (!fs.existsSync(path.join(runDir, 'events.jsonl'))) return { error: structuredError({ code: 'E_UNKNOWN_RUN', severity: 'block', locatable: false, path: `runs/${runId}`, ids: [`run:${runId}`], fix: { action: 'pass the id of an existing run' } }), exitCode: 1 };
   const events = readEvents(path.join(runDir, 'events.jsonl')).events;
@@ -1458,7 +1636,45 @@ export function writeAbortRequest({ rootDir, runId, name, reason }) {
   if (!Number.isInteger(pid)) return { error: structuredError({ code: 'E_RUN_NOT_ACTIVE', severity: 'block', locatable: false, path: `runs/${runId}/.events.lock`, ids: [`run:${runId}`], fix: { action: 'no orchestrator holds this run; nothing to abort (a stale lock is not an abort)' } }), exitCode: 1 };
   const request = { v: 1, run_id: runId, name, reason: reason ?? '', at: new Date().toISOString(), pid_of_orchestrator: pid };
   fs.writeFileSync(path.join(runDir, ABORT_FILE), JSON.stringify(request) + '\n');
-  return { exitCode: 0, runId, request };
+  // #36: the abort cascades to the child runs this run started — each gets its own
+  // abort request (the same §3 path), and a child that already ended is untouched.
+  const cascaded = cascade ? cascadeAbort({ rootDir, events, name, reason: reason ?? '', seen: new Set([runId]) }) : [];
+  return { exitCode: 0, runId, request, cascaded };
+}
+
+// Every live run whose `run.start.payload.parent.run_id` names a run being aborted
+// gets the same request, depth first (a child may itself have started children).
+// A request writes only while the run is live: no events, no run.end, no lock owner
+// means there is nothing running to stop.
+export function cascadeAbort({ rootDir, events, name, reason, seen }) {
+  const out = [];
+  const parentOf = new Map();
+  // A run dir may have restarted (a resumed run) and written run.start twice: the
+  // first one names the parent and is the one that counts.
+  for (const e of events ?? []) {
+    if (e.type === 'run.start' && e.payload?.parent?.run_id && !parentOf.has(e.run_id)) parentOf.set(e.run_id, String(e.payload.parent.run_id));
+  }
+  const stack = [...parentOf].filter(([, p]) => seen.has(p));
+  while (stack.length) {
+    const [childId] = stack.shift();
+    if (seen.has(childId)) continue;
+    seen.add(childId);
+    const dir = path.join(rootDir, '.forge', 'runs', childId);
+    const file = path.join(dir, 'events.jsonl');
+    if (!fs.existsSync(file)) continue;
+    const childEvents = readEvents(file).events;
+    const ended = childEvents.some((e) => e.type === 'run.end');
+    const owner = path.join(dir, '.events.lock', 'owner.json');
+    let pid = null;
+    try { pid = JSON.parse(fs.readFileSync(owner, 'utf8')).pid ?? null; } catch { pid = null; }
+    if (!ended && Number.isInteger(pid)) {
+      const request = { v: 1, run_id: childId, name, reason: reason || 'parent aborted', at: new Date().toISOString(), pid_of_orchestrator: pid };
+      fs.writeFileSync(path.join(dir, ABORT_FILE), JSON.stringify(request) + '\n');
+      out.push(childId);
+    }
+    for (const [g, p] of parentOf) if (p === childId && !seen.has(g)) stack.push([g]);
+  }
+  return out;
 }
 
 // While a node runs, poll the run directory for the abort request. Resolves

@@ -1,0 +1,11 @@
+# #36 test flow: one slow script node (the run is still going when the parent ends).
+id: sub-child-slow
+version: 1
+entry: slow
+nodes:
+  - id: slow
+    type: script
+    run: node $PROJECT/tools/test-scripts/slow.mjs
+    outputs:
+      done: { type: json }
+edges: []

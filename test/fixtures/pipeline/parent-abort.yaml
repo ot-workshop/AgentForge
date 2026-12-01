@@ -1,0 +1,10 @@
+# #36 test flow: a blocking sub-pipeline whose child is one slow script node; a
+# person aborts the parent while it waits, and the abort cascades to the child.
+id: sub-parent-abort
+version: 1
+entry: sub
+nodes:
+  - id: sub
+    type: pipeline
+    pipeline: flows/child-slow.yaml
+edges: []

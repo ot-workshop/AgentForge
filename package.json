@@ -3,8 +3,10 @@
   "version": "0.0.0-m1",
   "private": true,
   "type": "module",
-  "bin": { "forge": "bin/forge.js" },
+  "bin": {
+    "forge": "bin/forge.js"
+  },
   "scripts": {
-    "test": "node --test test/"
+    "test": "node --test test/ examples/daily-news/test/"
   }
 }

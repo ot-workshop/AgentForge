@@ -1,0 +1,11 @@
+# #36 test flow: a child run whose first node always fails (a failing script).
+id: sub-child-fail
+version: 1
+entry: boom
+nodes:
+  - id: boom
+    type: script
+    run: node $PROJECT/tools/test-scripts/fail.mjs
+    outputs:
+      items: { type: json }
+edges: []

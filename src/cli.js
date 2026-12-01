@@ -272,6 +272,11 @@ export async function main(argv = process.argv.slice(2)) {
         if (given > 0 && given < 3) throw usageError('--by, --goal and --acceptance go together (a person opens a run with its acceptance criteria)');
         const res = await runLinear({
           rootDir: root(),
+          // #36: a sub-pipeline node starts a child run with `forge run`; the child
+          // records which run, stage and turn started it (`run.start.payload.parent`).
+          parent: opts.parent === undefined || opts.parent === true
+            ? null
+            : (() => { const [run_id, stage, iteration] = String(opts.parent).split(':'); return { run_id, stage, iteration: Number(iteration) || 1 }; })(),
           // --runtime-bin <path> pins the binary of the --runtime stage (#26), as does
           // a $FORGE_RUNTIME_BIN already set for the CLI; without a pin that stage
           // runs the binary its executor names.

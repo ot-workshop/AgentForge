@@ -1,0 +1,12 @@
+# #36 test flow: the pin names bytes the child flow does not have.
+id: sub-parent-version
+version: 1
+entry: sub
+nodes:
+  - id: sub
+    type: pipeline
+    pipeline: flows/child.yaml
+    version: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    with:
+      topic: pinned
+edges: []
