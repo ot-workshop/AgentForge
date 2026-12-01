@@ -56,6 +56,15 @@ function workspace({ runtime = null } = {}) {
   return { root, bin };
 }
 
+// A shell that runs inside an AgentForge node carries FORGE_RUNTIME_BIN itself;
+// that is a pin for the CLI, so no-pin tests start from an env without it.
+function withoutBinPin(env) {
+  const out = { ...env };
+  delete out.FORGE_RUNTIME_BIN;
+  delete out.FORGE_RUNTIME_PINNED;
+  return out;
+}
+
 function withRunner(root, name) {
   const f = path.join(root, 'agents', 'architect.yaml');
   fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/runtime:\n  runner: [a-z-]+/, `runtime:\n  runner: ${name}`));
@@ -200,4 +209,55 @@ test('#26 validate names E_UNKNOWN_EXECUTOR for a node-level and an AgentSpec-le
   const e2 = JSON.parse(v2.stdout).errors.find((e) => e.code === 'E_UNKNOWN_EXECUTOR');
   assert.ok(e2, v2.stdout);
   assert.equal(e2.fix.from, 'agent.runtime');
+});
+
+test("#26 routing through PATH, no --runtime-bin: only the node executor's binary is called (red if any of the three routing fixes is removed)", () => {
+  const { root: raw } = workspace();
+  const root = withRunner(raw, 'codex');
+  // The workspace's package.json says {"type":"module"}; the fakes live outside it,
+  // one per executor, and record every call and the env they were started with.
+  const bindir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  const logFile = path.join(bindir, 'calls.log');
+  const envFile = path.join(bindir, 'env.jsonl');
+  const body = (name) => [
+    '#!/usr/bin/env node',
+    `const fs = require('fs');`,
+    `fs.appendFileSync(${JSON.stringify(envFile)}, JSON.stringify({ FORGE_RUNTIME_BIN: process.env.FORGE_RUNTIME_BIN, FORGE_RUNTIME_PINNED: process.env.FORGE_RUNTIME_PINNED }) + String.fromCharCode(10));`,
+    `fs.appendFileSync(${JSON.stringify(logFile)}, 'called ' + ${JSON.stringify(name)} + ' ' + process.argv.slice(2).join(' ') + String.fromCharCode(10));`,
+    `if (process.argv.includes('--version')) { console.log(${JSON.stringify(name)} + ' 9.9.9'); process.exit(0); }`,
+    `let input = '';`,
+    `process.stdin.on('data', (c) => (input += c));`,
+    `process.stdin.on('end', () => {`,
+    `  try { fs.writeFileSync('plan.md', '# plan by ' + ${JSON.stringify(name)} + String.fromCharCode(10)); } catch (e) { process.stderr.write('write failed: ' + e.message + String.fromCharCode(10)); }`,
+    `  process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'wrote plan via ' + ${JSON.stringify(name)} } }) + String.fromCharCode(10));`,
+    `});`,
+  ].join('\n');
+  for (const n of ['codex', 'opencode']) fs.writeFileSync(path.join(bindir, n), body(n), { mode: 0o755 });
+  // No --runtime-bin and no inherited pin: the adapter's binary must come from the
+  // node's executor, and the version probe must ask that same program.
+  const r = spawnSync(process.execPath, [FORGE, 'run', '--run', 'path1', '--flow', 'flows/main.yaml', '--runtime', 'design'], {
+    cwd: root, env: withoutBinPin({ ...process.env, FORGE_ROOT: root, PATH: `${bindir}${path.delimiter}${process.env.PATH}` }), encoding: 'utf8', timeout: 180000,
+  });
+  const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n') : [];
+  assert.equal(r.status, 0, `rc=${r.status} stderr=${r.stderr.slice(-500)} log=${JSON.stringify(log)}`);
+  assert.equal(log.length, 2, JSON.stringify(log));  // probe + run, nothing else
+  assert.equal(log.filter((l) => l.endsWith(' --version')).length, 1, 'exactly one version probe: ' + JSON.stringify(log));
+  assert.ok(log.every((l) => l.startsWith('called codex ')), JSON.stringify(log) + ' PATH=' + bindir);
+  assert.ok(log.some((l) => l.includes(' --version')), 'the version probe asked codex');
+  assert.ok(log.some((l) => /^called codex exec --json/.test(l)), 'the run used codex argv');
+  assert.ok(!log.some((l) => l.startsWith('called opencode ')), 'opencode was never involved');
+  // Exactly a probe and a run, both codex: if the probe had gone to another
+  // program (or run twice), the list would carry its call too.
+  assert.equal(new Set(log.map((l) => l.split(' ')[1])).size, 1, 'probe and run asked the same program: ' + JSON.stringify(log));
+  // The pin the orchestrator hands the adapter is the node's executor and is marked
+  // unpinned; a pin value there is what made the adapter ignore the node.
+  const envs = fs.readFileSync(envFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.notEqual(envs[0].FORGE_RUNTIME_BIN, undefined, 'the adapter was handed a binary: ' + JSON.stringify(envs));
+  assert.equal(envs[0].FORGE_RUNTIME_PINNED, '0', JSON.stringify(envs));
+  const end = designEnd(root, 'path1');
+  assert.equal(end.payload.status, 'ok', JSON.stringify(end.payload));
+  // The adapter's version is the one it probed: the program that ran, not the
+  // adapter's own default.
+  assert.equal(end.payload.submit.runtime.name, 'codex');
+  assert.equal(end.payload.submit.runtime.version, 'codex 9.9.9', JSON.stringify(end.payload.submit.runtime));
 });
