@@ -186,3 +186,15 @@ shangxinha bc3af050：「根据 yaml … 确定 flow 流程图，保证一致性
 - 只有一种新节点类型 `call`（没有独立的 `http` 类型）：`connector: <name>` 指向项目里的 `connectors/<name>.yaml`；`with` 给连接器的输入，`outputs` 声明它能提供什么（`submit.outputs`，下游用 `{{<node>.<output>}}` 取）。
 - 由**编排器自己发请求**（`src/connectors.js`，`node:http/https`，不开壳、不起执行器）：节点时限即请求超时；`headers` 的值只许 `cred://<name>`，密钥由连接器的 `secret`/`secret_header` 指向凭据对象并在发请求时注入，不进事件；目标主机必须在连接器 `network` 白名单里（精确主机名，重定向不跟随），否则 `E_CONNECTOR_NETWORK` 且请求不发出；401/403 → `E_CONNECTOR_AUTH`，超时 → `E_CONNECTOR_TIMEOUT`。回复大于 2 MiB 即停止读取并报 `E_CONNECTOR_NETWORK`。
 - 结果写在 `stage.end.payload.submit`（`outputs` + `connector: {name, kind, status, duration_ms}`），状态 `ok` 时走 `on: {from: check.result, status: pass}`，失败时走 `fail`；只做输入 → 输出，不做控制流。
+
+---
+
+## 附：项目记忆的落盘与检索（#流水线:#35）
+
+v2.4 §3.3.3 的四层里，L0 一直是事件流；这一节补 L1/L2 真正落盘：
+
+- **写**：节点 Submit 里的 `memory_writes: [{layer: L1|L2, content, reason?}]` 由编排器写成 `.forge/memory/<id>.md`（Markdown + frontmatter，**文件 0600、目录 0700**）。**L1** 归这个 stage（scope `agent`）；**L2** 落在 stage 所在 AgentSpec 的 `group`（scope `group`），没有组就是项目（scope `project`）。同一个 stage 一次最多写 5 条；内容先过本 run 的凭据遮罩再落盘；同内容重写是同一个文件。
+- **不进事件**：`stage.end.payload.memory = {read: [id…], written: [{id, layer, scope}…]}` 只有 id，正文只在磁盘上。
+- **读**：`stage.start` 之前按「stage + 本步 request」检索，只取这个 stage 能看的（自己的 L1、自己组的 L2、项目 L2），前 5 条放进 `context/<stage>@<iter>.json` 的 `memory[]`。
+- **检索**：现场扫描（不建索引、无数据库），分数 0.7×BM25 + 0.2×新旧（30 天半衰期）+ 0.1×使用次数（被注入时 +1）。实测 300 条约 6.6 ms、5000 条约 91 ms。
+- **边界**：`group` 在 Flow 校验里仍是 P0.5（`E_P0_UNSUPPORTED`），所以今天 L2 一律落在项目级；代码已经处理「spec 有 group」的情况，等 `group` 放开即可用。L3 规则仍只由人改，不由节点写。
