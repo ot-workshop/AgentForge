@@ -21,6 +21,7 @@ import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 import { resolveParams, expandParams } from './params.js';
 import { buildRuntimePrompt } from './runtime/prefix.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
+import { connectionOf, runCallNode } from './connectors.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
 // Checker definitions live in the run dir and are read-only to the runner (A4.4).
@@ -309,6 +310,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     const ctxChain = new Map();
     // #29: what each plain node (script) has produced so far in this run.
     const ctxValues = new Map();
+    // #30: what each `call` node has produced so far (node id → outputs).
+    const callValues = new Map();
     const gotoCount = new Map(resume ? Object.entries(resume.gotoCount) : []);
     const visitCount = new Map(resume ? Object.entries(resume.visitCount) : []);
     if (resume) {
@@ -317,6 +320,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       }
     }
     let cursor = resume ? resume.from.stage : graph.entry;
+    // #30: a resumed run trusts the original run's call outputs (rerun replays them).
+    if (resume) for (const p of resume.resumedFrom.prior ?? []) if (p.outputs && typeof p.outputs === 'object') callValues.set(p.stage, p.outputs);
     let pending = null; // the edge that brought us to `cursor`, if any
     for (;;) {
       // An abort found between steps has no live stage to fail: end the run
@@ -342,12 +347,13 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const prevArtifacts = pending ? (ctxChain.get(pending.from) ?? []) : [];
       const nodeDef = doc?.nodes?.find((n) => n.id === stage) ?? {};
       const plain = isPlainNode(nodeDef);
+      const isCall = nodeDef.type === 'call';
       // #29: a plain node's `with:` values reference earlier outputs by value. A
       // reference to something never produced stops the run before this stage starts.
       let withValues = {};
-      if (plain) {
+      if (plain || isCall) {
         try {
-          for (const [k, v] of Object.entries(nodeDef.with ?? {})) withValues[k] = resolveValueTemplate(v, { produced: ctxValues, stage });
+          for (const [k, v] of Object.entries(nodeDef.with ?? {})) withValues[k] = resolveValueTemplate(v, { produced: ctxValues, stage, callValues });
         } catch (e) {
           if (!e || !e.plainInputError) throw e;
           const error = e.plainInputError;
@@ -447,6 +453,44 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
           const target = taken.edge.to;
           writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'flow.goto', payload: { from: taken.edge.from, to: target, iteration: (visitCount.get(target) ?? 0) + 1, loop_id: loopId, checkResultId: null } });
           gotoCount.set(loopId, used + 1);
+        }
+        pending = taken.raw;
+        cursor = taken.edge.to;
+        continue;
+      }
+      if (isCall) {
+        // #30: a call node runs one connector; the orchestrator makes the request
+        // itself (no shell, own deadline, allowlisted host), and the result is a
+        // normal stage.end/submit so edges, rerun and the records page need nothing new.
+        const conn = connectionOf({ rootDir, flowEnv: process.env });
+        const cres = await runCallNode({
+          node: nodeDef, rootDir, runDir, stage, iteration,
+          inputs: { ...withValues },
+          credentialEnv: creds.env,
+          values: ctxValues,
+          callValues: new Map([...callValues].map(([k, v]) => [k, new Map(Object.entries(v))])),
+          stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S,
+          connection: conn,
+        });
+        writeWarnIfHalf(writer, runDir, id, stage);
+        writer.append({
+          run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end',
+          payload: { status: cres.status, submit: cres.submit, tools: [], ...(cres.error ? { error: cres.error } : {}) },
+        });
+        if (cres.submit?.outputs) callValues.set(stage, cres.submit.outputs);
+        const taken = pickEdge(graph.out.get(stage) ?? [], cres.status, cres.submit.status);
+        if (!taken) {
+          if (cres.status !== 'ok') {
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed' } });
+            writer.sync();
+            writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
+            return { exitCode: 1, runId: id, error: cres.error };
+          }
+          const next = graph.linear ? graph.nodes[graph.nodes.indexOf(stage) + 1] : null;
+          if (next == null) break;
+          pending = null;
+          cursor = next;
+          continue;
         }
         pending = taken.raw;
         cursor = taken.edge.to;

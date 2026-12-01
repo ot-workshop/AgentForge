@@ -7,13 +7,15 @@ import { FLOW_SCHEMA, nodeFields, nodeKind, resolvedFields } from '../src/flow-s
 import { parseFlow, exportFlow, semantics } from '../ui/flow-yaml.js';
 
 test('#31 every node kind declares id and a kind-specific field, and agent nodes keep `uses`', () => {
-  for (const k of ['agent', 'script', 'judge']) {
+  for (const k of ['agent', 'script', 'judge', 'call']) {
     const names = nodeFields(k).map((f) => f.name);
     assert.ok(names.includes('id'), k);
   }
   assert.ok(nodeFields('agent').some((f) => f.name === 'uses' && f.required));
   assert.ok(nodeFields('script').some((f) => f.name === 'run' && f.required));
   assert.ok(nodeFields('judge').some((f) => f.name === 'test' && f.required));
+  assert.ok(nodeFields('call').some((f) => f.name === 'connector' && f.required));
+  assert.equal(nodeKind({ type: 'call' }), 'call');
   assert.equal(nodeKind({}), 'agent');
   assert.equal(nodeKind({ type: 'script' }), 'script');
   assert.equal(nodeKind({ type: 'nonsense' }), 'agent');
