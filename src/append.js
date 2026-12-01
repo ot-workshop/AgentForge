@@ -76,6 +76,24 @@ export function appendEvents({ rootDir, runId, eventFile }) {
           };
         }
         const { __line, __bad, hash, prev, seq, v, ...rest } = raw;
+        // Node lifecycle §6: a human verdict is written by a human, through
+        // `forge accept`. An outside caller may append any type but this one
+        // with a non-human actor: an agent's `gate.decision: pass` is refused.
+        if (rest.type === 'gate.decision' && rest.actor?.kind !== 'human') {
+          throw {
+            errors: [
+              structuredError({
+                code: 'E_GATE_NOT_HUMAN',
+                severity: 'block',
+                locatable: false,
+                path: `${eventFile}#${__line}`,
+                ids: [`run:${runId}`],
+                fix: { action: 'a gate.decision is recorded by forge accept --by <name>; an agent cannot accept a run' },
+              }),
+            ],
+            exitCode: 1,
+          };
+        }
         const ev = writer.append({ run_id: String(runId), ...rest });
         appended.push(ev.seq);
       }

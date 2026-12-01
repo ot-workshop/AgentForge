@@ -75,15 +75,16 @@ a7840ff0（加第 7 条：工具调用清单）。
 
 ### 5. 输入墙（第二层）：读不到本次运行的事件文件、改不了检查文件
 
-现状：检查文件 `checks.lock` 每阶段重写固定内容、阶段后比 sha，被改过就回滚并记 `E_PERMISSION_GAP`（`src/run.js:275`、`:530`，A4.4）——这是**事后**发现；事件文件本身**直接**交给节点（`FORGE_EVENTS`，`:974`），节点能读；同机同用户下节点也能读写仓库其他文件（`docs/runtime-binding.md` §4 第 2、3 条实测）。
-目标：节点只能拿到这次交给它的任务书与上一步产物；读不到自己这次运行的事件文件；检查文件对它不可写（从"事后发现"升级为"写不进"）。
-本轮**不改 `FORGE_EVENTS`**（它还要留给别的读者用）；改法是节点拿到的是只读副本或独立 cwd。这一步做不到，就在规范里记"本阶段未验"，不写成已成立。
+现状（2026-12-01 落地后，#22 ①）：假执行器节点在**自己的工作目录** `.forge/runs/<id>/node/<stage>@<iter>/` 里跑，不再在 run 目录里；`FORGE_EVENTS` 指向该目录里的**只读快照** `events.snapshot.jsonl`（0444，内容 = 该阶段启动时已封印的日志前缀，逐字节相同）；`checks.lock` 不在节点目录里，阶段前后比 sha 的判定（A4.4）不变。节点往快照写 → `EACCES`；往自己 cwd 写 → 随快照目录一起丢弃。
+**没做到的，记未验**：同机同用户下，节点通过 `..` 仍能摸到实时 `events.jsonl`，而且**能往里写整行**——实测（`test/input-wall.test.js` 反例）伪造行真的进了日志，`forge run` 当时 rc=0、事件流里无 warn，只有事后 `forge verify-chain` 报 `E_EVENT_SEQ_GAP`。原因：`EventWriter.append` 不校验上一条 seq，只有 `verify-chain` 校验。真运行时（`invokeRuntime`）这一轮没动，仍在 run 目录里跑。
+目标：节点只能拿到这次交给它的任务书与上一步产物；读不到自己这次运行的事件文件；检查文件对它不可写。真正的墙需要只读挂载或独立用户（M3 真隔离），不是改环境变量。
 判定：
-- 能读：`stage.end(submit)` 正常，事件流里没有与读事件文件相关的异常；
-- 读不到：节点尝试读 `FORGE_EVENTS` 指向的文件 → 读失败（记录在 evidence 的 `exit` 或 `stderr` 摘要），编排器照常收 Submit；
-- 改不了：`stage.end` **不出现** `E_PERMISSION_GAP`，且 `checks.lock` 的 sha 在阶段前后相等。
-反例：把 `FORGE_EVENTS` 从环境里删掉、改名为只读副本 —— 节点仍能通过 cwd 找到 `events.jsonl` → 判红（"删一个变量"不算隔离，必须用只读挂载/独立 cwd 之类真手段，或显式记为未验）。
-码：不改码；`E_PERMISSION_GAP` 的判定与现状相同，只是它应当**永远不出现**（出现了说明墙没生效），也就是说验收里它出现即判红。
+- 能读：`stage.end(submit)` 正常，事件流里没有与读事件文件相关的异常；快照内容 = 实时日志在节点启动时的前缀（逐字节）；
+- 读不到：节点 cwd 里没有 `events.jsonl`、没有 `checks.lock`；节点往 `FORGE_EVENTS` 写 → `EACCES`（记录在 Submit 的 summary/evidence 里），编排器照常收 Submit；
+- 改不了：`stage.end` **不出现** `E_PERMISSION_GAP`，且 `checks.lock` 的 sha 在阶段前后相等；
+- **未验（判红不算通过）**：节点通过 `..` 往实时日志写整行 → 当前**能写进去**，run 当场不发现；只允许事后 `verify-chain` 报 `E_EVENT_SEQ_GAP`。这条从「未验」转「已验」的条件：节点经 `..` 的写被拒绝（挂载/独立用户），或 `EventWriter.append` 在追加前校验上一条 seq 并当场报 `E_EVENT_SEQ_GAP`。
+反例：把 `FORGE_EVENTS` 从环境里删掉、改名为只读副本，但节点 cwd 仍是 run 目录 → 节点仍能通过 cwd 找到 `events.jsonl` → 判红（"删一个变量"不算隔离，必须独立 cwd 或只读挂载，或显式记为未验）。
+码：不改码；`E_PERMISSION_GAP` 的判定与现状相同，它应当**永远不出现**（出现了说明墙没生效）。
 
 ### 6. 人开启 / 人验收
 

@@ -76,7 +76,8 @@ test('§1/§4 the whole group goes: a child the node spawned is not left behind'
   const end = eventsOf(root).find((e) => e.type === 'stage.end');
   assert.equal(end.payload.error.code, 'E_RUNTIME_TIMEOUT');
   // The runner wrote its pid and the child's pid before hanging.
-  const pids = fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'forge-pids'), 'utf8').trim().split('\n').map(Number).filter(Boolean);
+  // Node lifecycle §5: the node runs in its own directory, not the run directory.
+  const pids = fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'node', 'design@1', 'forge-pids'), 'utf8').trim().split('\n').map(Number).filter(Boolean);
   assert.ok(pids.length >= 2, 'runner and child recorded');
   return new Promise((resolve) => setTimeout(() => {
     const alive = pids.filter((pid) => { try { process.kill(pid, 0); return true; } catch { return false; } });
