@@ -165,6 +165,17 @@ credential PR lands** — no row added to the table above yet):
 - `E_CREDENTIAL_FILE_LOCATION` (block, not locatable) — the store path is inside
   `.forge/runs/` (it would be copied with the run and reachable through `..`).
 
+Plain nodes (script / judge, #流水线:#29; **new names, not in the table above yet**):
+
+- `E_SCRIPT_FAILED` (block, not locatable) — a `type: script` node exited non-zero,
+  or did not write every declared output as `<name>.json` in its directory.
+  `fix` carries `exit`, `missing` (output names), `detail` (masked stderr tail).
+- `E_SCRIPT_UNAVAILABLE` (block, not locatable) — the script's program could not be
+  started at all (not found, not executable).
+- `E_JUDGE_FALSE` (block, not locatable) — a `type: judge` node's rule is false.
+  `stage.end.payload.submit.judge` carries the rule and the observed value; the
+  stage status is `failed`, so a `on: {status: fail}` edge branches on it.
+
 A real runtime's Submit whose `evidence[].cmd` or `check` holds a URL is
 `E_SCHEMA_INVALID` with `path` at that evidence entry: the runtime goes to the
 network, the products may not depend on it.
