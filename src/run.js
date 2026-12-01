@@ -20,6 +20,7 @@ import { toolList, submitForEvent } from './tools.js';
 import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 import { resolveParams, expandParams } from './params.js';
 import { buildRuntimePrompt } from './runtime/prefix.js';
+import { writeMemories, recall, readableBy, groupOf } from './memory.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
 
@@ -369,7 +370,12 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const nodeWith = nodeDef.with && typeof nodeDef.with === 'object'
         ? JSON.parse(JSON.stringify(nodeDef.with), (k, v) => (typeof v === 'string' ? expandParams(v, runParams) : v))
         : (nodeDef.with ?? {});
-      const ctx = { runId: id, stage, iteration, prevArtifacts };
+      // #35: the notes this stage may read (its own L1, its group's L2, the
+      // project's L2), scored against what this stage is about, top few. Their
+      // ids ride the context file so the node can say which ones it used.
+      const stageGroup = groupOf(rootDir, doc, stage);
+      const recalled = recall({ rootDir, stage, query: `${stage} ${String(nodeDef.with?.request ?? '')}`, readable: (n, st) => readableBy(n, st, stageGroup) });
+      const ctx = { runId: id, stage, iteration, prevArtifacts, memory: recalled.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope, body: m.body })) };
       // Credential objects: the one node's refs -> its env. A missing name stops
       // the run BEFORE this stage starts: no stage.start, no node process
       // (员工一号 7d5e5805). Resolved ahead of the context file so a refused node
@@ -583,6 +589,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       // are written (the ref `cred://<name>` is what stays).
       const scrubSubmit = (x) => redactValues(x, credentialValues);
       const judged = judgeSubmit({ res, checksWritten, id, stage, flowRecord });
+      // #35: a node's Submit may carry `memory_writes` (L1/L2). They become notes
+      // under .forge/memory (masked by this run's own credential scrubber), and
+      // the stage.end says which were written — ids only, never the text.
+      const memWritten = res.submit ? writeMemories({ rootDir, doc, stage, runId: id, iteration, writes: res.submit.memory_writes, clean: scrubSubmit }) : [];
       if (res && typeof res === 'object' && res.submit && typeof res.submit === 'object') res.submit = scrubSubmit(res.submit);
       // Node lifecycle §7: the stage's tool-call list rides on `stage.end` as
       // `payload.tools` — always present, `[]` when the Submit named none, cut and
@@ -593,7 +603,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         iteration,
         actor: { kind: 'orchestrator', name: 'forge' },
         type: 'stage.end',
-        payload: { status: judged.status, submit: submitForEvent(res.submit), tools: toolList(res.submit), ...(judged.error ? { error: judged.error } : {}) },
+        payload: { status: judged.status, submit: submitForEvent(res.submit), tools: toolList(res.submit), memory: { read: recalled.map((m) => m.id), written: memWritten.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope })) }, ...(judged.error ? { error: judged.error } : {}) },
       });
       // Node lifecycle §4: a node that returned but left live processes in its
       // group did not exit cleanly. Warn only; rc and the stage result stand.
