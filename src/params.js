@@ -57,6 +57,11 @@ export function resolveParams(declared, given) {
     const type = spec?.type ?? 'string';
     if (Object.hasOwn(supplied, name)) {
       const raw = supplied[name];
+      // A param value is literal text (#28): a template in it is a mistake, not
+      // something to expand later — refuse before anything is written.
+      if (typeof raw === 'string' && (raw.includes('{{') || raw.includes('}}'))) {
+        return { params: null, error: invalidArgs(`--param ${name}`, 'param values are literal; a template like {{…}} is not accepted here', { got: String(raw).slice(0, 80) }) };
+      }
       if (typeof raw === 'string' && raw.includes('cred://')) {
         return { params: null, error: structuredError({ code: 'E_CREDENTIAL_REF_INVALID', severity: 'block', locatable: false, path: `--param ${name}`, ids: [], fix: { action: 'params are plain text and are recorded on run.start; credentials go through `forge credential set` and a flow env `cred://<name>`, never through --param' } }) };
       }

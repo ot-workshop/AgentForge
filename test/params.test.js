@@ -128,3 +128,12 @@ test('#28 node runtime.timeout_s is the effective timeout on stage.start.payload
   assert.equal(s2.find((e) => e.stage === 'design').payload.timeout_s, 7, 'node override wins');
   assert.equal(s2.find((e) => e.stage === 'build').payload.timeout_s, 11, 'run-level applies elsewhere');
 });
+
+test('#28 a param value is literal: a template in it is refused (CLI), before any run', () => {
+  const { root, forge } = workspace();
+  const r = forge(['run', '--run', 'bad-tpl', '--flow', 'flows/p.yaml', '--param', 'target={{params.x}}']);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout + r.stderr, /E_INVALID_ARGS/);
+  assert.match(r.stdout + r.stderr, /literal/);
+  assert.equal(fs.existsSync(path.join(root, '.forge', 'runs', 'bad-tpl')), false);
+});

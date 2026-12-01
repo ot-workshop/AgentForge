@@ -894,7 +894,7 @@ export function resolveExecutor(doc, rootDir, stage) {
   return { executor: DEFAULT_EXECUTOR, model: null, from: 'platform default', nodeId: stage };
 }
 
-async function invokeRuntime({ runtime, params = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {} }) {
+async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {} }) {
   const unavailable = (detail, action = 'retry-stage') =>
     structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action, detail: String(detail).slice(-800) } });
   const adapter = path.join(rootDir, 'fixtures', 'design-runtime.js');
@@ -928,7 +928,10 @@ async function invokeRuntime({ runtime, params = {}, rootDir, doc, runDir, stage
     flow_id: doc?.id ?? null,
     request: String((doc?.nodes?.find((n) => n.id === stage)?.with?.request) ?? '')
       .replace(/\{\{input\.request\}\}/g, 'the request in this task')
-      .replace(/\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}/g, (m, k) => (runParams && Object.hasOwn(runParams, k) ? String(runParams[k]) : m)),
+      // `params` is this function's own argument (runLinear passes runParams in);
+      // `runParams` does not exist here (a real runtime with a templated request
+      // used to crash with "runParams is not defined").
+      .replace(/\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}/g, (m, k) => (flowParams && Object.hasOwn(flowParams, k) ? String(flowParams[k]) : m)),
     doc,
     node_dir: nodeDir,
     executor: exec.executor,
@@ -1227,6 +1230,9 @@ export function resumePoint(original, fromStage = null) {
   }
   return {
     from: { stage: startStage, iteration: startIteration, seq: target.seq, failed: { stage: target.stage, iteration: target.iteration }, limitStop },
+    // #32 step 3: the original run's parameters carry into the rerun, so a run
+    // started from the canvas behaves exactly like one started from `forge rerun`.
+    params: original.events.find((e) => e.type === 'run.start')?.payload?.params ?? {},
     resumedFrom: { run_id: original.runId, stage: target.stage, iteration: target.iteration, seq: target.seq, prior },
     visitCount,
     gotoCount,
@@ -1305,6 +1311,9 @@ export async function runRerun({ rootDir, originalRunId, fromStage = null, flowP
     // `--stage-timeout` applies to a rerun's nodes too (#27 took the flag but
     // never forwarded it: a hung node made `forge rerun` wait forever).
     stageTimeoutS,
+    // #32 step 3: a rerun continues with the original run's parameters unless the
+    // caller gives its own way of resolving them (the canvas passes none).
+    params: point.params ?? {},
     resume: { ...point, flowChange: { from: flowRecordedSha, to: currentSha }, acceptFlowChange },
     // The strictness flag is passed both ways: `runLinear` reads the `resume` object
     // (so a caller that builds one directly cannot silently relax the validator) and

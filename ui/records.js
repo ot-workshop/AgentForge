@@ -3,7 +3,7 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge, toolSummary } from './records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine } from './records-live.js';
 
 const page = (() => {
   const $ = (id) => document.getElementById(id);
@@ -111,14 +111,28 @@ const page = (() => {
       };
       const badge = stepBadge(c, end);
       const tools = toolRow(c, end);
+      const facts = stageFacts(c, start, end);
       const tr = document.createElement('tr');
       tr.innerHTML = `<td>${esc(c.stage)}</td><td>@${esc(c.iteration)}</td>` +
         `<td class="status-${esc(badge.cls)}" title="${esc(badge.detail ?? '')}">${esc(badge.label)}</td>` +
         `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>` +
         `<td>${io(start)}</td><td>${io(end)}</td>`;
       tbody.appendChild(tr);
+      if (facts) tbody.appendChild(facts);
       if (tools) tbody.appendChild(tools);
     }
+  }
+
+  // #32 ④: what the step ran with and what it said it decided — the deadline
+  // (stage.start.payload.timeout_s), a judge's rule/fact, a script/call's outputs.
+  function stageFacts(c, start, end) {
+    const line = stageFactsLine(start?.payload, end?.payload);
+    if (!line) return '';
+    const tr = document.createElement('tr');
+    tr.className = 'facts';
+    tr.dataset.for = `${c.stage}@${c.iteration}`;
+    tr.innerHTML = `<td></td><td colspan="5"><span class="muted">${esc(line)}</span></td>`;
+    return tr;
   }
 
   // §7 tool list of one cell: one small table under the cell's row, values as the
@@ -275,7 +289,7 @@ const page = (() => {
     const end = [...state.events.values()].find((e) => e.type === 'run.end');
     const t = endText(end, [...state.events.values()]);
     $('detail-state').textContent = end ? `${t.label}${t.code ? ` · ${t.code}` : ''}` : '进行中（实时更新）';
-    $('detail-why').textContent = end && t.detail ? `依据：${t.detail}` : '';
+    $('detail-why').textContent = [runParamsLine([...state.events.values()]), end && t.detail ? `依据：${t.detail}` : ''].filter(Boolean).join(' · ');
     if (!end) connectLive(runId);
   }
 

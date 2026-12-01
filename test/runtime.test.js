@@ -281,3 +281,29 @@ test('a runtime node works when the caller hands the prompt in the task book (th
   assert.equal(submit.status, 'ok');
   assert.ok(fs.existsSync(path.join(dir, 'plan.md')));
 });
+
+test('a real-runtime design node with flow params and a model pin gets an expanded prompt (no internal error)', () => {
+  // The fake reads its whole prompt from stdin, writes plan.md and records the
+  // prompt, so the expansion is checked end to end.
+  const body = [
+    "process.argv[2] === '--version' && (console.log('fake-runtime 1.0'), process.exit(0));",
+    "const fs = require('fs');",
+    "let input = '';",
+    "process.stdin.on('data', (c) => { input += c; });",
+    "process.stdin.on('end', () => {",
+    "  fs.writeFileSync('request.txt', input);",
+    "  fs.writeFileSync('plan.md', '# p' + String.fromCharCode(10));",
+    "  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'ok' } }) + String.fromCharCode(10));",
+    "});",
+  ].join('\n');
+  const { root, bin } = workspace({ runtimeBody: body });
+  fs.writeFileSync(path.join(root, 'flows', 'main.yaml'), 'id: main\nversion: 1\nentry: design\nparams:\n  topic: { type: string, required: true }\nnodes:\n  - id: design\n    uses: block:design@1\n    runtime: { model: m-1 }\n    with:\n      request: "plan {{params.topic}}"\n  - id: build\n    uses: block:build@1\n  - id: verify\n    uses: block:verify@1\nedges:\n  - from: design\n    to: build\n  - from: build\n    to: verify\n');
+  const r = spawnSync(process.execPath, [FORGE, 'run', '--run', 'rt1', '--flow', 'flows/main.yaml', '--runtime', 'design', '--param', 'topic=ai', '--stage-timeout', '10'], {
+    cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_RUNTIME_BIN: bin }, encoding: 'utf8', timeout: 30000,
+  });
+  assert.equal(r.status, 0, r.stderr + '\n' + (fs.existsSync(path.join(root, '.forge', 'runs', 'rt1', 'events.jsonl')) ? fs.readFileSync(path.join(root, '.forge', 'runs', 'rt1', 'events.jsonl'), 'utf8').slice(-800) : ''));
+  assert.doesNotMatch(r.stderr, /internal error/);
+  const prompt = fs.readFileSync(path.join(root, '.forge', 'runs', 'rt1', 'node', 'design@1', 'request.txt'), 'utf8');
+  assert.match(prompt, /Task: plan ai/, 'the request is the expanded one');
+  assert.ok(!prompt.includes('{{params.topic}}'), 'no unexpanded template reaches the runtime');
+});
