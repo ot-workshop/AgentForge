@@ -133,7 +133,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
 // Reads the run list in the order v2.4 §3.1 fixes (`manifest.run_started_at`, never
 // mtime), takes every cell from `snapshot()` and every step/seq from `project()`,
 // and adds nothing of its own to what an event says.
-const RECORDS_UI = { '/records': 'records.html', '/records.html': 'records.html', '/records.js': 'records.js', '/records.css': 'records.css' };
+const RECORDS_UI = { '/records': 'records.html', '/records.html': 'records.html', '/records.js': 'records.js', '/records-live.js': 'records-live.js', '/records.css': 'records.css' };
 const RECORDS_LIMIT = 50;
 
 function manifestStart(rootDir, id) {
@@ -172,6 +172,10 @@ export function recordList(rootDir, limit = RECORDS_LIMIT) {
       run_started_at: startTs,
       status,
       code: p.code ?? null,
+      // Node lifecycle §2: a crash is a run-level word with its reason (the page
+      // shows "崩溃：<reason>"); an abort names who stopped it.
+      reason: p.reason ?? null,
+      stoppedBy: p.stoppedBy ?? null,
       loopId: p.loopId ?? null,
       iterations: p.iterations ?? null,
       fix: p.fix ?? null,
