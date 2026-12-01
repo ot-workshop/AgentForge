@@ -168,3 +168,30 @@ test('#30 validate: a missing connector is E_UNKNOWN_REF, a header literal is E_
     s.close();
   }
 });
+
+test('#30 a flow with no timeout anywhere still lets a slow (3 s) call finish', { timeout: 60000 }, async () => {
+  const { root } = workspace();
+  // 3 s, not 150 ms: the regression this pins is a 1 ms request timeout, and
+  // `Math.max(1, null) * 1000` would also have failed at 150 ms — but slowly
+  // enough to look like a flake on a loaded machine.
+  const { s, port } = await server((req, res) => {
+    setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true })); }, 3000);
+  });
+  try {
+    fs.writeFileSync(path.join(root, 'flows', 'news.yaml'), flow(`http://127.0.0.1:${port}/slow`));
+    const r = await runAsync(root, ['run', '--run', 'slow1', '--flow', 'flows/news.yaml']);
+    const evs = eventsOf(root, 'slow1');
+    const end = evs.find((e) => e.type === 'stage.end' && e.stage === 'fetch');
+    assert.ok(end, r.stderr);
+    assert.equal(end.payload.status, 'ok', JSON.stringify(end.payload.error ?? null));
+    const start = evs.find((e) => e.type === 'stage.start' && e.stage === 'fetch');
+    assert.equal(start.payload.timeout_s, null, 'nothing set, nothing invented');
+    // The connector ran with `null` (not 0 / not the executor's 120 s default): its
+    // own default (120 s) applies to the request, recorded in the submit.
+    assert.equal(end.payload.submit.connector.kind, 'http');
+    assert.equal(end.payload.submit.connector.timeout_ms, 120000, 'the connector used its own default, not a 1 ms or executor default');
+    assert.equal(end.payload.error ?? null, null);
+  } finally {
+    s.close();
+  }
+});

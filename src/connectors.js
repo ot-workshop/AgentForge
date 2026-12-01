@@ -34,6 +34,9 @@ import { storePath, readStore } from './credentials.js';
 
 export const CONNECTOR_NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
 export const CONNECTOR_KINDS = ['http'];
+// A call node with no deadline anywhere gets this for its request (not 1 ms, and
+// not the executor's default — a connector is not an executor).
+export const CONNECTOR_DEFAULT_TIMEOUT_MS = 120000;
 const SLOT_TYPES = ['text', 'json', 'file', 'tree', 'number', 'boolean', 'map'];
 
 export function connectorFile(rootDir, name) {
@@ -252,7 +255,8 @@ export async function runCallNode({ node, rootDir, runDir, stage, iteration, inp
     headers,
     body: arg.body,
     network: conn.network,
-    timeoutMs: Math.max(1, stageTimeoutS) * 1000,
+    // A node with no timeout anywhere must not get a 1 ms request: `null` is not 0.
+    timeoutMs: Number.isInteger(stageTimeoutS) && stageTimeoutS > 0 ? stageTimeoutS * 1000 : CONNECTOR_DEFAULT_TIMEOUT_MS,
   });
   if (res.error) return fail(res.error);
   const outputs = { [conn.output?.name ?? 'result']: res.value };
@@ -263,7 +267,7 @@ export async function runCallNode({ node, rootDir, runDir, stage, iteration, inp
     summary: `${conn.id}: ${res.value === null || typeof res.value !== 'object' ? String(res.value).slice(0, 200) : JSON.stringify(res.value).slice(0, 200)}`,
     evidence: [{ check: 'connector-http', cmd: `connector:${conn.id} ${new URL(arg.url).host}`, exit: 0, log: `status ${res.status}` }],
     outputs,
-    connector: { name: conn.id, kind: conn.kind, status: res.status, duration_ms: Date.now() - startedAt },
+    connector: { name: conn.id, kind: conn.kind, status: res.status, duration_ms: Date.now() - startedAt, timeout_ms: Number.isInteger(stageTimeoutS) && stageTimeoutS > 0 ? stageTimeoutS * 1000 : CONNECTOR_DEFAULT_TIMEOUT_MS },
   };
   return { status: 'ok', submit, error: null };
 }

@@ -469,7 +469,9 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
           credentialEnv: creds.env,
           values: ctxValues,
           callValues: new Map([...callValues].map(([k, v]) => [k, new Map(Object.entries(v))])),
-          stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S,
+          // No timeout anywhere stays `null`: a call node's request then uses the
+          // connector's own default (120 s), not the executor's default deadline.
+          stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS),
           connection: conn,
         });
         writeWarnIfHalf(writer, runDir, id, stage);
