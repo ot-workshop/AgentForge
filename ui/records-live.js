@@ -65,3 +65,39 @@ export function toolSummary(endEvent) {
     })),
   };
 }
+
+// #32 ④: the run's parameters, as recorded on run.start (a text line, never parsed).
+export function runParamsLine(events) {
+  const start = [...(events ?? [])].find((e) => e.type === 'run.start');
+  const p = start?.payload?.params;
+  if (!p || typeof p !== 'object') return '';
+  const keys = Object.keys(p);
+  if (!keys.length) return '参数：无';
+  return `参数：${keys.map((k) => `${k}=${JSON.stringify(p[k])}`).join(' · ')}`;
+}
+
+// #32 ④: per-step facts from the two payloads: the deadline, and what a judge or
+// script/call step reported (judge.rule/fact, outputs summary).
+export function stageFactsLine(startPayload, endPayload) {
+  const out = [];
+  if (startPayload && startPayload.timeout_s !== undefined) out.push(startPayload.timeout_s === null ? '时限：执行器默认' : `时限 ${startPayload.timeout_s}s`);
+  const sub = submitFactsLine(endPayload?.submit);
+  if (sub) out.push(sub);
+  return out.join(' · ');
+}
+
+// A submit's own verdict/result words (#29/#30/#32), from fields it already writes.
+export function submitFactsLine(submit) {
+  if (!submit || typeof submit !== 'object') return '';
+  const j = submit.judge;
+  if (j) {
+    const rule = j.rule === undefined ? '' : typeof j.rule === 'string' ? j.rule : JSON.stringify(j.rule);
+    const fact = j.fact === undefined ? '' : typeof j.fact === 'string' ? j.fact : JSON.stringify(j.fact);
+    // (the rule and the fact are objects in the payload: shown as JSON, never parsed)
+    return ['判定', rule && `规则 ${rule}`, fact && `依据 ${fact}`].filter((x) => x !== '').join(' ');
+  }
+  if (submit.outputs && typeof submit.outputs === 'object') {
+    return `输出 ${Object.entries(submit.outputs).map(([k, v]) => `${k}:${v && typeof v === 'object' ? (Array.isArray(v) ? `list(${v.length})` : `map(${Object.keys(v).length})`) : typeof v}`).join(' · ')}`;
+  }
+  return '';
+}

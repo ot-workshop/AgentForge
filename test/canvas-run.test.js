@@ -1,0 +1,163 @@
+// POST /run (#32 step 3): the canvas may start a run WITH parameters — fake executor
+// only, off by default, one at a time, and the run it creates is an ordinary run
+// (readable, rerunnable).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import http from 'node:http';
+import { spawnSync } from 'node:child_process';
+import { createServer } from '../src/serve.js';
+import { readEvents } from '../src/eventlog.js';
+
+const REPO = new URL('..', import.meta.url).pathname;
+const FORGE = path.join(REPO, 'bin', 'forge.js');
+
+const FLOW = `id: canvas-run
+version: 1
+entry: design
+params:
+  target: { type: string, required: true }
+  retries: { type: number, default: 2 }
+  dry: { type: boolean, default: false }
+nodes:
+  - id: design
+    uses: block:design@1
+    with:
+      request: "plan {{params.target}} with {{params.retries}} retries"
+  - id: build
+    uses: block:build@1
+  - id: verify
+    uses: block:verify@1
+edges:
+  - from: design
+    to: build
+  - from: build
+    to: verify
+`;
+
+function workspace() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-canvas-run-'));
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles', 'connectors', 'prompts']) {
+    if (fs.existsSync(path.join(REPO, d))) fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
+  }
+  fs.writeFileSync(path.join(root, 'flows', 'p.yaml'), FLOW);
+  return root;
+}
+
+function listen(server) {
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+}
+
+function post(port, p, body) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
+      let text = '';
+      res.on('data', (c) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode, body: text ? JSON.parse(text) : null }));
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+async function withRunServer(root, fn, opts = {}) {
+  const server = createServer({ rootDir: root, allowRun: true, ...opts });
+  const port = await listen(server);
+  try {
+    return await fn(port);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+}
+const runsDir = (root) => path.join(root, '.forge', 'runs');
+const runIds = (root) => (fs.existsSync(runsDir(root)) ? fs.readdirSync(runsDir(root)) : []);
+
+test('#32 /run is OFF by default: 404 and no run directory is created', async () => {
+  const root = workspace();
+  const server = createServer({ rootDir: root });
+  const port = await listen(server);
+  try {
+    const r = await post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: 'x' } });
+    assert.equal(r.status, 404);
+    assert.match(r.body.errors[0].fix.action, /disabled/);
+    assert.deepEqual(runIds(root), []);
+  } finally {
+    server.close();
+  }
+});
+
+test('#32 /run carries the parameters into run.start.payload.params, key-by-key and typed', async () => {
+  const root = workspace();
+  await withRunServer(root, async (port) => {
+    const r = await post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: 'api', retries: 5 } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.exit_code, 0);
+    const id = r.body.run_id;
+    const start = readEvents(path.join(runsDir(root), id, 'events.jsonl')).events.find((e) => e.type === 'run.start');
+    assert.deepEqual(start.payload.params, { target: 'api', retries: 5, dry: false });
+    assert.equal(typeof start.payload.params.target, 'string');
+    assert.equal(typeof start.payload.params.retries, 'number');
+    assert.equal(typeof start.payload.params.dry, 'boolean');
+    // The run shows up in /snapshot like any other run.
+    const snap = await new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port, path: '/snapshot' }, (res) => { let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => resolve(JSON.parse(b))); }).on('error', reject));
+    assert.ok(snap.runs.some((x) => x.run_id === id));
+  });
+});
+
+test('#32 /run refuses bad input before any run is made (no run.directory)', async () => {
+  const root = workspace();
+  await withRunServer(root, async (port) => {
+    for (const [body, code] of [
+      [{ flowPath: 'flows/p.yaml', params: { nope: 1 } }, 'E_INVALID_ARGS'],
+      [{ flowPath: 'flows/p.yaml' }, 'E_INVALID_ARGS'],
+      [{ flowPath: 'flows/p.yaml', params: { target: 'cred://openai' } }, 'E_CREDENTIAL_REF_INVALID'],
+      [{ flowPath: 'flows/p.yaml', params: { target: 'x', retries: 'many' } }, 'E_INVALID_ARGS'],
+      [{ flowPath: '../outside.yaml', params: { target: 'x' } }, 'E_INVALID_ARGS'],
+      [{ flowPath: '/etc/passwd', params: { target: 'x' } }, 'E_INVALID_ARGS'],
+      [{ flowPath: 'flows/missing.yaml', params: { target: 'x' } }, 'E_INVALID_ARGS'],
+      [{ flowPath: 'flows/p.yaml', params: { target: 'x' }, runtime: { stage: 'design' } }, 'E_INVALID_ARGS'],
+    ]) {
+      const r = await post(port, '/run', body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.equal(r.body.errors[0].code, code, JSON.stringify(body));
+      assert.deepEqual(runIds(root), [], JSON.stringify(body));
+    }
+  });
+});
+
+test('#32 /run refuses a second run while one is in flight (409), and locks release afterwards', async () => {
+  const root = workspace();
+  await withRunServer(root, async (port) => {
+    const [a, b] = await Promise.all([
+      post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: 'one' } }),
+      post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: 'two' } }),
+    ]);
+    const statuses = [a.status, b.status].sort();
+    assert.deepEqual(statuses, [200, 409], JSON.stringify([a, b]));
+    const locked = a.status === 409 ? a : b;
+    assert.equal(locked.body.errors[0].code, 'E_RUN_IN_PROGRESS');
+    // After the first run finished, another one goes through.
+    const c = await post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: 'three' } });
+    assert.equal(c.status, 200, JSON.stringify(c.body));
+  });
+});
+
+test('#32 a canvas-started run is rerunnable with `forge rerun` (no special casing)', async () => {
+  const root = workspace();
+  let id;
+  await withRunServer(root, async (port) => {
+    const r = await post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: 'rerun-me' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    id = r.body.run_id;
+  });
+  const rr = spawnSync(process.execPath, [FORGE, 'rerun', '--run', id, '--flow', 'flows/p.yaml', '--from', 'verify', '--new-run', 'rr1'], {
+    cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_FAKE: 'ok' }, encoding: 'utf8', timeout: 120000,
+  });
+  assert.equal(rr.status, 0, rr.stderr + rr.stdout);
+  const start = readEvents(path.join(runsDir(root), 'rr1', 'events.jsonl')).events.find((e) => e.type === 'run.start');
+  assert.deepEqual(start.payload.params, { target: 'rerun-me', retries: 2, dry: false }, 'the rerun continues with the same parameters');
+});

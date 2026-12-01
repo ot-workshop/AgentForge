@@ -4,7 +4,7 @@
 // text box.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { panelSpec, panelShape, inspectorSpec, buildControl, CONTROL_KINDS, supportedControls } from '../ui/canvas-panel.js';
+import { panelSpec, panelShape, inspectorSpec, buildControl, CONTROL_KINDS, supportedControls, setPath, getPath, paramsObject, undeclaredRefs } from '../ui/canvas-panel.js';
 import { FLOW_SCHEMA, nodeFields } from '../src/flow-schema.js';
 import { controlFor } from '../ui/canvas-form.js';
 
@@ -88,4 +88,33 @@ test('#32 inspectorSpec: every field is a model control with children for groups
   assert.deepEqual(test.children.map((c) => c.name), ['from', 'equals', 'len', 'includes', 'count', 'number']);
   assert.deepEqual(spec.extras.map((x) => x.name), ['zzz']);
   assert.equal(spec.extras[0].control, 'readonly');
+});
+
+test('#32 setPath/getPath: nested writes, empty deletes, unknown keys untouched', () => {
+  const node = { id: 'n', type: 'call', with: { url: 'x' }, future: { k: 1 } };
+  const a = setPath(node, ['with', 'url'], 'y');
+  assert.deepEqual(a.with, { url: 'y' });
+  assert.deepEqual(a.future, { k: 1 });
+  assert.deepEqual(node.with, { url: 'x' }, 'setPath is pure');
+  const b = setPath(node, ['with', 'url'], undefined);
+  assert.equal(b.with, undefined, 'a mapping whose last key was cleared is removed, not left as {}');
+  assert.deepEqual(setPath({ with: { url: 'x', more: 1 } }, ['with', 'url'], undefined).with, { more: 1 });
+  const c = setPath(node, ['runtime', 'executor'], 'codex');
+  assert.deepEqual(c.runtime, { executor: 'codex' });
+  const d = setPath(c, ['runtime', 'executor'], undefined);
+  assert.equal(d.runtime, undefined, 'an emptied nested mapping is removed');
+  assert.deepEqual(d.future, { k: 1 });
+  assert.equal(getPath(d, ['future', 'k']), 1);
+  assert.equal(getPath(d, ['nope', 'x']), undefined);
+});
+
+test('#32 paramsObject keeps only declared cells, and undeclaredRefs finds missing references (not env)', () => {
+  assert.deepEqual(paramsObject([{ name: 'topic', cells: { type: 'string', default: 'ai', required: undefined } }, { name: 'n' }]), { topic: { type: 'string', default: 'ai' }, n: {} });
+  const flow = { extra: { params: { topic: {} } }, nodes: [
+    { id: 'a', with: { request: '{{params.topic}} {{ params.missing }}' } },
+    { id: 'b', env: { K: 'cred://x' }, with: { deep: { v: '{{params.missing}}' } } },
+    { id: 'c', with: { ok: '{{params.topic}}' } },
+  ] };
+  assert.deepEqual(undeclaredRefs(flow), [{ node: 'a', missing: ['missing'] }, { node: 'b', missing: ['missing'] }]);
+  assert.deepEqual(undeclaredRefs({ extra: { params: {} }, nodes: [{ id: 'x', with: { v: '{{params.zzz}}' } }] }), [{ node: 'x', missing: ['zzz'] }]);
 });

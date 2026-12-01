@@ -10,6 +10,7 @@ import { readEvents } from './eventlog.js';
 import { snapshot, project } from './project.js';
 import { structuredError } from './errors.js';
 import { scanBlocks, validateText, readBody, MAX_VALIDATE_BYTES } from './canvas-api.js';
+import { runLinear } from './run.js';
 import { validateFlow } from './validate.js';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -52,7 +53,19 @@ function merged(runs) {
   return runs.flatMap((r) => r.events).sort((a, b) => a.seq - b.seq);
 }
 
-export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR }) {
+// #32 step 3: `POST /run` lets the canvas start a run with parameters. It is OFF by
+// default — anyone who can open /ui could otherwise start processes and write runs
+// on this machine. Enable it with createServer({ allowRun: true }) or
+// FORGE_ALLOW_RUN=1 (local development; 18991 leaves it unset).
+function runsAllowed(allowRun) {
+  if (allowRun !== undefined) return allowRun === true;
+  return process.env.FORGE_ALLOW_RUN === '1';
+}
+
+// One canvas-started run at a time, across every server in this process.
+const RUN_LOCK = { busy: false };
+
+export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined }) {
   return http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/healthz') {
@@ -123,6 +136,10 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     // Run records page (#流水线:#16): a read-only view over the same projection.
     // `/healthz`, `/snapshot` and `/events` above keep their exact behaviour.
     if (recordsRoute(req, res, url, { rootDir, uiDir })) return;
+    // Canvas "run this flow" (#32 step 3): additive, and off unless enabled.
+    if (url.pathname === '/run') {
+      return canvasRun(req, res, { rootDir, allowRun });
+    }
     // Canvas prototype routes (M2-A). They are additive and last: /healthz,
     // /snapshot and /events above are evaluated exactly as before.
     if (!canvasRoute(req, res, url, { rootDir, uiDir })) sendJson(res, 404, { error: 'not found' });
@@ -354,4 +371,49 @@ function sendJson(res, code, body) {
   if (res.headersSent) return;
   res.writeHead(code, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body) + '\n');
+}
+
+// POST /run {"flowPath": "flows/x.yaml", "params": {"k": "v"}}
+// `flowPath` must be a flow file inside the project; the parameters go through the
+// same resolveParams as `forge run --param`; the run uses the fake executor only —
+// a real model is a CLI decision a person makes (and answers for).
+function canvasRun(req, res, { rootDir, allowRun }) {
+  if (!runsAllowed(allowRun)) {
+    return sendJson(res, 404, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'POST /run is disabled on this server; start it with allowRun: true or FORGE_ALLOW_RUN=1 (local development only)' } })] });
+  }
+  if (req.method !== 'POST') return methodNotAllowed(res, ['POST']);
+  if (RUN_LOCK.busy) {
+    return sendJson(res, 409, { errors: [structuredError({ code: 'E_RUN_IN_PROGRESS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'another canvas run is in progress; wait for it to finish' } })] });
+  }
+  const bad = (status, action, where = 'POST /run') => sendJson(res, status, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: where, ids: [], fix: { action } })] });
+  readBody(req).then(async (body) => {
+    let input;
+    try { input = JSON.parse(body); } catch { input = null; }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return bad(400, 'send {"flowPath": "<path inside the project>", "params": {...}}');
+    if (input.runtime !== undefined) return bad(400, 'the canvas runs the fake executor only; a real model is a CLI decision', 'POST /run runtime');
+    if (typeof input.flowPath !== 'string' || !input.flowPath) return bad(400, 'flowPath is a path relative to the project root', 'POST /run flowPath');
+    if (path.isAbsolute(input.flowPath) || input.flowPath.includes('\0') || input.flowPath.replace(/\\/g, '/').split('/').includes('..')) return bad(400, 'flowPath must stay inside the project root', 'POST /run flowPath');
+    const flowAbs = path.resolve(rootDir, input.flowPath);
+    const rel = path.relative(path.resolve(rootDir), flowAbs);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return bad(400, 'flowPath must stay inside the project root', 'POST /run flowPath');
+    if (!/^flows[\\/].+\.ya?ml$/.test(rel.split(path.sep).join('/'))) return bad(400, 'flowPath names a flow file: flows/<name>.yaml', 'POST /run flowPath');
+    if (!fs.existsSync(flowAbs)) return bad(400, 'that flow file does not exist', 'POST /run flowPath');
+    const params = input.params === undefined ? {} : input.params;
+    if (!params || typeof params !== 'object' || Array.isArray(params)) return bad(400, 'params is a map name → value', 'POST /run params');
+    RUN_LOCK.busy = true;
+    try {
+      const result = await runLinear({ rootDir, flowPath: flowAbs, params, fake: 'ok' });
+      // Only a refusal BEFORE the run started is a 400 with no run: once a run id
+      // exists, a failing step is that run's own result (200 with its exit code).
+      if (result.beforeWrite) {
+        return sendJson(res, 400, { errors: [result.error ?? structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'the run was refused before it started' } })] });
+      }
+      return sendJson(res, 200, { run_id: result.runId, exit_code: result.exitCode, ...(result.error ? { errors: [result.error] } : {}) });
+    } finally {
+      RUN_LOCK.busy = false;
+    }
+  }).catch((e) => {
+    RUN_LOCK.busy = false;
+    sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'the request body could not be read', detail: String(e?.message ?? e).slice(0, 200) } })] });
+  });
 }

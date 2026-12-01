@@ -64,3 +64,60 @@ export function inspectorSpec(node) {
   const form = nodeForm(node);
   return { kind: form.kind, fields: form.fields, extras: form.extra };
 }
+
+// ---- step 3: values, params table, undeclared references (#32) ------------------
+// Pure transforms: a path inside a node object is written or read without ever
+// touching a key the path does not name (unknown fields survive every edit).
+export function getPath(obj, pathArr) {
+  let cur = obj;
+  for (const k of pathArr) {
+    if (cur == null || typeof cur !== 'object') return undefined;
+    cur = cur[k];
+  }
+  return cur;
+}
+
+export function setPath(obj, pathArr, value) {
+  if (!Array.isArray(pathArr) || !pathArr.length) throw new Error('setPath needs a path');
+  const [head, ...rest] = pathArr;
+  const out = { ...(obj && typeof obj === 'object' ? obj : {}) };
+  if (rest.length === 0) {
+    if (value === undefined) delete out[head];
+    else out[head] = value;
+    return out;
+  }
+  const child = out[head] != null && typeof out[head] === 'object' ? out[head] : {};
+  const next = setPath(child, rest, value);
+  if (Object.keys(next).length) out[head] = next;
+  else delete out[head];
+  return out;
+}
+
+// The Flow params table as a plain object: one row per declared parameter, with the
+// catalog's cells (type/default/required) and nothing else.
+export function paramsObject(rows) {
+  const out = {};
+  for (const r of rows ?? []) {
+    if (!r || typeof r.name !== 'string' || !r.name) continue;
+    const spec = {};
+    if (r.cells?.type !== undefined) spec.type = r.cells.type;
+    if (r.cells?.default !== undefined) spec.default = r.cells.default;
+    if (r.cells?.required === true) spec.required = true;
+    out[r.name] = spec;
+  }
+  return out;
+}
+
+// Undeclared `{{params.x}}` references: for each node, the names its inputs use that
+// the flow does not declare. `env` only takes cred:// and is not scanned.
+export function undeclaredRefs(flow) {
+  const declared = new Set(Object.keys((flow?.extra?.params ?? flow?.params ?? {})));
+  const out = [];
+  for (const n of flow?.nodes ?? []) {
+    const text = JSON.stringify(n.with ?? {});
+    const names = [...new Set([...String(text).matchAll(/\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}/g)].map((m) => m[1]))];
+    const missing = names.filter((k) => !declared.has(k));
+    if (missing.length) out.push({ node: n.id, missing });
+  }
+  return out;
+}

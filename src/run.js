@@ -1227,6 +1227,9 @@ export function resumePoint(original, fromStage = null) {
   }
   return {
     from: { stage: startStage, iteration: startIteration, seq: target.seq, failed: { stage: target.stage, iteration: target.iteration }, limitStop },
+    // #32 step 3: the original run's parameters carry into the rerun, so a run
+    // started from the canvas behaves exactly like one started from `forge rerun`.
+    params: original.events.find((e) => e.type === 'run.start')?.payload?.params ?? {},
     resumedFrom: { run_id: original.runId, stage: target.stage, iteration: target.iteration, seq: target.seq, prior },
     visitCount,
     gotoCount,
@@ -1305,6 +1308,9 @@ export async function runRerun({ rootDir, originalRunId, fromStage = null, flowP
     // `--stage-timeout` applies to a rerun's nodes too (#27 took the flag but
     // never forwarded it: a hung node made `forge rerun` wait forever).
     stageTimeoutS,
+    // #32 step 3: a rerun continues with the original run's parameters unless the
+    // caller gives its own way of resolving them (the canvas passes none).
+    params: point.params ?? {},
     resume: { ...point, flowChange: { from: flowRecordedSha, to: currentSha }, acceptFlowChange },
     // The strictness flag is passed both ways: `runLinear` reads the `resume` object
     // (so a caller that builds one directly cannot silently relax the validator) and

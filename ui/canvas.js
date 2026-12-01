@@ -6,7 +6,7 @@ import { emptyFlow, parseFlow, exportFlow, semantics } from './flow-yaml.js';
 // Pure progress rules (no DOM): tested by node --test in test/canvas-live.test.js.
 import { pickRun, cellForNode, statusClass, endLine, failureNote, mergeEvents, roundLines } from './canvas-live.js';
 // #32 step 2: the node panel is built from the catalog's form model.
-import { panelSpec } from './canvas-panel.js';
+import { panelSpec, paramsObject, undeclaredRefs } from './canvas-panel.js';
 
 const NODE_W = 190;
 const NODE_H = 60;
@@ -29,6 +29,10 @@ const state = {
   // the page never derives a status. `runs` is in `/snapshot` order.
   runs: [],
   runId: null,
+  // #32 step 3: the flow file and the run-panel values (a run's values, not the
+  // flow's defaults); `save-path` is the project-relative path the page will run.
+  flowFile: null,
+  runValues: {},
   cells: [], // runs[].stages[] of `runId`, as /snapshot gave them
   runEnd: null, // the run's run.end projection, when it has ended
   lastSeq: 0,
@@ -175,10 +179,17 @@ function render() {
 
 function renderNodes() {
   nodesLayer.replaceChildren();
+  // #32 step 3: a node whose inputs name a parameter the flow does not declare is
+  // marked (same red frame the validator's errors use), with the reason on hover.
+  const undeclared = new Map(undeclaredRefs(state.flow).map((x) => [x.node, x.missing]));
   for (const n of state.flow.nodes) {
     const node = elt('div', 'node');
     if (state.sel?.kind === 'node' && state.sel.id === n.id) node.classList.add('sel');
     node.dataset.id = n.id;
+    if (undeclared.has(n.id)) {
+      node.style.outline = '2px solid #b91c1c';
+      node.title = `未声明的参数：${undeclared.get(n.id).map((k) => 'params.' + k).join('、')}（Flow 参数里没有声明）`;
+    }
     node.style.left = `${n.ui.x}px`;
     node.style.top = `${n.ui.y}px`;
     const head = elt('header');
@@ -465,6 +476,7 @@ function renderInspector() {
   ff.append(field('entry', entry));
   const hint = elt('p', 'muted', `${state.flow.nodes.length} 个节点，${state.flow.edges.length} 条边。双击节点标题把它设为 entry。`);
   ff.append(hint);
+  ff.append(renderParamsTable());
 
   const box = el('selection');
   box.replaceChildren();
@@ -789,6 +801,23 @@ el('btn-zoom-out').addEventListener('click', () => {
 });
 
 el('btn-open').addEventListener('click', () => el('open-file').click());
+// Where this flow is saved inside the project: POST /run only accepts a flowPath,
+// so the page asks once (default flows/main.yaml) instead of inventing a path.
+el('save-path').addEventListener('change', () => {
+  const p = el('save-path').value.trim();
+  state.flowFile = /^flows\/.*\.ya?ml$/.test(p) ? p : null;
+});
+function syncSavePath() {
+  el('save-path').value = state.flowFile ?? `flows/${state.flow.id || 'flow'}.yaml`;
+}
+// Every render keeps the save-path field in step with the opened flow.
+{
+  const baseRender = render;
+  render = () => {
+    syncSavePath();
+    baseRender();
+  };
+}
 el('open-file').addEventListener('change', async (e) => {
   const f = e.target.files?.[0];
   if (!f) return;
@@ -801,6 +830,8 @@ function openText(text, name) {
     const flow = parseFlow(text);
     if (!flow.nodes.length) throw new Error('文件里没有 nodes');
     state.flow = flow;
+    state.flowFile = name && /^flows\/.*\.ya?ml$/.test(String(name)) ? String(name) : null;
+    state.runValues = {};
     state.sel = null;
     state.nextId = 1;
     render();
@@ -922,3 +953,116 @@ function highlightErrors(errs) {
     liveTick,
   };
 })();
+
+// ---------- #32 step 3: flow params table + run panel ----------
+// The table edits `flow.extra.params` (the flow document's own key); each cell is
+// a control for the catalog's `flow.params` field. Export writes it like any other
+// extra key, so a params edit reaches the YAML the canvas saves.
+function renderParamsTable() {
+  const box = elt('div', 'params');
+  box.append(elt('h3', '', 'Flow 参数（params）'));
+  const current = state.flow.extra.params && typeof state.flow.extra.params === 'object' ? state.flow.extra.params : {};
+  const rows = [];
+  for (const [name, spec] of Object.entries(current)) rows.push({ name, cells: { ...(spec && typeof spec === 'object' ? spec : {}) } });
+  const write = () => {
+    const obj = paramsObject(rows);
+    if (Object.keys(obj).length) state.flow.extra.params = obj;
+    else delete state.flow.extra.params;
+    render();
+  };
+  const table = elt('table', 'params-table');
+  const head = elt('tr');
+  for (const h of ['名字', '类型', '默认值', '必填', '']) head.append(elt('th', '', h));
+  table.append(head);
+  for (const row of rows) {
+    const tr = elt('tr');
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.value = row.name;
+    name.addEventListener('change', () => { row.name = name.value.trim(); write(); });
+    const type = document.createElement('select');
+    for (const t of ['string', 'number', 'boolean']) type.append(new Option(t, t));
+    type.value = row.cells.type ?? 'string';
+    type.addEventListener('change', () => { row.cells.type = type.value; write(); });
+    const def = document.createElement('input');
+    def.type = 'text';
+    def.value = row.cells.default === undefined ? '' : String(row.cells.default);
+    def.addEventListener('change', () => {
+      if (def.value === '') delete row.cells.default;
+      else if (type.value === 'number') row.cells.default = Number(def.value);
+      else if (type.value === 'boolean') row.cells.default = def.value === 'true';
+      else row.cells.default = def.value;
+      write();
+    });
+    const req = document.createElement('input');
+    req.type = 'checkbox';
+    req.checked = row.cells.required === true;
+    req.addEventListener('change', () => { if (req.checked) row.cells.required = true; else delete row.cells.required; write(); });
+    const del = elt('button', 'danger', '删除');
+    del.addEventListener('click', () => {
+      const at = rows.indexOf(row);
+      if (at >= 0) rows.splice(at, 1);
+      write();
+    });
+    for (const c of [name, type, def, req, del]) { const td = elt('td'); td.append(c); tr.append(td); }
+    table.append(tr);
+  }
+  box.append(table);
+  const add = elt('button', '', '添加参数');
+  add.addEventListener('click', () => {
+    let i = 1;
+    while (rows.some((r) => r.name === `p${i}`)) i += 1;
+    rows.push({ name: `p${i}`, cells: { type: 'string' } });
+    write();
+  });
+  box.append(add);
+  box.append(renderRunPanel());
+  return box;
+}
+
+// The run panel: one input per declared param, typed as the table says. This is a
+// separate `runValues` object (a run's values are not the flow's defaults), so
+// editing one never changes the flow file.
+function renderRunPanel() {
+  const box = elt('div', 'run-panel');
+  box.append(elt('h3', '', '运行（假执行器）'));
+  state.runValues = state.runValues ?? {};
+  const declared = state.flow.extra.params && typeof state.flow.extra.params === 'object' ? state.flow.extra.params : {};
+  if (!Object.keys(declared).length) {
+    box.append(elt('p', 'muted', '这个 Flow 没有参数；点「运行」直接开跑。'));
+  }
+  for (const [name, spec] of Object.entries(declared)) {
+    const input = document.createElement('input');
+    input.type = spec?.type === 'number' ? 'number' : 'text';
+    const v = state.runValues[name];
+    if (v !== undefined && v !== null) input.value = String(v);
+    else if (spec?.default !== undefined) input.value = String(spec.default);
+    input.addEventListener('input', () => {
+      if (input.value === '') delete state.runValues[name];
+      else state.runValues[name] = input.value;
+    });
+    box.append(field(`${name}${spec?.required ? '（必填）' : ''}`, input));
+  }
+  const run = elt('button', 'primary', '运行');
+  run.addEventListener('click', () => runFlow());
+  box.append(run);
+  return box;
+}
+
+async function runFlow() {
+  try {
+    const body = { flowPath: state.flowFile ?? 'flows/main.yaml', params: { ...(state.runValues ?? {}) } };
+    const r = await fetch('/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      say(`运行被拒：${(j.errors ?? []).map((e) => `${e.code} ${e.fix?.action ?? ''}`).join('；') || r.status}`, true);
+      return;
+    }
+    say(`已开跑：${j.run_id}`);
+    state.runPicked = j.run_id;
+    await loadRuns();
+    selectRun(j.run_id);
+  } catch (e) {
+    say(`运行失败：${e.message}`, true);
+  }
+}

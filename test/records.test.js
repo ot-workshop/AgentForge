@@ -335,7 +335,7 @@ test('#流水线:#18 记录页列表的 resumedFrom 就是 run.start.payload.res
 });
 
 // ---- #流水线:#22 ④ 页面四色（ui/records-live.js 纯规则） --------------------------------
-import { stepBadge, runBadge, toolSummary } from '../ui/records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine } from '../ui/records-live.js';
 
 test('#22 四色：每步徽标只看 stage.end.payload.status + error.code；超时/中止都是 failed，靠 error.code 分', () => {
   assert.deepEqual(stepBadge({ status: 'pending' }), { label: '等待', cls: 'pending', code: null, detail: 'stage.start 还没有出现' });
@@ -394,7 +394,7 @@ test('#22 四色：/records-live.js 与 records.js 都是 ESM，records.js 从 r
     const page = await get(port, '/records');
     assert.match(page.body, /<script type="module" src="\/records\.js"><\/script>/);
     const js = await get(port, '/records.js');
-    assert.match(js.body, /import \{ stepBadge, runBadge, toolSummary \} from '\.\/records-live\.js';/);
+    assert.match(js.body, /import \{ stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine \} from '\.\/records-live\.js';/);
     assert.ok(!/window\.RecordsLive/.test(js.body));
   } finally {
     server.close();
@@ -476,4 +476,15 @@ test('#22 §7：页面脚本渲染一行 —— 有清单画表、空数组写"�
   } finally {
     delete globalThis.document;
   }
+});
+
+test('#32 ④ the records page shows run params, the step deadline, and judge/script facts — from payloads only', () => {
+  assert.equal(runParamsLine([{ type: 'run.start', payload: { params: { target: 'api', n: 2 } } }]), '参数：target="api" · n=2');
+  assert.equal(runParamsLine([{ type: 'run.start', payload: { params: {} } }]), '参数：无');
+  assert.equal(runParamsLine([{ type: 'run.start', payload: {} }]), '');
+  assert.equal(stageFactsLine({ timeout_s: 7 }, { status: 'ok', submit: {} }), '时限 7s');
+  assert.equal(stageFactsLine({ timeout_s: null }, { status: 'ok', submit: {} }), '时限：执行器默认');
+  assert.match(stageFactsLine({ timeout_s: 7 }, { status: 'ok', submit: { judge: { rule: { from: 'a.items', count: { gte: 3 } }, fact: 2 } } }), /规则 \{"from":"a.items"/);
+  assert.match(submitFactsLine({ outputs: { result: { items: [1, 2, 3] } } }), /输出 result:map\(1\)/);
+  assert.equal(submitFactsLine(null), '');
 });
