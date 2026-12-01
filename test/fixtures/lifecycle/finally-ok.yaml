@@ -1,0 +1,26 @@
+# #39 收尾: `verify` fails and dead-ends; `cleanup` is the finally node and runs
+# on the way out, after it.
+id: finally-ok
+version: 1
+entry: design
+nodes:
+  - id: design
+    uses: block:design@1
+    with:
+      request: "plan it"
+  - id: verify
+    type: script
+    run: node $PROJECT/tools/test-scripts/track.mjs
+    with:
+      note: never-succeeds
+    outputs:
+      done: { type: json }
+  - id: cleanup
+    type: script
+    finally: true
+    run: node $PROJECT/tools/test-scripts/note.mjs
+    outputs:
+      note: { type: json }
+edges:
+  - from: design
+    to: verify

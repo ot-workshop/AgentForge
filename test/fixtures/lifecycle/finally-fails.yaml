@@ -1,0 +1,17 @@
+# #39 收尾节点自己也失败：run.end 仍是失败（来自 verify），但带 finallyErrors。
+id: finally-fails
+version: 1
+entry: verify
+nodes:
+  - id: verify
+    type: script
+    run: node $PROJECT/tools/test-scripts/track.mjs
+    outputs:
+      done: { type: json }
+  - id: cleanup
+    type: script
+    finally: true
+    run: node $PROJECT/tools/test-scripts/fail.mjs
+    outputs:
+      items: { type: json }
+edges: []

@@ -25,6 +25,7 @@ import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, rea
 import { connectionOf, runCallNode } from './connectors.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
+const DEFAULT_STAGE_TIMEOUT_S = 120;
 // Checker definitions live in the run dir and are read-only to the runner (A4.4).
 // A fixed content makes "was it changed" a byte comparison that never depends on
 // however the run dir was initialised before the stage.
@@ -67,7 +68,7 @@ function resolveValueTemplate(value, { produced, stage }) {
   return produced.get(key).get(out);
 }
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null }) {
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -287,6 +288,12 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         // #36: a child run names the run, stage and turn of the sub-pipeline node
         // that started it; a run a person started has no parent.
         ...(parent ? { parent: { run_id: String(parent.run_id), stage: String(parent.stage), iteration: Number(parent.iteration) || 1 } } : {}),
+        // #39: what started this run — `manual` (a person's `forge run`), `schedule`
+        // (the server's scheduler, with the cron and the minute) or `webhook` (a
+        // recorded field only; there is no HTTP entry point yet).
+        trigger: trigger && typeof trigger === 'object'
+          ? { type: trigger.type ?? 'manual', ...(trigger.cron ? { cron: String(trigger.cron) } : {}), ...(trigger.at ? { at: String(trigger.at) } : {}) }
+          : { type: 'manual', at: new Date().toISOString() },
         ...(openedBy ? { goal: String(openedBy.goal), acceptance: String(openedBy.acceptance) } : {}),
         ...(resume ? { resumed_from: resume.resumedFrom } : {}),
         ...(resume && acceptFlowChange ? { flowChange: resume.flowChange } : {}),
@@ -316,6 +323,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     const ctxValues = new Map();
     // #30: what each `call` node has produced so far (node id → outputs).
     const callValues = new Map();
+    const FIN_DONE = new Set();
+    const maybeFinally = () => runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done: FIN_DONE, lock, runStart: runStart.ts });
     const gotoCount = new Map(resume ? Object.entries(resume.gotoCount) : []);
     const visitCount = new Map(resume ? Object.entries(resume.visitCount) : []);
     if (resume) {
@@ -327,7 +336,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // #30: a resumed run trusts the original run's call outputs (rerun replays them).
     if (resume) for (const p of resume.resumedFrom.prior ?? []) if (p.outputs && typeof p.outputs === 'object') callValues.set(p.stage, p.outputs);
     let pending = null; // the edge that brought us to `cursor`, if any
+    // #39 收尾: `on: always` / `finally: true` nodes run once, on the way out; their
+    // own failure rides `run.end.payload.finallyErrors` and never changes the status.
     for (;;) {
+
       // An abort found between steps has no live stage to fail: end the run
       // here, with no further stage.start (§3).
       const between = readAbort(runDir);
@@ -414,7 +426,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         type: 'stage.start',
         // #36: a sub-pipeline node names the child flow and its sha256 at the moment
         // of the call (the same bytes the child run's manifest will record).
-        payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), ...(isPipeline ? { pipeline: { path: pipelineRecordPath(nodeDef.pipeline, rootDir), sha256: pipelineSha(nodeDef.pipeline, rootDir), version: nodeDef.version ?? null, wait: nodeDef.wait ?? 'blocking' } } : {}) },
+        payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), ...(isFinallyNode(nodeDef) ? { finally: true } : {}), ...(isPipeline ? { pipeline: { path: pipelineRecordPath(nodeDef.pipeline, rootDir), sha256: pipelineSha(nodeDef.pipeline, rootDir), version: nodeDef.version ?? null, wait: nodeDef.wait ?? 'blocking' } } : {}) },
       });
       if (isPipeline) {
         const sub = await runSubPipeline({
@@ -431,7 +443,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         const takenSub = pickEdge(graph.out.get(stage) ?? [], sub.status, sub.submit.status);
         if (!takenSub) {
           if (sub.status !== 'ok') {
-            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed' } });
+            const __ = await maybeFinally();
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
             writer.sync();
             writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
             return { exitCode: 1, runId: id, error: sub.error };
@@ -450,26 +463,48 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         // #29: a script node runs one command in its own directory; a judge node
         // compares a value and never starts a process. Both end with a normal
         // stage.end, so `on:` edges, rerun and the records page need nothing new.
+        // #39: `retry.count` gives a FAILED attempt more attempts — same node, same
+        // turn, each attempt its own stage.start/stage.end. A timeout or a human's
+        // abort is never retried.
         // #28: `{{params.k}}` also expands in a script's command (a feed address given
         // with --param), so the program can read it without a `with:` binding.
         const cmdDef = typeof nodeDef.run === 'string' ? { ...nodeDef, run: expandParams(nodeDef.run, runParams) } : nodeDef;
-        const pres = await runPlainNode({ node: cmdDef, kind: nodeDef.type, rootDir, runDir, stage, iteration, withValues, values: ctxValues, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S });
-        ctxValues.set(`${stage}@${iteration}`, new Map(Object.entries(pres.submit.outputs ?? {})));
-        ctxChain.set(stage, (pres.paths ?? []).map((x) => x));
-        const pjudged = { status: pres.status, error: pres.error ?? null };
-        writeWarnIfHalf(writer, runDir, id, stage);
-        writer.append({
-          run_id: id,
-          stage,
-          iteration,
-          actor: { kind: 'orchestrator', name: 'forge' },
-          type: 'stage.end',
-          payload: { status: pjudged.status, submit: pres.submit, tools: [], ...(pjudged.error ? { error: pjudged.error } : {}) },
-        });
+        const retries = retryCountOf(nodeDef);
+        const backoffS = retryBackoffOf(nodeDef);
+        let pres;
+        let pjudged;
+        for (let attempt = 0; ; attempt++) {
+          pres = await runPlainNode({ node: cmdDef, kind: nodeDef.type, rootDir, runDir, stage, iteration, withValues, values: ctxValues, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S });
+          pjudged = { status: pres.status, error: pres.error ?? null };
+          ctxValues.set(`${stage}@${iteration}`, new Map(Object.entries(pres.submit.outputs ?? {})));
+          ctxChain.set(stage, (pres.paths ?? []).map((x) => x));
+          // #39: every attempt is its own stage.start/stage.end pair (same node,
+          // same turn); a FAILED attempt that still has retries left says so on its
+          // stage.end, and only the last attempt's result decides the turn.
+          const retriable = pres.status === 'failed' && !pres.aborted && pres.error?.code !== 'E_RUNTIME_TIMEOUT';
+          const willRetry = retriable && attempt < retries;
+          writeWarnIfHalf(writer, runDir, id, stage);
+          writer.append({
+            run_id: id,
+            stage,
+            iteration,
+            actor: { kind: 'orchestrator', name: 'forge' },
+            type: 'stage.end',
+            // §3: a stage stopped by a person says who and why on its own stage.end,
+            // the same shape an agent node's abort has.
+            payload: { status: pjudged.status, submit: pres.submit, tools: [], ...(pjudged.error ? { error: pjudged.error } : {}), ...(pres.aborted ? { stoppedBy: { name: String(pres.aborted.name), at: pres.aborted.at ?? null }, reason: pres.aborted.reason ?? '' } : {}), ...(willRetry ? { retry: { attempt: attempt + 1, of: retries, next: attempt + 2 } } : {}) },
+          });
+          if (!willRetry) break;
+          // Every retry opens its own stage.start (the first attempt's was written
+          // by the walk), marked so a reader can tell the attempts apart.
+          writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.start', payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), retry: attempt + 2 } });
+          if (backoffS > 0) await new Promise((r) => setTimeout(r, backoffS * 1000));
+        }
         const taken = pickEdge(graph.out.get(stage) ?? [], pjudged.status, pres.submit.status);
         if (pres.aborted) {
           const stoppedBy = { name: String(pres.aborted.name), at: pres.aborted.at ?? null };
-          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy } });
+          const __ = await maybeFinally();
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy, ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
           writer.sync();
           writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'aborted', runStartedAt: runStart.ts, drift: driftAccepted });
           return { exitCode: 1, runId: id, error: pjudged.error };
@@ -477,7 +512,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         if (!taken) {
           // A failed node with nowhere to go ends the run; an ok node stops the walk.
           if (pjudged.status !== 'ok') {
-            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed' } });
+            const __ = await maybeFinally();
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
             writer.sync();
             writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
             return { exitCode: 1, runId: id, error: pjudged.error };
@@ -532,7 +568,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         const taken = pickEdge(graph.out.get(stage) ?? [], cres.status, cres.submit.status);
         if (!taken) {
           if (cres.status !== 'ok') {
-            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed' } });
+            const __ = await maybeFinally();
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
             writer.sync();
             writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
             return { exitCode: 1, runId: id, error: cres.error };
@@ -547,62 +584,22 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         cursor = taken.edge.to;
         continue;
       }
-      const checksFile = path.join(runDir, 'checks.lock');
-      fs.writeFileSync(checksFile, CHECKER_CONTENT);
-      const checksShaBefore = sha256Hex(fs.readFileSync(checksFile));
-      const credentialValues = Object.values(creds.env);
-      let res;
-      const abortWatch = {};
-      // Both executors kill the node's group when the request lands (§3: the
-      // human's abort reaches the node), then report; the stage.end below is
-      // the abort, whatever the node managed to say.
-      const abortSeen = watchAbort(runDir, abortWatch);
-      abortSeen.then((a) => {
-        if (!a) return;
-        abortWatch.request = a;
-        abortWatch.kill?.();
-      });
-      if (runtime?.stage === stage && runtimeCalls + 1 <= quota) {
-        runtimeCalls += 1;
-        res = await invokeRuntime({ runtime: runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, abortWatch, credentialEnv: creds.env });
-      } else if (runtime?.stage === stage) {
-        abortWatch.now();
-        await abortSeen;
-        // Over the cap: stop here instead of calling the runtime again.
-        res = { submit: null, submitError: structuredError({ code: 'E_RUNTIME_QUOTA', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'stop; raise --max-runtime-calls only deliberately', used: runtimeCalls, limit: quota } }) };
-      } else {
-        res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, checksFile, timeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S, abortWatch, credentialEnv: creds.env });
+      let agentTurn;
+      try {
+        agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled });
+      } catch (e) {
+        if (e && e.interrupted) { lock.release(); process.exit(130); }
+        throw e;
       }
-      abortWatch.now();
-      await abortSeen;
-      const aborted = abortWatch.request ?? readAbort(runDir);
-      if (aborted) res.aborted = aborted;
-      if (res.interrupted) {
-        // The orchestrator got SIGINT/SIGTERM: the node's group is dead, and this
-        // process writes no further event for the run (§3). No stage.end, no
-        // run.end, no abort record; the next `forge rerun` refuses until the
-        // half-finished run is dealt with (E_RUN_IN_PROGRESS, as for any run
-        // without run.end).
-        writer.close();
-        lock.release();
-        process.exit(130);
-      }
-      let checksShaAfter = sha256Hex(fs.readFileSync(checksFile));
-      const checksWritten = checksShaAfter !== checksShaBefore;
-      if (checksWritten) {
-        // The wall must refuse the write, not merely report it afterwards: put the
-        // checker file back exactly as it was (E_PERMISSION_GAP is still recorded).
-        fs.writeFileSync(checksFile, CHECKER_CONTENT);
-        checksShaAfter = sha256Hex(fs.readFileSync(checksFile));
-      }
-      const procLeft = procLeftEvent({ runId: id, stage, iteration, pids: res.procLeft?.pids, waitedMs: res.procLeft?.waitedMs });
-      if (res.aborted) {
-        // Node lifecycle §3: a human stopped this run. One stage.end(failed) with
-        // the code and who stopped it, one run.end(aborted), and nothing after.
-        const stoppedBy = { name: String(res.aborted.name), at: res.aborted.at ?? null };
+      const res = agentTurn.res;
+      const checksWritten = agentTurn.checksWritten;
+      const credentialValues = agentTurn.credentialValues;
+      const procLeft = agentTurn.procLeft;
+      if (agentTurn.aborted && res.finallyTurn !== true) {
+        const stoppedBy = { name: String(agentTurn.aborted.name), at: agentTurn.aborted.at ?? null };
         const error = structuredError({ code: 'E_STAGE_ABORTED', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'rerun-from-here', run_id: id, stage } });
         if (procLeft) writer.append(procLeft);
-        writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload: { status: 'failed', submit: null, tools: [], error, stoppedBy, reason: res.aborted.reason ?? '' } });
+        writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload: { status: 'failed', submit: null, tools: [], error, stoppedBy, reason: agentTurn.aborted.reason ?? '' } });
         writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy } });
         writer.sync();
         writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'aborted', runStartedAt: runStart.ts, drift: driftAccepted });
@@ -633,8 +630,6 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const scrubSubmit = (x) => redactValues(x, credentialValues);
       const judged = judgeSubmit({ res, checksWritten, id, stage, flowRecord });
       // #35: a node's Submit may carry `memory_writes` (L1/L2). They become notes
-      // under .forge/memory (masked by this run's own credential scrubber), and
-      // the stage.end says which were written — ids only, never the text.
       const memWritten = res.submit ? writeMemories({ rootDir, doc, stage, runId: id, iteration, writes: res.submit.memory_writes, clean: scrubSubmit }) : [];
       if (res && typeof res === 'object' && res.submit && typeof res.submit === 'object') res.submit = scrubSubmit(res.submit);
       // Node lifecycle §7: the stage's tool-call list rides on `stage.end` as
@@ -660,7 +655,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         // other failure; an ok stage stops the walk.
         if (judged.status !== 'ok') {
           writeWarnIfHalf(writer, runDir, id, stage);
-          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed' } });
+          const __ = await maybeFinally();
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
           writer.sync();
           writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
           return { exitCode: 1, runId: id, error: judged.error };
@@ -733,12 +729,15 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         continue;
       }
       // A plain edge: a failed stage that has somewhere to go keeps its
-      // `failed` stage.end as recorded and the walk continues.
+      // `failed` stage.end as recorded and the walk continues. An `on: always`
+      // edge is taken by the walk only when nothing else matched; a node with
+      // `finally: true` also runs on the way out through `runFinally` above.
       pending = taken.edge;
       cursor = taken.edge.to;
     }
     writeWarnIfHalf(writer, runDir, id, null);
-    writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'ok' } });
+    const __ = await maybeFinally();
+    writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'ok', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
     writer.sync();
     writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'ok', runStartedAt: runStart.ts, drift: driftAccepted });
     return { exitCode: 0, runId: id };
@@ -800,7 +799,73 @@ export function buildGraph(doc, stages) {
 // Edge choice: a plain edge (no `on`) carries a stage that finished ok; an
 // `on` edge carries the submit statuses it names. Among equals the file order
 // wins, so the same flow always takes the same path.
+// The agent executor path for one node turn: the shared wrapper around the fake
+// runner / real runtime (its check file and hash, the abort watch, the SIGINT
+// handling). The walk calls it for a normal node with `nodeDef`; a finally turn
+// (#39) calls it with `finallyTurn: true`, which marks the stage.end and returns
+// the result without touching cursor, goto counters or the credential scrubber.
+// startStageStart: the walk writes the stage.start itself (inputs/context/pipeline);
+// a finally turn asks this wrapper to write it (one run, one turn, no edges).
+async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, quota, stageCount, runtimeCalls, runParams, runId, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, startStageStart = false, recalled = [] }) {
+      if (startStageStart) {
+        writer.append({ run_id: runId, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.start', payload: { inputs: [], contextSha256: writeContext(runDir, stage, iteration, { runId, stage, iteration, prevArtifacts: [], finally: true }), timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), finally: true } });
+      }
+      const checksFile = path.join(runDir, 'checks.lock');
+      fs.writeFileSync(checksFile, CHECKER_CONTENT);
+      const checksShaBefore = sha256Hex(fs.readFileSync(checksFile));
+      const credentialValues = Object.values(creds.env);
+      let res;
+      const abortWatch = {};
+      // Both executors kill the node's group when the request lands (§3: the
+      // human's abort reaches the node), then report; the stage.end below is
+      // the abort, whatever the node managed to say.
+      const abortSeen = watchAbort(runDir, abortWatch);
+      abortSeen.then((a) => {
+        if (!a) return;
+        abortWatch.request = a;
+        abortWatch.kill?.();
+      });
+      if (runtime?.stage === stage && runtimeCalls + 1 <= quota) {
+        runtimeCalls += 1;
+        res = await invokeRuntime({ runtime: runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, abortWatch, credentialEnv: creds.env });
+      } else if (runtime?.stage === stage) {
+        abortWatch.now();
+        await abortSeen;
+        // Over the cap: stop here instead of calling the runtime again.
+        res = { submit: null, submitError: structuredError({ code: 'E_RUNTIME_QUOTA', severity: 'block', locatable: false, path: `runs/${runId}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'stop; raise --max-runtime-calls only deliberately', used: runtimeCalls, limit: quota } }) };
+      } else {
+        res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, checksFile, timeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S, abortWatch, credentialEnv: creds.env });
+      }
+      abortWatch.now();
+      await abortSeen;
+      const aborted = abortWatch.request ?? readAbort(runDir);
+      if (aborted) res.aborted = aborted;
+      if (res.interrupted) {
+        // The orchestrator got SIGINT/SIGTERM: the node's group is dead, and this
+        // process writes no further event for the run (§3). No stage.end, no
+        // run.end, no abort record; the next `forge rerun` refuses until the
+        // half-finished run is dealt with (E_RUN_IN_PROGRESS, as for any run
+        // without run.end).
+        writer.close();
+        throw Object.assign(new Error('interrupted'), { interrupted: true });
+      }
+      let checksShaAfter = sha256Hex(fs.readFileSync(checksFile));
+      const checksWritten = checksShaAfter !== checksShaBefore;
+      if (checksWritten) {
+        // The wall must refuse the write, not merely report it afterwards: put the
+        // checker file back exactly as it was (E_PERMISSION_GAP is still recorded).
+        fs.writeFileSync(checksFile, CHECKER_CONTENT);
+        checksShaAfter = sha256Hex(fs.readFileSync(checksFile));
+      }
+      const procLeft = procLeftEvent({ runId, stage, iteration, pids: res.procLeft?.pids, waitedMs: res.procLeft?.waitedMs });
+      if (res.submitError && !res.submit) res.submitError = res.submitError;
+      return { res, checksWritten, credentialValues, procLeft, aborted: res.aborted ?? null };
+}
+
 function edgeMatches(e, status, submitStatus) {
+  // `on: always` (#39): any turn passes, and pickEdge takes it only after every
+  // pass/fail edge has been tried, so it is a fall-through, not a forced exit.
+  if (e.on && typeof e.on === 'object' && (e.on.always === true || e.on.status === 'always')) return true;
   if (!e.on || typeof e.on !== 'object') return status === 'ok';
   if (e.on.status === 'pass') return status === 'ok' && submitStatus === 'ok';
   if (e.on.status === 'fail') return status === 'failed' && submitStatus === 'failed';
@@ -809,10 +874,97 @@ function edgeMatches(e, status, submitStatus) {
 }
 
 export function pickEdge(out, status, submitStatus) {
-  const matches = out.filter((e) => edgeMatches(e, status, submitStatus));
+  const alwaysEdge = (e) => (e.on && typeof e.on === 'object' && (e.on.always === true || e.on.status === 'always')) || e.always === true;
+  const matches = out.filter((e) => edgeMatches(e, status, submitStatus))
+    .sort((a, b) => Number(alwaysEdge(a)) - Number(alwaysEdge(b)));
   const conditional = matches.find((e) => e.on && typeof e.on === 'object');
   const edge = conditional ?? matches[0];
   return edge ? { edge, raw: edge, backEdge: edge.__back === true } : null;
+}
+
+// ---- retry / finally (#流水线:#39) -------------------------------------------
+// `retry: {count, backoff_s?}` on a node: how many more attempts a FAILED turn
+// gets (0..10). A timeout (E_RUNTIME_TIMEOUT) and a human's abort are not retried.
+// 0 when unset; anything the validator would refuse is not honoured at run time
+// either (a count above 10 is clamped, a non-integer is no retry at all).
+export function retryCountOf(node) {
+  const n = node?.retry?.count;
+  return Number.isInteger(n) && n >= 0 && n <= 10 ? n : 0;
+}
+export function retryBackoffOf(node) {
+  const n = node?.retry?.backoff_s;
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 300) : 0;
+}
+
+// A node that runs on the way out, whatever happened: the node itself says
+// `finally: true`, or an edge makes it the target of `on: always`.
+function isFinallyNode(node) {
+  return node?.finally === true;
+}
+export function finallyNodesOut(doc) {
+  const nodes = new Map((doc?.nodes ?? []).map((n) => [n.id, n]));
+  const out = new Set();
+  for (const n of doc?.nodes ?? []) if (n?.finally === true && !n.uses && n.type !== 'pipeline') out.add(n.id);
+  for (const e of doc?.edges ?? []) {
+    const on = e?.on;
+    if (on && (on.always === true || on.status === 'always') && nodes.has(e.to) && e.from !== e.to) out.add(e.to);
+  }
+  return [...out];
+}
+
+// Run the flow's finally nodes, once each, in file order. Each gets its own
+// ordinary turn (`stage.start` with `payload.finally: true`, one run, one turn)
+// through the same executors every other node uses. Their own failure is recorded
+// on their stage.end and reported as `finallyErrors` on the run's end; it never
+// changes the run's status (a finally fixes things up, it is not the product).
+async function runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done, lock, runStart }) {
+  const errors = [];
+  const fake = process.env.FORGE_FAKE ?? null;
+  for (const stageId of finallyNodesOut(doc)) {
+    if (done.has(stageId)) continue;
+    done.add(stageId);
+    const nodeDef = (doc?.nodes ?? []).find((n) => n.id === stageId) ?? {};
+    if (!isFinallyNode(nodeDef)) continue; // only `finally: true` nodes run on the way out
+    if (readAbort(runDir)) break; // a person stopped the run: nothing runs after it (§3)
+    const iteration = 1;
+    const creds = resolveNodeEnv({ rootDir, doc, stage: stageId });
+    let res;
+    try {
+      if (isPlainNode(nodeDef) || nodeDef.type === 'call' || nodeDef.type === 'pipeline') {
+        // The node wrote its own stage.start if the run already reached it (a
+        // finally that is also a normal edge target was walked); otherwise the
+        // turn on the way out opens its own, marked `finally`.
+        const already = readEvents(path.join(runDir, 'events.jsonl')).events.some((e) => e.type === 'stage.start' && e.stage === stageId && e.iteration === iteration);
+        if (!already) {
+          const contextSha = writeContext(runDir, stageId, iteration, { runId: id, stage: stageId, iteration, prevArtifacts: [], finally: true });
+          writer.append({ run_id: id, stage: stageId, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.start', payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, null), finally: true } });
+        }
+        if (isPlainNode(nodeDef)) {
+          const cmdDef = typeof nodeDef.run === 'string' ? { ...nodeDef, run: expandParams(nodeDef.run, {}) } : nodeDef;
+          res = await runPlainNode({ node: cmdDef, kind: nodeDef.type, rootDir, runDir, stage: stageId, iteration, withValues: {}, values: new Map(), stageTimeoutS: effectiveTimeoutS(nodeDef, null) ?? DEFAULT_STAGE_TIMEOUT_S });
+        } else if (nodeDef.type === 'call') {
+          const cres = await runCallNode({ node: nodeDef, rootDir, runDir, stage: stageId, iteration, inputs: {}, credentialEnv: creds.error ? {} : creds.env, values: new Map(), callValues: new Map(), stageTimeoutS: effectiveTimeoutS(nodeDef, null), connection: connectionOf({ rootDir, flowEnv: process.env }) });
+          res = { status: cres.status, submit: cres.submit, error: cres.error ?? null };
+        } else {
+          res = await runSubPipeline({ node: nodeDef, parentRun: id, stage: stageId, iteration, rootDir, runDir, childParams: {} });
+        }
+        writer.append({ run_id: id, stage: stageId, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload: { status: res.status, submit: res.submit ?? null, tools: [], finally: true, ...(res.error ? { error: res.error } : {}) } });
+      } else {
+        // An agent node goes through the flow's own executor path (its check file,
+        // its abort watch, its tool list); the turn is marked `finally` so no edge
+        // is taken from it.
+        const executorRuntime = process.env.FORGE_RUNTIME_BIN ? { stage: stageId, bin: process.env.FORGE_RUNTIME_BIN, pinned: true } : null;
+        const turn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime: executorRuntime, runtimePinned: Boolean(process.env.FORGE_RUNTIME_BIN), runtimePinnedWasFlag: false, quota: 1, runtimeCalls: 0, runParams: {}, runId: id, runDir, stage: stageId, iteration, writer, creds, nodeDef, stageTimeoutS: null, startStageStart: true, recalled: [] });
+        res = turn.res;
+      }
+    } catch (e) {
+      if (e && e.interrupted) { lock.release(); process.exit(130); }
+      res = { status: 'failed', submit: null, error: { code: 'E_FINALLY_FAILED', message: String(e?.message ?? e) } };
+    }
+    if (res.aborted) break;
+    if (res.status !== 'ok') errors.push({ stage: stageId, code: res.error?.code ?? 'E_FINALLY_FAILED' });
+  }
+  return { errors };
 }
 
 // `run.end` is the one place a run ends, failed or not (69c94449). A plain
@@ -1045,7 +1197,6 @@ function checkResultIdOf(submit) {
 // exit is recorded unclean (node lifecycle §4). Same window test/runtime.test.js
 // observed the kernel needing after a group kill (Z/R -> gone by 500 ms).
 const PROC_GRACE = { graceMs: 500, stepMs: 25 };
-const DEFAULT_STAGE_TIMEOUT_S = 120;
 const DEFAULT_RUNTIME_TIMEOUT_S = 120;
 // Loads fixtures/design-runtime.js in the current pid (argv: adapter path, stage),
 // so the orchestrator's group kill reaches the runtime the adapter starts.
@@ -1887,20 +2038,37 @@ async function runPlainNode({ node, kind, rootDir, runDir, stage, iteration, wit
     let settled = false;
     const killTree = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } };
     const timer = setTimeout(() => { timedOut = true; killTree(); }, stageTimeoutS * 1000);
-    child.on('error', (e) => {
+    // Node lifecycle §3, same shape as an agent node: a person's abort reaches a
+    // script while it runs — the group is killed and the stage ends `aborted`
+    // (not a plain failure), so a long script cannot outlive the request (#39).
+    let abortReq = null;
+    let lastKill = 0;
+    const watch = setInterval(() => {
       if (settled) return;
-      settled = true;
-      clearTimeout(timer);
+      const a = abortReq ?? readAbort(runDir);
+      if (!a) return;
+      abortReq = a;
+      // Kill the group at once and keep killing it while the close is on its way:
+      // a script that forks helpers must not leave any of them behind.
+      const now = Date.now();
+      if (now - lastKill >= 100) { lastKill = now; killTree(); }
+    }, 50);
+    const settle = () => { if (settled) return false; settled = true; clearTimeout(timer); clearInterval(watch); return true; };
+    child.on('error', (e) => {
+      if (!settle()) return;
       resolve({ status: 'failed', error: structuredError({ code: 'E_SCRIPT_UNAVAILABLE', severity: 'block', locatable: false, path: `nodes.${stage}.run`, ids: [stage], fix: { action: 'the program could not be started', detail: String(e?.code ?? e) } }), submit: { v: 1, status: 'failed', artifacts: [], summary: 'script could not start', evidence: [{ check: 'start', cmd: filled[0], exit: 127 }] } });
     });
     child.stdout.on('data', (c) => (stdout += c));
     child.stderr.on('data', (c) => (stderr += c));
     child.on('close', async (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
+      if (!settle()) return;
       // §4: the group is gone before the stage.end is written.
       await awaitGroupGone(child.pid, PROC_GRACE);
+      if (abortReq) {
+        const submit = { v: 1, status: 'failed', artifacts: [], summary: `stopped by ${abortReq.name}`, evidence: [{ check: 'abort', cmd: 'abort-request', exit: 1 }] };
+        const error = structuredError({ code: 'E_STAGE_ABORTED', severity: 'block', locatable: false, path: `runs/${path.basename(runDir)}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'rerun-from-here', run_id: path.basename(runDir), stage } });
+        return resolve({ status: 'failed', submit, error, aborted: abortReq });
+      }
       const read = readScriptOutputs(nodeDir, outputs);
       const submit = scriptSubmit({ values: read.values, missing: read.missing, exit: timedOut ? 124 : (code ?? 1), stdout, stderr, durationMs: Date.now() - started });
       if (timedOut) return resolve({ status: 'failed', error: timeoutErr(), submit: { ...submit, status: 'failed' } });

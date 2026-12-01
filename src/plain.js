@@ -112,6 +112,20 @@ export function checkJudgeTest(test) {
 
 // Node-level schema: what a plain node may carry, checked the same way the rest
 // of the flow is (before anything is written).
+// #39: a node may retry a FAILED attempt (never a timeout, never a human's abort):
+// the same node, same turn, one more stage.start/stage.end pair per attempt. The
+// field means the same on every node kind, so the flow validator checks it once.
+export function checkNodeRetry(node) {
+  const problems = [];
+  const r = node?.retry;
+  if (r === undefined) return problems;
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return [{ action: 'retry is {count: N, backoff_s?: M}', field: 'retry' }];
+  if (!Number.isInteger(r.count) || r.count < 0 || r.count > 10) problems.push({ action: 'retry.count is 0..10 (0 = no retry)', field: 'retry.count', got: r.count ?? null });
+  if (r.backoff_s !== undefined && (!Number.isInteger(r.backoff_s) || r.backoff_s < 0 || r.backoff_s > 300)) problems.push({ action: 'retry.backoff_s is 0..300 seconds', field: 'retry.backoff_s', got: r.backoff_s ?? null });
+  for (const k of Object.keys(r)) if (!['count', 'backoff_s'].includes(k)) problems.push({ action: 'retry has only count and backoff_s', field: `retry.${k}` });
+  return problems;
+}
+
 export function checkPlainNode(node) {
   const problems = [];
   const type = node?.type;

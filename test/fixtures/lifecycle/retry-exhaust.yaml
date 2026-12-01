@@ -1,0 +1,12 @@
+# #39 retry: never succeeds; 1 initial + 2 retries, then the run fails.
+id: retry-exhaust
+version: 1
+entry: flaky
+nodes:
+  - id: flaky
+    type: script
+    retry: { count: 2 }
+    run: node $PROJECT/tools/test-scripts/track.mjs
+    outputs:
+      done: { type: json }
+edges: []
