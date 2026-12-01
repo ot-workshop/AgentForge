@@ -33,7 +33,7 @@ async function main() {
   // would then only see "timeout" and no reason. Leave a margin for the group kill.
   const limit = task.timeout_s ?? 120;
   const submit = await runDesign({
-    binary: process.env.FORGE_RUNTIME_BIN || 'opencode',
+    binary: task.runtime_bin || process.env[`FORGE_RUNTIME_BIN_${String(task.executor ?? 'opencode').toUpperCase().replace(/-/g, '_')}`] || process.env.FORGE_RUNTIME_BIN || task.executor || 'opencode',
     task,
     runDir: process.cwd(),
     timeoutS: Math.max(1, limit - 2),
