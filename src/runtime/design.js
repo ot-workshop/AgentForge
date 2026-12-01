@@ -21,7 +21,7 @@ export const DEFAULT_TIMEOUT_S = 120;
 // The FORGE_* variables that name the run's live files, plus the adapter's private
 // "I am the group leader" marker. The fake runner reads the former (its
 // FORGE_EVENTS is a read-only snapshot); a real runtime must not inherit either.
-export const FORGE_ENV_KEYS = ['FORGE_EVENTS', 'FORGE_CHECKS_FILE', 'FORGE_PREV_SEQ', 'FORGE_NODE_DIR', 'FORGE_ROOT', 'FORGE_NODE_LEADER', 'FORGE_INJECTED_VALUES', 'FORGE_TASK_BOOK'];
+export const FORGE_ENV_KEYS = ['FORGE_EVENTS', 'FORGE_CHECKS_FILE', 'FORGE_PREV_SEQ', 'FORGE_NODE_DIR', 'FORGE_ROOT', 'FORGE_NODE_LEADER', 'FORGE_INJECTED_VALUES', 'FORGE_TASK_BOOK', 'FORGE_RUNTIME_PINNED'];
 export function cleanEnv(env) {
   const out = { ...env };
   for (const k of FORGE_ENV_KEYS) delete out[k];
@@ -282,13 +282,11 @@ function readRuntimeVersion(binary, cwd) {
 export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeout }) {
   timeoutS = Number.isInteger(timeoutS) && timeoutS > 0 ? timeoutS : DEFAULT_TIMEOUT_S;
   const startedAt = Date.now();
-  // The version probe must ask the SAME program that will run the node. The
-  // adapter is started with FORGE_RUNTIME_BIN 'opencode' (the --runtime spec's
-  // default); asking `binary` alone made every node look like opencode and then
-  // routed the actual run to this process's own argv (measured 2026-12-01: a
-  // codex node ran `opencode exec --json …`).
-  // (Reassign: the node is spawned from the same parameter a few lines down.)
-  if (binary === 'opencode' && task.executor && task.executor !== 'opencode') binary = task.executor;
+  // The program that runs is the node's binary: FORGE_RUNTIME_BIN from the
+  // orchestrator (the node's executor, or an explicit pin) — else the node's
+  // executor name by default — else the constructor's `binary`. The version probe
+  // asks the SAME program that runs the node (a codex node once reported "opencode").
+  binary = process.env.FORGE_RUNTIME_BIN || task.executor || binary;
   const version = await readRuntimeVersion(binary, runDir);
   // #26: one fixed prefix per executor, then the variable part.
   const prompt = buildRuntimePrompt({ rootDir: process.cwd(), executor: task.executor ?? 'opencode', task }) ?? task.prompt ?? buildPrompt(task);

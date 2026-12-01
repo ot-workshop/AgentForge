@@ -244,9 +244,14 @@ export async function main(argv = process.argv.slice(2)) {
         if (given > 0 && given < 3) throw usageError('--by, --goal and --acceptance go together (a person opens a run with its acceptance criteria)');
         const res = await runLinear({
           rootDir: root(),
-          // --runtime-bin <path> pins the binary of the --runtime stage (#26); without
-          // it that stage uses $FORGE_RUNTIME_BIN, else its executor's own name.
+          // --runtime-bin <path> pins the binary of the --runtime stage (#26), as does
+          // a $FORGE_RUNTIME_BIN already set for the CLI; without a pin that stage
+          // runs the binary its executor names.
           runtimeBin: opts['runtime-bin'] && opts['runtime-bin'] !== true ? String(opts['runtime-bin']) : undefined,
+          // --runtime-bin, or a FORGE_RUNTIME_BIN already set for the CLI, is a pin:
+          // the --runtime node runs that binary instead of its executor's.
+          runtimePinned: Boolean(opts['runtime-bin'] && opts['runtime-bin'] !== true) || Boolean(process.env.FORGE_RUNTIME_BIN),
+          runtimePinnedWasFlag: Boolean(opts['runtime-bin'] && opts['runtime-bin'] !== true),
           stageTimeoutS: stageTimeout,
           openedBy: by ? { name: by, goal, acceptance } : null,
           flowPath,

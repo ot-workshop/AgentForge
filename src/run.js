@@ -37,7 +37,7 @@ export function recordFlowPath(flowPath, rootDir) {
   return rel.split(path.sep).join('/');
 }
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null }) {
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -350,7 +350,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       });
       if (runtime?.stage === stage && runtimeCalls + 1 <= quota) {
         runtimeCalls += 1;
-        res = await invokeRuntime({ runtime: runtimeBin ? { ...runtime, bin: runtimeBin } : runtime, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, abortWatch, credentialEnv: creds.env });
+        res = await invokeRuntime({ runtime: runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, abortWatch, credentialEnv: creds.env });
       } else if (runtime?.stage === stage) {
         abortWatch.now();
         await abortSeen;
@@ -791,7 +791,7 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
       // FORGE_RUNTIME_BIN is a pin (--runtime-bin / $FORGE_RUNTIME_BIN) or, when no
       // pin exists, the node's executor name; the adapter gives it to the runtime
       // (cleanEnv strips it from what the runtime itself sees).
-      env: { ...process.env, ...credentialEnv, FORGE_TASK_BOOK: JSON.stringify(task), FORGE_INJECTED_VALUES: Object.values(credentialEnv).join('\n'), FORGE_RUNTIME_BIN: runtime.bin || exec.executor, FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId, FORGE_NODE_LEADER: '1' },
+      env: { ...process.env, ...credentialEnv, FORGE_TASK_BOOK: JSON.stringify(task), FORGE_INJECTED_VALUES: Object.values(credentialEnv).join('\n'), FORGE_RUNTIME_BIN: runtime.pinned ? runtime.bin : exec.executor, FORGE_RUNTIME_PINNED: runtime.pinned ? '1' : '0', FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId, FORGE_NODE_LEADER: '1' },
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
