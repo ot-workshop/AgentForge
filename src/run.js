@@ -347,7 +347,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         const stoppedBy = { name: String(res.aborted.name), at: res.aborted.at ?? null };
         const error = structuredError({ code: 'E_STAGE_ABORTED', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'rerun-from-here', run_id: id, stage } });
         if (procLeft) writer.append(procLeft);
-        writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload: { status: 'failed', submit: null, error, stoppedBy, reason: res.aborted.reason ?? '' } });
+        writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload: { status: 'failed', submit: null, tools: [], error, stoppedBy, reason: res.aborted.reason ?? '' } });
         writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy } });
         writer.sync();
         writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'aborted', runStartedAt: runStart.ts, drift: driftAccepted });

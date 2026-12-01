@@ -82,6 +82,8 @@ test('§3 abort: the node is killed, stage.end(failed, E_STAGE_ABORTED, stoppedB
   assert.deepEqual(end.payload.stoppedBy, { name: 'shangxinha', at: ab.request?.at ?? end.payload.stoppedBy.at });
   assert.equal(end.payload.stoppedBy.name, 'shangxinha');
   assert.equal(end.payload.reason, 'wrong flow');
+  // §7: the field is never omitted, even when no submit arrived.
+  assert.deepEqual(end.payload.tools, []);
   assert.deepEqual(end.payload.error.fix, { action: 'rerun-from-here', run_id: 'r1', stage: 'design' });
   const runEnd = evs[3];
   assert.deepEqual(runEnd.payload, { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy: end.payload.stoppedBy });
