@@ -219,8 +219,14 @@ export function executorArgs(executor, task = {}) {
     return [];
   }
   if (executor === 'codex') {
-    const mode = task.sandbox === 'none' ? 'workspace-write' : (task.sandbox ?? 'workspace-write');
-    return ['exec', '--json', '--skip-git-repo-check', '--sandbox', mode, '--ephemeral', '-'];
+    // Measured 2026-12-01: codex's own sandbox (bwrap namespaces) does not start in
+    // this environment, so `workspace-write` leaves the model unable to run a shell
+    // and it cannot write plan.md. `danger-full-access` still runs the node inside
+    // its own cwd / process group / input wall; it only drops codex's own sandbox.
+    // A node can opt into another mode with `node.runtime.sandbox`.
+    const mode = task.sandbox ?? 'danger-full-access';
+    const base = ['exec', '--json', '--skip-git-repo-check', '--ephemeral'];
+    return mode === 'none' ? [...base, '-'] : [...base, '--sandbox', mode, '-'];
   }
   if (executor === 'claude-code') {
     return ['-p', '--output-format', 'json'];
@@ -276,6 +282,13 @@ function readRuntimeVersion(binary, cwd) {
 export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeout }) {
   timeoutS = Number.isInteger(timeoutS) && timeoutS > 0 ? timeoutS : DEFAULT_TIMEOUT_S;
   const startedAt = Date.now();
+  // The version probe must ask the SAME program that will run the node. The
+  // adapter is started with FORGE_RUNTIME_BIN 'opencode' (the --runtime spec's
+  // default); asking `binary` alone made every node look like opencode and then
+  // routed the actual run to this process's own argv (measured 2026-12-01: a
+  // codex node ran `opencode exec --json …`).
+  // (Reassign: the node is spawned from the same parameter a few lines down.)
+  if (binary === 'opencode' && task.executor && task.executor !== 'opencode') binary = task.executor;
   const version = await readRuntimeVersion(binary, runDir);
   // #26: one fixed prefix per executor, then the variable part.
   const prompt = buildRuntimePrompt({ rootDir: process.cwd(), executor: task.executor ?? 'opencode', task }) ?? task.prompt ?? buildPrompt(task);
