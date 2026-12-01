@@ -31,7 +31,9 @@ const USAGE = `forge <command> [options]
   credential rm <name>                       删一个（同样只报名字）
   validate <flow.yaml> [--json]          块按 FORGE_ROOT，否则流程文件所在仓库
   run --run <run_id> --flow <path> [--stage-timeout <s>] [--runtime design] [--runtime-bin <path>]
-                                             [--max-runtime-calls <n>]
+                                             [--max-runtime-calls <n>] [--param k=v ...]
+                                             （--param：flow 顶层 params 声明的参数，可重复；
+                                               值按声明类型转换，只记录在 run.start.payload.params）
                                              [--by <name> --goal <text> --acceptance <ref>]
                                              （--by/--goal/--acceptance 三者一起给 = 人开启：run.start 记人、
                                                目标与验收标准，之后才能 forge accept；
@@ -67,6 +69,30 @@ function runFile(opts) {
   const id = opts.run;
   if (!id || id === true) throw usageError('--run <run_id> or --from-events-file <file> required');
   return path.join(root(), '.forge', 'runs', String(id), 'events.jsonl');
+}
+
+// `--param k=v`, repeatable. The parser keeps the last occurrence of a flag, so the
+// raw argv is scanned for every `--param` here; the first `=` splits name from value.
+export function paramPairs(argv, opts = null) {
+  const args = Array.isArray(argv) ? argv : [];
+  const out = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    let item = null;
+    if (a === '--param') item = args[i + 1];
+    else if (typeof a === 'string' && a.startsWith('--param=')) item = a.slice('--param='.length);
+    else continue;
+    if (typeof item !== 'string' || item === '' || item.startsWith('--')) {
+      throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--param', ids: [], fix: { action: 'give every --param as k=v' } })], exitCode: 1 };
+    }
+    const eq = item.indexOf('=');
+    if (eq <= 0) {
+      throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: `--param ${item}`, ids: [], fix: { action: 'give every --param as k=v (a param name needs a value)' } })], exitCode: 1 };
+    }
+    out[item.slice(0, eq)] = item.slice(eq + 1);
+  }
+  void opts;
+  return out;
 }
 
 function usageError(msg) {
@@ -142,6 +168,8 @@ async function credentialCommand(opts, json) {
 
 export async function main(argv = process.argv.slice(2)) {
   const { cmd, opts } = parseArgs(argv);
+  // The option parser keeps only the last `--param`; run needs all of them (#28).
+  const rawArgv = argv;
   const json = !!opts.json || opts.format === 'jsonl' ? !!opts.json : false;
   try {
     switch (cmd) {
@@ -252,6 +280,9 @@ export async function main(argv = process.argv.slice(2)) {
           // the --runtime node runs that binary instead of its executor's.
           runtimePinned: Boolean(opts['runtime-bin'] && opts['runtime-bin'] !== true) || Boolean(process.env.FORGE_RUNTIME_BIN),
           runtimePinnedWasFlag: Boolean(opts['runtime-bin'] && opts['runtime-bin'] !== true),
+          // #28: --param k=v (repeatable). Names/types are checked against the
+          // flow's declarations in runLinear, before anything is written.
+          params: paramPairs(rawArgv),
           stageTimeoutS: stageTimeout,
           openedBy: by ? { name: by, goal, acceptance } : null,
           flowPath,

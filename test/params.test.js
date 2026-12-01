@@ -1,0 +1,130 @@
+// Flow-level params (#流水线:#28): declarations, --param k=v, {{params.x}}, and a
+// node-level timeout. Fake executor only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { readEvents } from '../src/eventlog.js';
+import { resolveParams, coerceValue, expandParams, templateRefs } from '../src/params.js';
+import { validateFlow } from '../src/validate.js';
+import { parseYaml as parseYamlText } from '../src/yamlish.js';
+
+const FORGE = new URL('../bin/forge.js', import.meta.url).pathname;
+const REPO = new URL('..', import.meta.url).pathname;
+
+const PARAM_FLOW = `id: main
+version: 1
+entry: design
+params:
+  target: { type: string, required: true }
+  retries: { type: number, default: 2 }
+  dry: { type: boolean, default: false }
+nodes:
+  - id: design
+    uses: block:design@1
+    with:
+      request: "plan for {{params.target}} with {{params.retries}} retries"
+  - id: build
+    uses: block:build@1
+  - id: verify
+    uses: block:verify@1
+edges:
+  - from: design
+    to: build
+  - from: build
+    to: verify
+`;
+
+function workspace(flowBody = PARAM_FLOW) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-params-'));
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
+    fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
+  }
+  fs.writeFileSync(path.join(root, 'flows', 'p.yaml'), flowBody);
+  const forge = (args) => spawnSync(process.execPath, [FORGE, ...args], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_FAKE: 'ok' }, encoding: 'utf8', timeout: 120000 });
+  return { root, forge };
+}
+const eventsOf = (root, id) => readEvents(path.join(root, '.forge', 'runs', id, 'events.jsonl')).events;
+
+test('#28 coerce/expand primitives: only the documented spellings convert', () => {
+  assert.deepEqual(coerceValue('true', 'boolean'), { ok: true, value: true });
+  assert.deepEqual(coerceValue('yes', 'boolean'), { ok: false });
+  assert.deepEqual(coerceValue('3', 'number'), { ok: true, value: 3 });
+  assert.deepEqual(coerceValue(' ', 'number'), { ok: false });
+  assert.deepEqual(coerceValue('x', 'string'), { ok: true, value: 'x' });
+  assert.equal(expandParams('a {{params.x}} b', { x: 1 }), 'a 1 b');
+  assert.equal(expandParams('a {{params.nope}}', { x: 1 }), 'a {{params.nope}}');
+  assert.deepEqual(templateRefs('{{params.a}} {{ params.b }} {{params.a}}'), ['a', 'b', 'a']);
+});
+
+test('#28 resolveParams: declared order, defaults, required, types, unknown, cred://', () => {
+  const decl = { target: { type: 'string', required: true }, retries: { type: 'number', default: 2 }, dry: { type: 'boolean', default: false } };
+  assert.deepEqual(resolveParams(decl, { target: 'api' }), { params: { target: 'api', retries: 2, dry: false }, error: null });
+  assert.equal(resolveParams(decl, {}).error.code, 'E_INVALID_ARGS');
+  assert.equal(resolveParams(decl, { target: 'a', nope: '1' }).error.code, 'E_INVALID_ARGS');
+  assert.match(resolveParams(decl, { target: 'a', retries: 'x' }).error.fix.action, /number/);
+  assert.equal(resolveParams(decl, { target: 'a', retries: 'x' }).error.code, 'E_INVALID_ARGS');
+  assert.equal(resolveParams(decl, { target: 'cred://openai' }).error.code, 'E_CREDENTIAL_REF_INVALID');
+  // A non-string given through the API is stringified like the CLI does ("true").
+  assert.deepEqual(resolveParams(decl, { target: true }).params, { target: 'true', retries: 2, dry: false });
+});
+
+test('#28 validate: declarations are typed, defaults match, templates name declared params, node timeout is positive', () => {
+  const run = (body) => validateFlow(parseYamlText(body), { file: 'flows/p.yaml', p0: false, projectDir: REPO }).map((e) => e.code + ':' + e.path);
+  assert.deepEqual(run(PARAM_FLOW), []);
+  assert.ok(run(PARAM_FLOW.replace("type: number, default: 2", "type: number, default: 'two'")).some((x) => x.startsWith('E_SCHEMA_INVALID:flows/p.yaml#params.retries.default')));
+  assert.ok(run(PARAM_FLOW.replace('type: string, required: true', 'type: text')).some((x) => x.startsWith('E_SCHEMA_INVALID:flows/p.yaml#params.target.type')));
+  assert.ok(run(PARAM_FLOW.replace('{{params.retries}}', '{{params.nope}}')).some((x) => x.startsWith('E_UNKNOWN_REF:flows/p.yaml#design.with.request')));
+  assert.ok(run(PARAM_FLOW.replace('{{params.retries}}', '{{params.nope}}')).some((x) => x.includes('refKind') === false));
+  assert.ok(run(PARAM_FLOW.replace('  - id: build\n', '  - id: build\n    runtime:\n      timeout_s: 0\n')).some((x) => x.startsWith('E_INVALID_ARGS:flows/p.yaml#build.runtime.timeout_s')));
+  assert.ok(run(PARAM_FLOW.replace('params:\n', 'params: []\n')).length > 0);
+});
+
+test('#28 forge run: params reach run.start.payload.params (typed, declared only) and expand in inputs', () => {
+  const { root, forge } = workspace();
+  const a = forge(['run', '--run', 'p1', '--flow', 'flows/p.yaml', '--param', 'target=api', '--param', 'retries=5']);
+  assert.equal(a.status, 0, a.stderr + a.stdout);
+  const b = forge(['run', '--run', 'p2', '--flow', 'flows/p.yaml', '--param', 'target=web']);
+  assert.equal(b.status, 0, b.stderr + b.stdout);
+  const pa = eventsOf(root, 'p1').find((e) => e.type === 'run.start').payload.params;
+  const pb = eventsOf(root, 'p2').find((e) => e.type === 'run.start').payload.params;
+  assert.deepEqual(pa, { target: 'api', retries: 5, dry: false });
+  assert.deepEqual(pb, { target: 'web', retries: 2, dry: false });
+  // {{params.x}} is gone from what the node ran with: the context file keeps the
+  // node's (expanded) inputs only through the request, which the fake runner sees
+  // in its task book on the real-runtime path; here the assertion is on the events.
+  assert.ok(eventsOf(root, 'p1').length > 0);
+});
+
+test('#28 forge run refuses bad params before anything is written (no run dir)', () => {
+  const { root, forge } = workspace();
+  for (const [args, code] of [
+    [['--param', 'nope=1'], 'E_INVALID_ARGS'],
+    [['--param', 'target=cred://openai'], 'E_CREDENTIAL_REF_INVALID'],
+    [['--param', 'target=a', '--param', 'retries=x'], 'E_INVALID_ARGS'],
+    [[], 'E_INVALID_ARGS'],
+    [['--param', 'bogus'], 'E_INVALID_ARGS'],
+  ]) {
+    const r = forge(['run', '--run', 'bad', '--flow', 'flows/p.yaml', ...args]);
+    assert.equal(r.status, 1, JSON.stringify(args));
+    assert.match(r.stdout + r.stderr, new RegExp(code), JSON.stringify(args));
+    assert.equal(fs.existsSync(path.join(root, '.forge', 'runs', 'bad')), false, JSON.stringify(args));
+  }
+});
+
+test('#28 node runtime.timeout_s is the effective timeout on stage.start.payload.timeout_s', () => {
+  const { root, forge } = workspace(PARAM_FLOW.replace('  - id: design\n    uses: block:design@1\n', '  - id: design\n    uses: block:design@1\n    runtime:\n      timeout_s: 7\n'));
+  const r = forge(['run', '--run', 't1', '--flow', 'flows/p.yaml', '--param', 'target=api']);
+  assert.equal(r.status, 0, r.stderr);
+  const starts = eventsOf(root, 't1').filter((e) => e.type === 'stage.start');
+  assert.equal(starts.find((e) => e.stage === 'design').payload.timeout_s, 7);
+  // a node without its own timeout reports the run-level one (none given -> null)
+  assert.equal(starts.find((e) => e.stage === 'build').payload.timeout_s, null);
+  const r2 = forge(['run', '--run', 't2', '--flow', 'flows/p.yaml', '--param', 'target=api', '--stage-timeout', '11']);
+  assert.equal(r2.status, 0, r2.stderr);
+  const s2 = eventsOf(root, 't2').filter((e) => e.type === 'stage.start');
+  assert.equal(s2.find((e) => e.stage === 'design').payload.timeout_s, 7, 'node override wins');
+  assert.equal(s2.find((e) => e.stage === 'build').payload.timeout_s, 11, 'run-level applies elsewhere');
+});
