@@ -13,7 +13,7 @@ import { sha256Hex } from './chain.js';
 import { structuredError } from './errors.js';
 import { canonicalJson } from './canonical.js';
 import { parseYaml } from './yamlish.js';
-import { backEdgesOfScc, validateFlow, validateP0 } from './validate.js';
+import { backEdgesOfScc, validateFlow, validateP0, EXECUTOR_NAMES } from './validate.js';
 import { project } from './project.js';
 import { stronglyConnectedIds } from './graph.js';
 import { toolList, submitForEvent } from './tools.js';
@@ -66,6 +66,19 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     };
   }
   const { stages, blocks, doc } = loadFlow(flowPath);
+  // The validator's executor rule, applied the way `run` applies every other rule:
+  // a name the platform cannot start refuses the run before any event.
+  {
+    const execErrs = (() => {
+      const out = [];
+      for (const n of doc?.nodes ?? []) {
+        const e = n?.runtime && (n.runtime.executor ?? n.runtime.runner);
+        if (e !== undefined && (typeof e !== 'string' || !EXECUTOR_NAMES.includes(e))) out.push(structuredError({ code: 'E_UNKNOWN_EXECUTOR', severity: 'block', locatable: false, path: `nodes.${n.id}.runtime`, ids: [n.id], fix: { executor: e ?? null, from: 'node.runtime', use: EXECUTOR_NAMES } }));
+      }
+      return out;
+    })();
+    if (execErrs.length) return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: execErrs[0] };
+  }
   // Credential objects (M3 block 4): a flow names `cred://<name>` in a node's
   // `env`; names are checked here, before the run dir, the lock or any event.
   // The values are resolved per node later and only ever enter that node's env.
@@ -689,7 +702,8 @@ const RUNTIME_EVIDENCE_URL = /\b(?:https?|ftp|wss?):\/\//i;
 // platform default (opencode). No automatic choice: an unknown name is an error.
 // `fake` is the harness executor (tests point --runtime-bin at a fake binary and
 // name `fake` so the real default is never assumed); production names are the three.
-export const EXECUTORS = ['opencode', 'claude-code', 'codex', 'fake'];
+const EXECUTORS = EXECUTOR_NAMES;
+export { EXECUTOR_NAMES as EXECUTORS };
 export const DEFAULT_EXECUTOR = 'opencode';
 export function resolveExecutor(doc, rootDir, stage) {
   const node = doc?.nodes?.find((n) => n.id === stage) ?? {};

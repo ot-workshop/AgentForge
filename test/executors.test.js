@@ -156,7 +156,9 @@ test('#26 an unknown executor name is refused, never replaced by the default', (
     cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8', timeout: 120000,
   });
   assert.equal(r.status, 1);
-  const end = designEnd(root, 'bad1');
-  assert.equal(end.payload.error.code, 'E_RUNTIME_UNAVAILABLE');
-  assert.match(end.payload.error.fix.action, /opencode \| claude-code \| codex/);
+  // Refused before anything is written (no run dir, no event): an unknown executor
+  // is a usage error, not a stage that fails later under the default name.
+  assert.match(r.stdout + r.stderr, /E_UNKNOWN_EXECUTOR/);
+  assert.match(r.stdout + r.stderr, /opencode \| claude-code \| codex/);
+  assert.equal(fs.existsSync(path.join(root, '.forge', 'runs', 'bad1')), false);
 });
