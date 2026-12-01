@@ -1,0 +1,17 @@
+# #36 test flow: an async sub-pipeline (the parent does not wait) whose child is slow.
+id: sub-parent-async
+version: 1
+entry: sub
+nodes:
+  - id: sub
+    type: pipeline
+    pipeline: flows/child-slow.yaml
+    wait: async
+  - id: after
+    type: script
+    run: node $PROJECT/tools/test-scripts/note.mjs
+    outputs:
+      note: { type: json }
+edges:
+  - from: sub
+    to: after

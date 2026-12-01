@@ -1,0 +1,22 @@
+# #36 test flow: a two-node child run (script → script), no model, no network.
+id: sub-child
+version: 1
+entry: first
+params:
+  topic: { type: string, required: true }
+nodes:
+  - id: first
+    type: script
+    run: node $PROJECT/tools/test-scripts/note.mjs
+    with:
+      items: "{{params.topic}}"
+    outputs:
+      note: { type: json }
+  - id: second
+    type: script
+    run: node $PROJECT/tools/test-scripts/note.mjs
+    outputs:
+      note: { type: json }
+edges:
+  - from: first
+    to: second

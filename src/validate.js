@@ -6,6 +6,7 @@ import { structuredError } from './errors.js';
 import { parseYaml } from './yamlish.js';
 import { loadRole, responsibilityOf, mergePermissions } from './roles.js';
 import { isPlainNode, checkPlainNode } from './plain.js';
+import { checkPipelineNode } from './pipeline.js';
 import { checkConnector, checkCallNode, connectorFile, connectorNames } from './connectors.js';
 import { PARAM_NAME_RE, PARAM_TYPES, coerceDefault, templateRefs, stringLeaves } from './params.js';
 
@@ -290,6 +291,11 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
   // node's outputs come from its block. One lookup for both.
   const PLAIN_BY_ID = new Map();
   for (const n of nodes) {
+    if (n?.type === 'pipeline') {
+      // #36: one output is fixed by the node's shape.
+      PLAIN_BY_ID.set(n.id, { sub_pipeline: 'json' });
+      continue;
+    }
     if (!isPlainNode(n)) continue;
     const out = n.outputs && typeof n.outputs === 'object' && !Array.isArray(n.outputs) ? n.outputs : {};
     PLAIN_BY_ID.set(n.id, Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v && typeof v.type === 'string' ? v.type : 'json'])));
@@ -647,6 +653,15 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
   // #29: a plain node's own fields (script: run/inputs/outputs; judge: test), and
   // an agent node must still name a block that exists.
   for (const n of nodes) {
+    if (n?.type === 'pipeline') {
+      // #36: a sub-pipeline node names a child flow; the file itself is judged
+      // below (the child flow is validated when the run reaches the node).
+      for (const p of checkPipelineNode(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
+      if (typeof n.pipeline === 'string' && !fs.existsSync(path.join(projectRoot, n.pipeline))) {
+        errors.push(code('E_SUBPIPELINE_NOT_FOUND', { locatable: false, path: `${file}#${n.id}.pipeline`, ids: [n.id], fix: { action: 'the child flow must exist inside this project', pipeline: n.pipeline } }));
+      }
+      continue;
+    }
     if (n?.type === 'call') {
       // #30: a call node names one of the project's connectors; the connector file
       // itself is checked once below, before the run could ever reach it.

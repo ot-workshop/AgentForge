@@ -178,6 +178,10 @@ export function recordList(rootDir, limit = RECORDS_LIMIT) {
     // A rerun names the run it continues in its own `run.start.payload` (#流水线:#18):
     // the row repeats that value as it is, and only when it is there.
     const resumedFrom = startEv?.payload?.resumed_from ?? null;
+    // #36: a child run names the parent run/stage/turn that started it; its row
+    // carries the link so a page can open the parent, and the parent's row shows
+    // the child is still running when its own end does not cover it.
+    const parent = startEv?.payload?.parent ?? null;
     const end = [...events].reverse().find((e) => e.type === 'run.end') ?? null;
     const status = end ? (end.payload?.status ?? 'ended') : 'running';
     const startTs = r.run_started_at ?? started.get(r.run_id) ?? manifestStart(rootDir, r.run_id);
@@ -198,6 +202,7 @@ export function recordList(rootDir, limit = RECORDS_LIMIT) {
       fix: p.fix ?? null,
       onExhausted: p.onExhausted ?? null,
       resumedFrom,
+      parent,
       lastSeq: r.lastSeq,
       cells: r.stages.length,
     };
