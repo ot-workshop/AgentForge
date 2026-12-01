@@ -144,3 +144,13 @@ a7840ff0（加第 7 条：工具调用清单）。
 - **它只收窄 §7 里节点能用的工具。** 合并规则：`may_not` = 角色 ∪ agent（角色的 `may_not` 是硬限制，spec 写同名 `may` 也打不开）；`may` = 角色 ∩ agent（要靠角色给的工具必须由角色列出；`tools.allow` 仍按旧规则单独放行，只是不能打开 `may_not`）。`tags` 只用于展示/聚合，不参与任何判定。
 
 文件与引用：项目内 `roles/<id>.yaml`（`id`、`mission`、`criteria[]`、`may[]`、`may_not[]`、`tags[]`、可选 `version`），AgentSpec 用 `responsibility: <id>` 指向它；`identity.role` 仍是自由文本、不当权限；引用为空串/格式不对/文件不存在都是 `E_UNKNOWN_REF`（`fix.refKind = "role"`）。角色相关 L2 决定按约定带 `responsibility` 字段——本轮只定形状，不实现落盘。
+
+---
+
+## 附：Flow 级参数与节点级时限（#流水线:#28）
+
+payload **只增不删**：本块新增两个键，已有键的名称、类型与语义不变，读旧 run 的程序无需改动。
+
+- `run.start.payload.params`：对象，只含 Flow 顶层 `params` 声明过的名字，值已按声明的 `type`（`string|number|boolean`）转换；没声明任何参数时为空对象 `{}`。命令行 `--param k=v` 可重复，未声明/缺必填/类型不符/值里出现 `cred://` 都在建 run 之前拒（分别是 `E_INVALID_ARGS`、`E_INVALID_ARGS`、`E_INVALID_ARGS`、`E_CREDENTIAL_REF_INVALID`）。参数是明文、会进事件，凭据仍只走 #23 的凭据对象。
+- `stage.start.payload.timeout_s`：该节点生效的墙钟秒数——节点 `runtime.timeout_s` > 运行级 `--stage-timeout` > 执行器默认；`null` 表示两个层级都没给（实际用的默认值由执行器自己决定，`stage.end.submit.runtime.duration_ms` 仍记录真实耗时）。
+- `{{params.<name>}}` 可在节点的 `with` 等输入里使用（`env` 除外：`env` 只收 `cred://` 引用）；未声明的名字在校验时报 `E_UNKNOWN_REF`（`refKind: "param"`）。

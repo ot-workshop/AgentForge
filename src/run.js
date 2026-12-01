@@ -18,6 +18,7 @@ import { project } from './project.js';
 import { stronglyConnectedIds } from './graph.js';
 import { toolList, submitForEvent } from './tools.js';
 import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
+import { resolveParams, expandParams } from './params.js';
 import { buildRuntimePrompt } from './runtime/prefix.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
@@ -37,7 +38,17 @@ export function recordFlowPath(flowPath, rootDir) {
   return rel.split(path.sep).join('/');
 }
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null }) {
+// #28: the timeout a node runs with — its own `runtime.timeout_s`, else the
+// run-level `--stage-timeout`, else the executor's default; the same number goes
+// into `stage.start.payload.timeout_s`.
+function effectiveTimeoutS(node, stageTimeoutS) {
+  const own = node?.runtime?.timeout_s;
+  if (Number.isInteger(own) && own > 0) return own;
+  if (Number.isInteger(stageTimeoutS) && stageTimeoutS > 0) return stageTimeoutS;
+  return null;
+}
+
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -66,6 +77,12 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     };
   }
   const { stages, blocks, doc } = loadFlow(flowPath);
+  // Flow-level params (#28): resolved before the run dir, the lock or any event, so
+  // a bad name / missing required / wrong type / a credential reference in a param
+  // leaves nothing behind. `run.start.payload.params` carries only declared names.
+  const paramRes = resolveParams(doc?.params, params);
+  if (paramRes.error) return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: paramRes.error };
+  const runParams = paramRes.params;
   // The validator's executor rule, applied the way `run` applies every other rule:
   // a name the platform cannot start refuses the run before any event.
   {
@@ -246,6 +263,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       payload: {
         flow: flowRecord,
         fake: fake ?? null,
+        // #28: only declared params, already typed; an empty map means "none declared".
+        params: runParams,
         ...(openedBy ? { goal: String(openedBy.goal), acceptance: String(openedBy.acceptance) } : {}),
         ...(resume ? { resumed_from: resume.resumedFrom } : {}),
         ...(resume && acceptFlowChange ? { flowChange: resume.flowChange } : {}),
@@ -302,6 +321,12 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       visitCount.set(stage, visited);
       const iteration = visited;
       const prevArtifacts = pending ? (ctxChain.get(pending.from) ?? []) : [];
+      // #28: `{{params.k}}` expands in the node's inputs (`with`, `request`, …);
+      // `env` is not touched — it only takes `cred://` references (#23).
+      const nodeDef = doc?.nodes?.find((n) => n.id === stage) ?? {};
+      const nodeWith = nodeDef.with && typeof nodeDef.with === 'object'
+        ? JSON.parse(JSON.stringify(nodeDef.with), (k, v) => (typeof v === 'string' ? expandParams(v, runParams) : v))
+        : (nodeDef.with ?? {});
       const ctx = { runId: id, stage, iteration, prevArtifacts };
       // Credential objects: the one node's refs -> its env. A missing name stops
       // the run BEFORE this stage starts: no stage.start, no node process
@@ -331,7 +356,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         iteration,
         actor: { kind: 'orchestrator', name: 'forge' },
         type: 'stage.start',
-        payload: { inputs: [], contextSha256: contextSha },
+        payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS) },
       });
       const checksFile = path.join(runDir, 'checks.lock');
       fs.writeFileSync(checksFile, CHECKER_CONTENT);
@@ -350,14 +375,14 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       });
       if (runtime?.stage === stage && runtimeCalls + 1 <= quota) {
         runtimeCalls += 1;
-        res = await invokeRuntime({ runtime: runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, abortWatch, credentialEnv: creds.env });
+        res = await invokeRuntime({ runtime: runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, abortWatch, credentialEnv: creds.env });
       } else if (runtime?.stage === stage) {
         abortWatch.now();
         await abortSeen;
         // Over the cap: stop here instead of calling the runtime again.
         res = { submit: null, submitError: structuredError({ code: 'E_RUNTIME_QUOTA', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'stop; raise --max-runtime-calls only deliberately', used: runtimeCalls, limit: quota } }) };
       } else {
-        res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, checksFile, timeoutS: stageTimeoutS ?? DEFAULT_STAGE_TIMEOUT_S, abortWatch, credentialEnv: creds.env });
+        res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, checksFile, timeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S, abortWatch, credentialEnv: creds.env });
       }
       abortWatch.now();
       await abortSeen;
@@ -729,7 +754,7 @@ export function resolveExecutor(doc, rootDir, stage) {
   return { executor: DEFAULT_EXECUTOR, model: null, from: 'platform default', nodeId: stage };
 }
 
-async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {} }) {
+async function invokeRuntime({ runtime, params = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {} }) {
   const unavailable = (detail, action = 'retry-stage') =>
     structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action, detail: String(detail).slice(-800) } });
   const adapter = path.join(rootDir, 'fixtures', 'design-runtime.js');
@@ -737,8 +762,10 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
   const specPath = path.join(rootDir, 'agents', 'architect.yaml');
   let spec = null;
   try { spec = parseYaml(fs.readFileSync(specPath, 'utf8'), specPath); } catch { spec = null; }
+  // #28: the node's own runtime.timeout_s wins over the AgentSpec's limits.timeout_s.
   const t = spec?.limits?.timeout_s;
-  const timeoutS = Number.isInteger(t) && t > 0 ? t : DEFAULT_RUNTIME_TIMEOUT_S;
+  const nodeTimeout = doc?.nodes?.find((n) => n.id === stage)?.runtime?.timeout_s;
+  const timeoutS = Number.isInteger(nodeTimeout) && nodeTimeout > 0 ? nodeTimeout : (Number.isInteger(t) && t > 0 ? t : DEFAULT_RUNTIME_TIMEOUT_S);
   // The run id is also the run directory name and names the artifact path.
   if (path.basename(runId) !== runId) return { submitError: unavailable('run id must be a plain directory name', 'pass a run id without path separators'), submit: null };
   const node = doc?.nodes?.find((n) => n.id === stage) ?? {};
@@ -759,11 +786,15 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
     stage,
     iteration,
     flow_id: doc?.id ?? null,
-    request: String(node.with?.request ?? '').replace(/\{\{input\.request\}\}/g, 'the request in this task'),
+    request: String((doc?.nodes?.find((n) => n.id === stage)?.with?.request) ?? '')
+      .replace(/\{\{input\.request\}\}/g, 'the request in this task')
+      .replace(/\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}/g, (m, k) => (runParams && Object.hasOwn(runParams, k) ? String(runParams[k]) : m)),
     doc,
     node_dir: nodeDir,
     executor: exec.executor,
     model: exec.model,
+    // #28: a node-level timeout overrides the run-level one for the real runtime too.
+    ...(Number.isInteger(node.runtime?.timeout_s) && node.runtime.timeout_s > 0 ? { timeout_s: node.runtime.timeout_s } : {}),
     // `--runtime design --runtime-bin <path>` names the binary to run for this
     // node whatever its executor is (tests and a deployment pin both use it).
     runtime_bin: runtime?.bin ?? null,
