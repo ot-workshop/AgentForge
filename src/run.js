@@ -20,6 +20,7 @@ import { toolList, submitForEvent } from './tools.js';
 import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 import { resolveParams, expandParams } from './params.js';
 import { buildRuntimePrompt } from './runtime/prefix.js';
+import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
 // Checker definitions live in the run dir and are read-only to the runner (A4.4).
@@ -46,6 +47,22 @@ function effectiveTimeoutS(node, stageTimeoutS) {
   if (Number.isInteger(own) && own > 0) return own;
   if (Number.isInteger(stageTimeoutS) && stageTimeoutS > 0) return stageTimeoutS;
   return null;
+}
+
+// `{{a.b}}` values in a plain node's `with:`: the reference's node must have
+// produced that output earlier in this run (an unproduced one is E_UNBOUND_INPUT).
+// Anything else is left as written; only a whole-string reference is substituted.
+function resolveValueTemplate(value, { produced, stage }) {
+  if (typeof value !== 'string') return value;
+  const m = /^\{\{\s*([A-Za-z0-9_-]+)\.([a-z][a-z0-9_-]*)\s*\}\}$/.exec(value);
+  if (!m) return value;
+  const [, node, out] = m;
+  const key = [...produced.keys()].filter((k) => k.startsWith(`${node}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0];
+  if (!key || !produced.get(key).has(out)) {
+    const err = structuredError({ code: 'E_UNBOUND_INPUT', severity: 'block', locatable: false, path: `${stage}#with`, ids: [stage], fix: { input: out, from: node, reason: 'that node has not produced this output earlier in this run' } });
+    throw { plainInputError: err };
+  }
+  return produced.get(key).get(out);
 }
 
 export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null }) {
@@ -290,6 +307,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // counters continue from the original run's events, and the walk begins at the
     // resume stage — no `stage.start` of an earlier step is ever written here.
     const ctxChain = new Map();
+    // #29: what each plain node (script) has produced so far in this run.
+    const ctxValues = new Map();
     const gotoCount = new Map(resume ? Object.entries(resume.gotoCount) : []);
     const visitCount = new Map(resume ? Object.entries(resume.visitCount) : []);
     if (resume) {
@@ -321,9 +340,26 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       visitCount.set(stage, visited);
       const iteration = visited;
       const prevArtifacts = pending ? (ctxChain.get(pending.from) ?? []) : [];
+      const nodeDef = doc?.nodes?.find((n) => n.id === stage) ?? {};
+      const plain = isPlainNode(nodeDef);
+      // #29: a plain node's `with:` values reference earlier outputs by value. A
+      // reference to something never produced stops the run before this stage starts.
+      let withValues = {};
+      if (plain) {
+        try {
+          for (const [k, v] of Object.entries(nodeDef.with ?? {})) withValues[k] = resolveValueTemplate(v, { produced: ctxValues, stage });
+        } catch (e) {
+          if (!e || !e.plainInputError) throw e;
+          const error = e.plainInputError;
+          writeWarnIfHalf(writer, runDir, id, null);
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: error.code, stage } });
+          writer.sync();
+          writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
+          return { exitCode: 1, runId: id, error };
+        }
+      }
       // #28: `{{params.k}}` expands in the node's inputs (`with`, `request`, …);
       // `env` is not touched — it only takes `cred://` references (#23).
-      const nodeDef = doc?.nodes?.find((n) => n.id === stage) ?? {};
       const nodeWith = nodeDef.with && typeof nodeDef.with === 'object'
         ? JSON.parse(JSON.stringify(nodeDef.with), (k, v) => (typeof v === 'string' ? expandParams(v, runParams) : v))
         : (nodeDef.with ?? {});
@@ -358,6 +394,64 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         type: 'stage.start',
         payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS) },
       });
+      if (plain) {
+        // #29: a script node runs one command in its own directory; a judge node
+        // compares a value and never starts a process. Both end with a normal
+        // stage.end, so `on:` edges, rerun and the records page need nothing new.
+        const pres = await runPlainNode({ node: nodeDef, kind: nodeDef.type, rootDir, runDir, stage, iteration, withValues, values: ctxValues, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S });
+        ctxValues.set(`${stage}@${iteration}`, new Map(Object.entries(pres.submit.outputs ?? {})));
+        ctxChain.set(stage, (pres.paths ?? []).map((x) => x));
+        const pjudged = { status: pres.status, error: pres.error ?? null };
+        writeWarnIfHalf(writer, runDir, id, stage);
+        writer.append({
+          run_id: id,
+          stage,
+          iteration,
+          actor: { kind: 'orchestrator', name: 'forge' },
+          type: 'stage.end',
+          payload: { status: pjudged.status, submit: pres.submit, tools: [], ...(pjudged.error ? { error: pjudged.error } : {}) },
+        });
+        const taken = pickEdge(graph.out.get(stage) ?? [], pjudged.status, pres.submit.status);
+        if (pres.aborted) {
+          const stoppedBy = { name: String(pres.aborted.name), at: pres.aborted.at ?? null };
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy } });
+          writer.sync();
+          writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'aborted', runStartedAt: runStart.ts, drift: driftAccepted });
+          return { exitCode: 1, runId: id, error: pjudged.error };
+        }
+        if (!taken) {
+          // A failed node with nowhere to go ends the run; an ok node stops the walk.
+          if (pjudged.status !== 'ok') {
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed' } });
+            writer.sync();
+            writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
+            return { exitCode: 1, runId: id, error: pjudged.error };
+          }
+          const next = graph.linear ? graph.nodes[graph.nodes.indexOf(stage) + 1] : null;
+          if (next == null) break;
+          pending = null;
+          cursor = next;
+          continue;
+        }
+        if (taken.backEdge) {
+          const loopId = taken.edge.id ?? `${taken.edge.from}->${taken.edge.to}`;
+          const used = gotoCount.get(loopId) ?? 0;
+          const limit = Number.isInteger(taken.edge.max_iterations) && taken.edge.max_iterations > 0 ? taken.edge.max_iterations : null;
+          if (limit == null || used + 1 > limit) {
+            const error = structuredError({ code: limit == null ? 'E_LIMIT_UNBOUNDED' : 'E_STAGE_FAILED', severity: 'block', locatable: false, path: `${flowRecord ?? flowPath}#${taken.edge.from}->${taken.edge.to}`, ids: [taken.edge.from, taken.edge.to], fix: { action: limit == null ? 'an unbounded back edge cannot be walked; the validator refuses it' : 'raise-limit-or-fix-loop', loop_id: loopId, max_iterations: limit } });
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: judgeRunEndFailed(error, used) });
+            writer.sync();
+            writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
+            return { exitCode: 1, runId: id, error };
+          }
+          const target = taken.edge.to;
+          writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'flow.goto', payload: { from: taken.edge.from, to: target, iteration: (visitCount.get(target) ?? 0) + 1, loop_id: loopId, checkResultId: null } });
+          gotoCount.set(loopId, used + 1);
+        }
+        pending = taken.raw;
+        cursor = taken.edge.to;
+        continue;
+      }
       const checksFile = path.join(runDir, 'checks.lock');
       fs.writeFileSync(checksFile, CHECKER_CONTENT);
       const checksShaBefore = sha256Hex(fs.readFileSync(checksFile));
@@ -1440,4 +1534,87 @@ function ensureTrailingNewline(writer, runId) {
   fs.truncateSync(file, buf.lastIndexOf(0x0a) + 1);
   writer.sync();
   return true;
+}
+
+// #29: run one plain node. A script starts one command in its own directory,
+// inside its own process group, under the stage deadline, and may only leave
+// `<output>.json` files; a judge starts nothing. Both return a Submit-shaped
+// object, so the walk, rerun and the records page treat them like any stage.
+async function runPlainNode({ node, kind, rootDir, runDir, stage, iteration, withValues, values, stageTimeoutS }) {
+  const started = Date.now();
+  const timeoutErr = () => structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'stage', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise --stage-timeout', stage, timeout_s: stageTimeoutS } });
+  const nodeDir = nodeWorkdir({ runDir, stage, iteration });
+  const outputs = node.outputs && typeof node.outputs === 'object' ? node.outputs : {};
+  if (kind === 'judge') {
+    // The value a rule reads: `<nodeId>.<output>` (a script's declared output in
+    // this run) or `stage.iteration` (this entry's own count).
+    const lookup = (ref) => {
+      const parts = String(ref).split('.');
+      if (parts[0] === 'stage' && parts[1] === 'iteration') return { value: iteration };
+      const key = [...values.keys()].filter((k) => k.startsWith(`${parts[0]}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0];
+      if (parts.length === 2 && key) {
+        const v = values.get(key).get(parts[1]);
+        return v === undefined ? { missing: true } : { value: v };
+      }
+      return { missing: true };
+    };
+    const verdict = evalJudge(node.test, lookup);
+    const submit = {
+      v: 1,
+      status: verdict.status,
+      artifacts: [],
+      summary: `judge: ${verdict.reason}`,
+      evidence: [{ check: 'judge', cmd: JSON.stringify(node.test), exit: verdict.status === 'ok' ? 0 : 1 }],
+      judge: { rule: node.test, fact: verdict.fact },
+      runtime: { name: 'judge', duration_ms: Date.now() - started },
+    };
+    return {
+      status: verdict.status,
+      submit,
+      error: verdict.status === 'ok' ? null : structuredError({ code: 'E_JUDGE_FALSE', severity: 'block', locatable: false, path: `runs/${path.basename(runDir)}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'the rule is false: take the fail edge, or change the rule/inputs', rule: node.test, fact: verdict.fact } }),
+    };
+  }
+  const { argv, problems } = parseScriptCommand(node.run);
+  if (problems.length) {
+    const error = structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `nodes.${stage}.run`, ids: [stage], fix: problems[0] });
+    return { status: 'failed', error, submit: { v: 1, status: 'failed', artifacts: [], summary: 'refused: bad command', evidence: [{ check: 'refused', cmd: 'script', exit: 1 }] } };
+  }
+  return new Promise((resolve) => {
+    // `node x.mjs` in a bare container has no PATH; the script's own directory and
+    // the project are on it, and `$NODE_DIR` / `$PROJECT` name their files.
+    const env = scriptEnv({ base: process.env, inputs: withValues, nodeDir });
+    env.PATH = [path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin', nodeDir, rootDir, env.PATH].filter(Boolean).join(':');
+    env.NODE_PATH = [path.join(rootDir, 'node_modules'), env.NODE_PATH].filter(Boolean).join(':');
+    const filled = fillCommand(argv, { nodeDir, rootDir });
+    const child = spawnRuntime(filled[0], filled.slice(1), { cwd: nodeDir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    const killTree = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } };
+    const timer = setTimeout(() => { timedOut = true; killTree(); }, stageTimeoutS * 1000);
+    child.on('error', (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status: 'failed', error: structuredError({ code: 'E_SCRIPT_UNAVAILABLE', severity: 'block', locatable: false, path: `nodes.${stage}.run`, ids: [stage], fix: { action: 'the program could not be started', detail: String(e?.code ?? e) } }), submit: { v: 1, status: 'failed', artifacts: [], summary: 'script could not start', evidence: [{ check: 'start', cmd: filled[0], exit: 127 }] } });
+    });
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    child.on('close', async (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // §4: the group is gone before the stage.end is written.
+      await awaitGroupGone(child.pid, PROC_GRACE);
+      const read = readScriptOutputs(nodeDir, outputs);
+      const submit = scriptSubmit({ values: read.values, missing: read.missing, exit: timedOut ? 124 : (code ?? 1), stdout, stderr, durationMs: Date.now() - started });
+      if (timedOut) return resolve({ status: 'failed', error: timeoutErr(), submit: { ...submit, status: 'failed' } });
+      if (code !== 0 || read.missing.length) {
+        const error = structuredError({ code: 'E_SCRIPT_FAILED', severity: 'block', locatable: false, path: `runs/${path.basename(runDir)}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'fix the program or its inputs; it must exit 0 and write every declared output as <name>.json in its directory', exit: code ?? null, missing: read.missing, detail: String(stderr).slice(-400) } });
+        return resolve({ status: 'failed', error, submit });
+      }
+      resolve({ status: 'ok', error: null, submit, paths: Object.keys(read.values).map((k) => `.forge/runs/${path.basename(runDir)}/node/${stage}@${iteration}/${k}.json`) });
+    });
+  });
 }

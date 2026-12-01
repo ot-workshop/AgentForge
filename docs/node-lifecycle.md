@@ -154,3 +154,16 @@ payload **只增不删**：本块新增两个键，已有键的名称、类型�
 - `run.start.payload.params`：对象，只含 Flow 顶层 `params` 声明过的名字，值已按声明的 `type`（`string|number|boolean`）转换；没声明任何参数时为空对象 `{}`。命令行 `--param k=v` 可重复，未声明/缺必填/类型不符/值里出现 `cred://` 都在建 run 之前拒（分别是 `E_INVALID_ARGS`、`E_INVALID_ARGS`、`E_INVALID_ARGS`、`E_CREDENTIAL_REF_INVALID`）。参数是明文、会进事件，凭据仍只走 #23 的凭据对象。
 - `stage.start.payload.timeout_s`：该节点生效的墙钟秒数——节点 `runtime.timeout_s` > 运行级 `--stage-timeout` > 执行器默认；`null` 表示两个层级都没给（实际用的默认值由执行器自己决定，`stage.end.submit.runtime.duration_ms` 仍记录真实耗时）。
 - `{{params.<name>}}` 可在节点的 `with` 等输入里使用（`env` 除外：`env` 只收 `cred://` 引用）；未声明的名字在校验时报 `E_UNKNOWN_REF`（`refKind: "param"`）。
+
+---
+
+## 附：普通节点（script / judge，#流水线:#29）
+
+shangxinha ab775a7f：「这些简单的任务没必要再让 agent 去处理」。Flow 节点除了 `uses: block:<id>@<n>`（agent 节点），还可以是**普通节点**，用 `type:` 指明：
+
+- **`type: script`**：跑**一条命令**（`run:`，按空白切成语数，**不经 shell**——引号、管道、重定向、通配、`$(…)`、`bash -c` 一律在校验期拒）。命令里的 `$NODE_DIR` / `$PROJECT` 展开成节点目录与项目根。
+  - 运行位置与 agent 节点一样：自己的目录 `.forge/runs/<id>/node/<stage>@<iter>/`，独立进程组，受阶段时限（节点 `runtime.timeout_s` > `--stage-timeout` > 默认 120 s），编排器自己的 `FORGE_*` 不出现在它的环境里；输入通过 `FORGE_SCRIPT_INPUTS`（JSON：节点的 `with:`，值可以是字面量、`{{params.x}}`、或上游普通节点的输出 `{{<节点>.<输出>}}`）。
+  - 产物：每个声明的输出写一个 `<名字>.json` 在节点目录里；编排器读回来挂到 `stage.end.payload.submit.outputs`，并把它们的路径放进 `artifacts`。少写一个、写了非法 JSON、或退出码非 0 → `stage.end(failed)` + `E_SCRIPT_FAILED`（`fix.exit`、`fix.missing`、`fix.detail` 带上 stderr 末段）；起不来 → `E_SCRIPT_UNAVAILABLE`；超时 → `E_RUNTIME_TIMEOUT` 且先收进程组。
+- **`type: judge`**：**不执行任何进程、不调模型**，只把**一个值**（`test.from`：上游普通节点的输出 `<节点>.<输出>`，或 `stage.iteration`）按字面规则比较：`equals`、`len`、`includes`、`count: {gt/gte/lt/lte/eq}`（看列表长度）、`number: {…}`（看数值），或对 `stage.iteration` 用 `gt/gte/lt/lte/eq/ne`。规则成立 → `stage.end(ok)`；不成立 → `stage.end(failed)` + `E_JUDGE_FALSE`，**于是现有的 `on: {from: check.result, status: fail}` 边就是它的分支**，不新增控制流。
+- 回边、循环上限（`max_iterations` / `on_exhausted`）、`flow.goto`、`stage.start.iteration`、重跑、记录页都按原规则作用于普通节点——普通节点只是"不起 agent"的 stage。
+- 校验期（`forge validate`，`run` 建 run 之前同样拒）：未知 `type`、script 用了 shell 形态或没有 `run`、judge 规则为空/未知键/`equals` 与其它检查混用、输出名不合规、输出类型不在 `text|json|file|tree|number|boolean` 内。

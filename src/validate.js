@@ -5,6 +5,7 @@ import path from 'node:path';
 import { structuredError } from './errors.js';
 import { parseYaml } from './yamlish.js';
 import { loadRole, responsibilityOf, mergePermissions } from './roles.js';
+import { isPlainNode, checkPlainNode } from './plain.js';
 import { PARAM_NAME_RE, PARAM_TYPES, coerceDefault, templateRefs, stringLeaves } from './params.js';
 
 // The executors the platform can start (#流水线:#26). `fake` is the test harness only.
@@ -284,6 +285,15 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
           dir = up;
         }
       })();
+  // #29: plain nodes (script/judge) declare their outputs on the node; an agent
+  // node's outputs come from its block. One lookup for both.
+  const PLAIN_BY_ID = new Map();
+  for (const n of nodes) {
+    if (!isPlainNode(n)) continue;
+    const out = n.outputs && typeof n.outputs === 'object' && !Array.isArray(n.outputs) ? n.outputs : {};
+    PLAIN_BY_ID.set(n.id, Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v && typeof v.type === 'string' ? v.type : 'json'])));
+  }
+  const outputsOf = (n) => (isPlainNode(n) ? blockOutputs(n.id) : blockOutputs(n?.uses));
   const blocksRoot = path.join(projectRoot, 'blocks');
   const blockCache = new Map();
   const blockOutputs = (uses) => {
@@ -291,7 +301,10 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
     if (blockCache.has(key)) return blockCache.get(key);
     let out = null;
     const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(key);
-    if (m) {
+    if (!m && PLAIN_BY_ID.has(key)) {
+      const po = PLAIN_BY_ID.get(key);
+      out = { required: [], inputTypes: {}, outputs: Object.keys(po), outputTypes: po, checks: [] };
+    } else if (m) {
       const f = path.join(blocksRoot, m[1], `v${m[2]}.yaml`);
       try {
         const b = parseYaml(fs.readFileSync(f, 'utf8'), f);
@@ -329,7 +342,7 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
       if (seenNodes.has(cur)) continue;
       seenNodes.add(cur);
       const node = ids.get(cur);
-      const info = node && blockOutputs(node.uses);
+      const info = node && outputsOf(node);
       for (const o of info?.outputs ?? []) outs.add(o);
       for (const e of edges ?? []) if (e.to === cur) stack.push(e.from);
     }
@@ -379,8 +392,11 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
         continue;
       }
       if (produced.has(req)) continue;
-      const fromElsewhere = edges.some((x) => x !== e && x.to === e.to && blockOutputs(ids.get(x.from)?.uses)?.outputs.includes(req));
+      const fromElsewhere = edges.some((x) => x !== e && x.to === e.to && outputsOf(ids.get(x.from))?.outputs.includes(req));
       if (fromElsewhere) continue;
+      // #29: a plain node takes its inputs from `with:` or `$FORGE_SCRIPT_INPUTS`;
+      // it declares none that it does not fill itself.
+      if (isPlainNode(ids.get(e.to))) continue;
       if (!seamErrors.has(e.to)) {
         seamErrors.set(e.to, code('E_CONTRACT_MISMATCH', {
           path: `${file}#${e.id ?? e.from + '->' + e.to}`,
@@ -396,7 +412,7 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
   // silent (one location per defect, cb43dbad 第 2 条). Intentional.
   for (const e of edges) {
     if (!e.on) continue;
-    const bad = onError(file, e) ?? checkRefError(file, e, blockOutputs(ids.get(e.to)?.uses));
+    const bad = onError(file, e) ?? checkRefError(file, e, outputsOf(ids.get(e.to)));
     if (bad && !seamErrors.has(e.to)) seamErrors.set(e.to, bad);
   }
   for (const n of nodes) {
@@ -409,7 +425,7 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
       // cb43dbad 第 2 条: one location per defect -- an unbound input on a node
       // whose seam error is already reported is not listed again.
       if (seamErrors.has(n.id)) continue;
-      const candidates = [...fed].map((o) => ({ from: 'node', nodeId: [...ids.keys()].find((k) => blockOutputs(ids.get(k)?.uses)?.outputs.includes(o)), output: o }));
+      const candidates = [...fed].map((o) => ({ from: 'node', nodeId: [...ids.keys()].find((k) => outputsOf(ids.get(k))?.outputs.includes(o)), output: o }));
       errors.push(code('E_UNBOUND_INPUT', {
         path: `${file}#${n.id}.inputs.${input}`,
         ids: [n.id],
@@ -620,8 +636,13 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
       }
     }
   }
-  // blocks present?
+  // #29: a plain node's own fields (script: run/inputs/outputs; judge: test), and
+  // an agent node must still name a block that exists.
   for (const n of nodes) {
+    if (isPlainNode(n) || n.type !== undefined) {
+      for (const p of checkPlainNode(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
+      continue;
+    }
     const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(n.uses ?? '');
     if (!m) {
       errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${n.id}.uses`, ids: [n.id], fix: { ref: n.uses ?? null, refKind: 'block', available: [] } }));
