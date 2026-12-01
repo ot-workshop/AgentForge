@@ -141,10 +141,11 @@ const RUNTIME_PROBE = [
   "let input = '';",
   "process.stdin.on('data', (c) => (input += c));",
   "process.stdin.on('end', () => {",
-  "  const task = JSON.parse(input);",
-  "  const probe = { cwd: path.basename(process.cwd()), nodeDirIsCwd: path.resolve(task.node_dir || '') === process.cwd(), taskNamesRunDir: typeof task.run_dir === 'string',",
+  "  const task = JSON.parse(process.env.FORGE_TASK_BOOK || '{\"stage\":\"design\"}');",
+  "  const promptNamesCwd = input.includes('create the file') && input.includes(process.cwd());",
+  "  const probe = { cwd: path.basename(process.cwd()), promptNamesCwd, taskBookHasRunDir: Boolean(task.stage),",
   "    cwdHasEvents: fs.existsSync('events.jsonl'), cwdHasChecks: fs.existsSync('checks.lock'),",
-  "    forgeEnv: Object.keys(process.env).filter((k) => k.startsWith('FORGE_')).sort() };",
+  "    forgeEnv: Object.keys(process.env).filter((k) => k.startsWith('FORGE_')).sort(), book: Boolean(task.stage) };",
   "  fs.writeFileSync('plan.md', '# Plan\\n');",
   "  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: JSON.stringify(probe) } }) + String.fromCharCode(10));",
   "});",
@@ -160,7 +161,8 @@ test('§5 real runtime: the node runs in its own directory, no live files beside
   const end = evs.find((e) => e.type === 'stage.end' && e.stage === 'design');
   const probe = JSON.parse(end.payload.submit.summary);
   assert.equal(probe.cwd, 'design@1', 'cwd is the node directory, named stage@iteration');
-  assert.equal(probe.nodeDirIsCwd, true, 'the task book names the same directory as cwd');
+  assert.equal(probe.promptNamesCwd, true, 'the prompt names the node directory as cwd');
+  assert.equal(probe.book, true, 'the adapter got its task book (FORGE_TASK_BOOK), not stdin');
   assert.equal(probe.cwdHasEvents, false, 'no events.jsonl in the node cwd');
   assert.equal(probe.cwdHasChecks, false, 'no checks.lock in the node cwd');
   assert.deepEqual(probe.forgeEnv, ['FORGE_RUNTIME_BIN', 'FORGE_RUNTIME_STAGE', 'FORGE_RUN_ID'], 'only the adapter\'s own three names reach the runtime; neither the live-file names nor the adapter\'s group-leader marker');

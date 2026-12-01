@@ -20,7 +20,7 @@ export const DEFAULT_TIMEOUT_S = 120;
 // The FORGE_* variables that name the run's live files, plus the adapter's private
 // "I am the group leader" marker. The fake runner reads the former (its
 // FORGE_EVENTS is a read-only snapshot); a real runtime must not inherit either.
-export const FORGE_ENV_KEYS = ['FORGE_EVENTS', 'FORGE_CHECKS_FILE', 'FORGE_PREV_SEQ', 'FORGE_NODE_DIR', 'FORGE_ROOT', 'FORGE_NODE_LEADER'];
+export const FORGE_ENV_KEYS = ['FORGE_EVENTS', 'FORGE_CHECKS_FILE', 'FORGE_PREV_SEQ', 'FORGE_NODE_DIR', 'FORGE_ROOT', 'FORGE_NODE_LEADER', 'FORGE_INJECTED_VALUES', 'FORGE_TASK_BOOK'];
 export function cleanEnv(env) {
   const out = { ...env };
   for (const k of FORGE_ENV_KEYS) delete out[k];
@@ -104,25 +104,76 @@ function tail(s, n = 400) {
   return t.length > n ? t.slice(-n) : t;
 }
 
-function parseReply(stdout) {
-  // opencode --format json: one JSON event per line; the assistant's answer is
-  // the concatenation of `text` parts.
+// Credential objects (#流水线:#23): every value of this node's refs is masked
+// before any text leaves this function, then the generic key-shape masking runs.
+const MASK = '[masked]';
+function scrub(text, values = []) {
+  let s = String(text ?? '');
+  for (const v of [...values].filter((x) => typeof x === 'string' && x.length > 0).sort((a, b) => b.length - a.length)) {
+    if (s.includes(v)) s = s.split(v).join(MASK);
+  }
+  // Last line of defence for the common key shapes in a runtime's own chatter.
+  s = s.replace(/\bsk-[A-Za-z0-9_-]{8,}/g, MASK).replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, `Bearer ${MASK}`);
+  return s;
+}
+
+// What went wrong, in one line, for `E_RUNTIME_*` evidence: the last part of
+// stderr after masking, never the whole conversation.
+export function errorDetail(stderr, stdout, values = []) {
+  const err = tail(scrub(stderr, values), 400);
+  if (err) return err;
+  const out = tail(scrub(stdout, values), 400);
+  return out || '(no stderr, no stdout)';
+}
+
+// opencode --format json: one JSON event per line. The reply is the
+// concatenation of `text` parts; anything that is not a JSON object with a
+// `type` is not an event (the caller maps "no events at all" to a failure).
+export function parseEvents(stdout) {
   const texts = [];
-  for (const line of stdout.split('\n')) {
+  let events = 0;
+  let bad = 0;
+  for (const line of String(stdout ?? '').split('\n')) {
     if (!line.trim()) continue;
     let ev;
-    try { ev = JSON.parse(line); } catch { continue; }
-    if (ev?.type === 'text' && typeof ev.part?.text === 'string') texts.push(ev.part.text);
+    try { ev = JSON.parse(line); } catch { bad += 1; continue; }
+    if (!ev || typeof ev !== 'object' || typeof ev.type !== 'string') { bad += 1; continue; }
+    events += 1;
+    if (ev.type === 'text' && typeof ev.part?.text === 'string') texts.push(ev.part.text);
   }
-  return texts.join('\n').trim();
+  return { events, bad, text: texts.join('\n').trim() };
+}
+
+function parseReply(stdout) {
+  return parseEvents(stdout).text;
+}
+
+// The command line is a product decision (员工一号 7d5e5805 的核实意见): the message
+// goes as one argv element, no `--auto` (an approval prompt stays a prompt; a
+// node that cannot write without it fails and says why), no model pin (the
+// machine's opencode config chooses; the prompt itself carries the task).
+export function opencodeArgs() {
+  return ['run', '--archived', '--format', 'json'];
+}
+
+// The environment opencode may see: its own config/auth variables pass (they are
+// what the person on this machine configured), shell/tool variables do not.
+// FORGE_* names are stripped by cleanEnv (the live run files are not the node's).
+const OC_ENV_DROP = new Set(['SHELL', 'BASH_ENV', 'ENV', 'CDPATH', 'TERM', 'PAGER', 'EDITOR', 'VISUAL']);
+export function opencodeEnv(env) {
+  const out = cleanEnv(env);
+  for (const k of OC_ENV_DROP) delete out[k];
+  return out;
 }
 
 function readRuntimeVersion(binary, cwd) {
   return new Promise((resolve) => {
-    // detached so the probe can be killed as its own group; it must not keep the
-    // orchestrator's loop alive if a caller exits before it answers.
+    // The probe gets a wall clock too (8 s): a runtime binary that hangs on
+    // `--version` must not hang the stage. detached so it can be killed as its own
+    // group. The 8 s timer is ref'ed on purpose (NOT unref'd): an unref'd timer left
+    // the child's stdio in blocking mode, and the stage timer below could then fire
+    // only after the probe's own timeout (measured 2026-12-01).
     const p = spawn(binary, ['--version'], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    p.unref?.();
     let out = '';
     let settled = false;
     const done = (v) => {
@@ -130,12 +181,10 @@ function readRuntimeVersion(binary, cwd) {
       settled = true;
       resolve(v);
     };
-    // A --version probe must never be able to hang a stage; this timer stays
-    // referenced so a fake that ignores --version still finishes at 10s.
     const t = setTimeout(() => {
       try { process.kill(-p.pid, 'SIGKILL'); } catch { /* already gone */ }
       done('unknown');
-    }, 10000);
+    }, 8000);
     p.stdout.on('data', (c) => (out += c));
     p.on('error', () => {
       clearTimeout(t);
@@ -149,7 +198,9 @@ function readRuntimeVersion(binary, cwd) {
 }
 
 // Run one design stage with `opencode run --archived --format json`.
-// No credential is read or forwarded by us: opencode uses its own state.
+// No credential is read or forwarded by us: opencode uses its own state, and a
+// node credential, if the flow names one, arrives in `env` (the orchestrator's
+// injection, #流水线:#23) — it is never printed back.
 // resolveOnTimeout: the orchestrator owns the process-wide timeout; this hook
 // only decides what to do if it fires (kill the whole process group).
 export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeout }) {
@@ -157,33 +208,42 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
   const startedAt = Date.now();
   const version = await readRuntimeVersion(binary, runDir);
   const prompt = buildPrompt(task);
+  const fail = (code, fix) => {
+    const err = structuredError({ code, severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix });
+    err.exitCode = 3;
+    return err;
+  };
   return new Promise((resolve, reject) => {
     // The adapter itself is the node's group leader (spawned `detached` by
     // src/run.js). The runtime stays in THAT group's session: `detached: false`
     // (detaching would make it a new session that a group kill of the leader
     // misses, measured 2026-12-01). Not a leader -> keep our old own-group start.
-    const child = spawn(binary, ['run', '--archived', '--format', 'json'], {
+    const child = spawn(binary, opencodeArgs(), {
       cwd: runDir,
-      // §5: the orchestrator's own file handles do not follow the node. FORGE_*
-      // names the live run files (the fake path gets a read-only snapshot instead);
-      // the real runtime is handed its directory above, not these.
-      env: cleanEnv(process.env),
+      // The prompt is on stdin; opencode must not pre-read it as its own message.
+      env: { ...opencodeEnv(process.env), OPENCODE: '' },
       detached: process.env.FORGE_NODE_LEADER !== '1',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let timedOutNote = null;
+    const vals = () => [process.env.FORGE_INJECTED_VALUES];
     const killTree = () => {
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
     };
-    // .unref(): the orchestrator's own timer decides the outcome (A/B tests run
-    // this function with a fake binary and must not be held open by it).
+    // Ref'ed (not .unref()): a caller that passes no timer of its own must still see
+    // a hung runtime reaped by this one.
+    // Measured 2026-12-01 on this machine: `process.stderr.write` through a pipe is
+    // ASYNC, so messages queued by the runtime's own --print-logs can stay unsent in
+    // the pipe when the deadline kills the runtime: the stage then LOOKS like it
+    // returned nothing while stdout had no plan. Say why before the kill.
     const timer = setTimeout(() => {
       timedOut = true;
+      timedOutNote = `the runtime was killed by the stage timer (${timeoutS}s)`;
       killTree();
     }, timeoutS * 1000);
-    timer.unref?.();
     child.stdout.on('data', (c) => (stdout += c));
     child.stderr.on('data', (c) => (stderr += c));
     child.on('error', (e) => {
@@ -199,32 +259,70 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     child.on('close', (code, signal) => {
       clearTimeout(timer);
       const elapsed = Date.now() - startedAt;
-      const blob = tail(stderr + '\n' + stdout);
+      const endsAt = new Date(startedAt + elapsed).toISOString();
+      const parsed = parseEvents(stdout);
+      const reply = scrub(parsed.text, vals());
+      const detail = errorDetail(stderr, stdout, vals());
       if (timedOut || signal) {
-        return reject(structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'retry-stage', stage: 'design', timeout_s: timeoutS, signal: signal ?? null, detail: tail(stderr) } }));
+        return reject(Object.assign(structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'none: rerun to retry', stage: 'design', timeout_s: timeoutS, signal: signal ?? null, detail: timedOutNote ? `${timedOutNote}; ${detail}` : detail } }), { exitCode: 1 }));
       }
       if (code === 401 || /401|unauthori[sz]ed|invalid_api_key|api key/i.test(stderr)) {
-        return reject(structuredError({ code: 'E_RUNTIME_AUTH', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'ask-credential-holder', runtime: 'opencode', detail: tail(stderr) } }));
+        return reject(fail('E_RUNTIME_AUTH', { action: 'ask-credential-holder', runtime: 'opencode', detail }));
       }
       if (/quota|rate.?limit|429|insufficient/i.test(stderr)) {
-        return reject(structuredError({ code: 'E_RUNTIME_QUOTA', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'stop; do not auto-resume', detail: tail(stderr) } }));
+        return reject(fail('E_RUNTIME_QUOTA', { action: 'stop; do not auto-resume', detail }));
       }
       if (code !== 0) {
-        return reject(structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'retry-stage', exit: code, detail: blob } }));
+        return reject(fail('E_RUNTIME_UNAVAILABLE', { action: 'none: rerun to retry', exit: code, detail }));
       }
-      // The artifact path is relative to the project root, as the Submit contract
-      // expects. §5: plan.md is in the node's own directory; it is named from the
-      // root as `.forge/runs/<id>/node/<stage>@<iter>/plan.md`.
+      // Exit 0 is not success: the runtime must have said something in its JSON
+      // event stream and must have written plan.md. A conversation alone proves
+      // nothing (员工一号 3d9f848d / #24).
       const abs = path.join(runDir, 'plan.md');
+      const planPath = planPathOf(task, abs);
       const planText = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-      const submit = buildSubmit({ reply: parseReply(stdout), planPath: planPathOf(task, abs), planText, runtime: { name: 'opencode', version }, startedAt });
-      if (!planText) submit.status = 'failed';
+      if (timedOut && !planText) {
+        return reject(fail('E_RUNTIME_TIMEOUT', {
+          action: 'none: rerun to retry',
+          stage: 'design',
+          timeout_s: timeoutS,
+          signal: signal ?? null,
+          detail: `${timedOutNote}; ${detail}`,
+          evidence: [{ check: 'plan-written', cmd: `test -s ${planPath}`, exit: 1, log: detail }],
+          finished_at: endsAt,
+        }));
+      }
+      if (!planText) {
+        return reject(fail('E_RUNTIME_NO_ARTIFACT', {
+          action: 'make the runtime write plan.md in its own directory, or fix the prompt/runtime',
+          artifact: planPath,
+          exit: code,
+          events: parsed.events,
+          bad_lines: parsed.bad,
+          detail: timedOutNote ? `${timedOutNote}; ${detail}` : detail,
+          evidence: [{ check: 'plan-written', cmd: `test -s ${planPath}`, exit: 1, log: detail }],
+          finished_at: endsAt,
+        }));
+      }
+      if (parsed.events === 0) {
+        return reject(fail('E_RUNTIME_NO_ARTIFACT', {
+          action: 'the runtime printed no JSON events; pass --format json through and check its version',
+          artifact: planPath,
+          exit: code,
+          events: 0,
+          bad_lines: parsed.bad,
+          detail,
+          evidence: [],
+          finished_at: endsAt,
+        }));
+      }
+      const submit = buildSubmit({ reply, planPath, planText, runtime: { name: 'opencode', version }, startedAt });
       resolve(submit);
     });
     child.stdin.on('error', () => { /* the child may exit before reading its input */ });
-    // Same contract as fixtures/fake-runner.js: the task book arrives on stdin.
-    // (Real runtimes read the prompt from stdin; a fake that parses argv[2]
-    // gets the same JSON there, see test/runtime.test.js.)
-    child.stdin.end(JSON.stringify(task));
+    // opencode reads the instruction from stdin (`opencode run [message...]`, and
+    // with no message it reads stdin: measured 2026-12-01, v2.2.7). The task book
+    // is already reduced to this prompt; the node dir is named inside it.
+    child.stdin.end(prompt);
   });
 }

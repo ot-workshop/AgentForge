@@ -715,10 +715,14 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
     // Started this way the adapter is the detached group's leader; the runtime
     // stays in that session (design.js spawns it non-detached under the leader
     // marker), so one group kill reaches both.
+    // The task book travels in an env var, not argv: it is up to 64 KiB, and argv
+    // has its own size limits. stdin is left for opencode's prompt.
     const child = spawnRuntime(process.execPath, ['-e', EXEC_ADAPTER, adapter, stage], {
       cwd: nodeDir,
       // Credential objects: this node's own resolved values, and nothing else new.
-      env: { ...process.env, ...credentialEnv, FORGE_RUNTIME_BIN: runtime.bin, FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId, FORGE_NODE_LEADER: '1' },
+      // FORGE_INJECTED_VALUES lets the adapter's own error detail mask these
+      // values; the adapter strips it before the runtime sees its env.
+      env: { ...process.env, ...credentialEnv, FORGE_TASK_BOOK: JSON.stringify(task), FORGE_INJECTED_VALUES: Object.values(credentialEnv).join('\n'), FORGE_RUNTIME_BIN: runtime.bin, FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId, FORGE_NODE_LEADER: '1' },
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -753,6 +757,8 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
     child.stdout.on('data', (c) => (stdout += c));
     child.stderr.on('data', (c) => (stderr += c));
     child.stdin.on('error', () => { /* the adapter may exit before reading its input */ });
+    // Kept for an adapter that still reads the book from stdin; the current one
+    // uses FORGE_TASK_BOOK, because opencode needs stdin for its prompt.
     child.stdin.end(JSON.stringify(task));
     child.on('close', async (code, signal) => {
       // Node lifecycle §4: the exit is clean only when the node's whole group is
@@ -796,7 +802,7 @@ function checkRuntimeSubmit(submit, stage) {
   if (!Array.isArray(submit.evidence)) return bad({ action: 'evidence must be an array', field: 'evidence' });
   for (let i = 0; i < submit.evidence.length; i++) {
     const e = submit.evidence[i];
-    if (!e || typeof e.check !== 'string' || typeof e.cmd !== 'string' || !Number.isInteger(e.exit)) return bad({ action: 'evidence entries need check/cmd/exit', field: `evidence[${i}]` }, `submit.evidence[${i}]`);
+    if (!e || typeof e.check !== 'string' || typeof e.cmd !== 'string' || !Number.isInteger(e.exit) || (e.log !== undefined && typeof e.log !== 'string')) return bad({ action: 'evidence entries need check/cmd/exit (and a string log when present)', field: `evidence[${i}]` }, `submit.evidence[${i}]`);
     if (RUNTIME_EVIDENCE_URL.test(e.cmd) || RUNTIME_EVIDENCE_URL.test(e.check)) return bad({ action: 'evidence must name a command or a file path, not a URL', field: `evidence[${i}].cmd` }, `submit.evidence[${i}]`);
   }
   return null;

@@ -70,3 +70,18 @@
 ## 附：本文引用的文件与行
 
 `src/run.js`、`src/eventlog.js`、`src/validate.js`、`protocol/v1/spec.json`、`blocks/design/v1.yaml`、`flows/main.yaml`、`docs/error-codes.md`；文档条文 v2.4 §2.3、§3.1、§3.2、A4.4、A5.5、A5.8、A5.9。
+
+## 附二：design 接 opencode（#流水线:#24，2026-12-01）
+
+§6 的三件已由 shangxinha 拍定：运行时 = **本机 opencode**，密钥放 **18991 那台部署机**（凭据对象 #23），只把 design 一个阶段接真模型。落在代码里的样子：
+
+- **命令**：`opencode run --archived --format json`；提示词（任务 + 流程节点 + 「在你自己的目录里写 plan.md」）经 **stdin** 传入。不加 `--auto`、不加 `-m`：权限提示保持提示，模型由这台机器的 opencode 配置决定。
+- **工作目录**：节点自己的 `.forge/runs/<id>/node/design@<n>/`（node lifecycle §5），`plan.md` 就落在这里，Submit 的产物路径随之指向这里。
+- **任务书通道**：编排器不再把任务书喂给设计的 stdin（stdin 要留给提示词），改放在适配器进程的 `FORGE_TASK_BOOK` 环境变量里；适配器把它剥掉，运行时看不到 `FORGE_*`。
+- **进程**：适配器以 `node -e` 加载、自己当 detached 组的组长，opencode 留在组长会话里；**两个计时器都是 ref 的**——`--version` 探测 8 秒、阶段计时器 `timeout_s`（适配器内部取 `limits.timeout_s - 2`，编排器另有同值计时器兜底）。实测 2026-12-01：探测计时器一旦 unref，下一次事件循环让子进程 stdio 变回阻塞读，阶段计时器会晚一个探测超时才触发。
+- **失败**（都是 `stage.end(failed, error)` + rc=1，证据带 exit、遮过的 stderr 末段）：
+  `E_RUNTIME_UNAVAILABLE`（起不来 / 非 0 退出）、`E_RUNTIME_TIMEOUT`（计时器到点、组被杀；`fix.detail` 以「被阶段计时器 (Ns) 杀掉」开头）、`E_RUNTIME_NO_ARTIFACT`（退出 0 但没写 `plan.md`，或 stdout 里没有任何 JSON 事件；`fix` 里有 `artifact/events/bad_lines/detail`）、以及原有的 `E_RUNTIME_AUTH` / `E_RUNTIME_QUOTA`。
+- **遮罩**：stderr/stdout 在变成 `E_RUNTIME_*` 证据前先按本节点的凭据值逐字替换、再按常见密钥形状替换（`sk-…`、`Bearer …`）。
+- **不把人当验收**：design 的 Submit 仍只走编排器，`gate.decision` 只能由人写。
+
+实测（本机 opencode v2.2.7、真实模型、只跑 design 一个节点 `--max-runtime-calls 1`）：`stage.end(ok)`，产物 `.forge/runs/<id>/node/design@1/plan.md`，`submit.runtime = {name:"opencode", version:"opencode v2.2.7"}`；write 工具在该目录可写。同机被 SIGKILL 的 opencode 进程不留下僵尸或子进程。
