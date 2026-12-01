@@ -17,6 +17,13 @@ for i in $(seq 1 10); do ss -ltn 2>/dev/null | grep -q ":$PORT " || break; sleep
 ss -ltn 2>/dev/null | grep -q ":$PORT " && { echo "port $PORT still in use"; exit 1; }
 cd "$ROOT"
 # 显式把部署根交给服务（cli 优先读 FORGE_ROOT，否则取 cwd）；两者都钉死才不受调用者 cwd 影响
+# 凭据文件（凭据对象 #23）：只有人放值；这里只钉位置，不读、不写、不创建。
+# FORGE_CREDENTIALS 已由调用者设了就用它；否则用本机固定的 ~/.forge/credentials.json，
+# 绝不跟着部署根/current 猜（员工一号 a2aeeda5）。
+if [ -z "${FORGE_CREDENTIALS:-}" ]; then
+  FORGE_CREDENTIALS="${HOME}/.forge/credentials.json"
+  export FORGE_CREDENTIALS
+fi
 FORGE_ROOT="$ROOT" nohup node bin/forge.js serve --port "$PORT" >"$LOG" 2>&1 &
 echo $! > "$PIDF"
 sleep 1

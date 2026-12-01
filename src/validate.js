@@ -205,6 +205,19 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
   }
   if (nodes.length > MAX_NODES) errors.push(code('E_NODE_COUNT_EXCEEDED', { locatable: false, path: file, fix: { count: nodes.length, max: MAX_NODES } }));
   const ids = new Map(nodes.map((n) => [n.id, n]));
+  // Credential objects (M3 block 4): a node's `env` values are `cred://<name>`
+  // references only — the same rule `forge run` enforces before any run dir
+  // exists. A literal here would be a value a flow smuggles in.
+  for (const n of nodes) {
+    if (n.env === undefined || n.env === null) continue;
+    const entries = Array.isArray(n.env)
+      ? n.env.map((x) => { const t = String(x ?? ''); const eq = t.indexOf('='); return [eq > 0 ? t.slice(0, eq) : '', eq > 0 ? t.slice(eq + 1) : '']; })
+      : typeof n.env === 'object' ? Object.entries(n.env) : [['', null]];
+    for (const [k, v] of entries) {
+      const ok = typeof v === 'string' && /^cred:\/\/[a-z0-9][a-z0-9_-]{0,63}$/.test(v) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k);
+      if (!ok) errors.push(code('E_CREDENTIAL_REF_INVALID', { path: `${file}#${n.id}.env${k ? '.' + k : ''}`, ids: [n.id], fix: { action: 'env values are references only: `cred://<name>`', nodeId: n.id } }));
+    }
+  }
   const edges = flow.edges ?? [];
   const out = new Map(nodes.map((n) => [n.id, []]));
   for (const e of edges) {

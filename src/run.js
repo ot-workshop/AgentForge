@@ -17,6 +17,7 @@ import { backEdgesOfScc, validateFlow, validateP0 } from './validate.js';
 import { project } from './project.js';
 import { stronglyConnectedIds } from './graph.js';
 import { toolList, submitForEvent } from './tools.js';
+import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
 // Checker definitions live in the run dir and are read-only to the runner (A4.4).
@@ -64,6 +65,13 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     };
   }
   const { stages, blocks, doc } = loadFlow(flowPath);
+  // Credential objects (M3 block 4): a flow names `cred://<name>` in a node's
+  // `env`; names are checked here, before the run dir, the lock or any event.
+  // The values are resolved per node later and only ever enter that node's env.
+  {
+    const { errors } = flowEnvRefs(doc);
+    if (errors.length) return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: errors[0] };
+  }
   // A flow `validate` refuses is never run (#流水线:#10): an unbounded loop is
   // E_CYCLE, not an endless walk. `run` only accepts a flow the validator
   // lets through, judged the way the CLI's `validate` judges it — before the
@@ -281,6 +289,23 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const iteration = visited;
       const prevArtifacts = pending ? (ctxChain.get(pending.from) ?? []) : [];
       const ctx = { runId: id, stage, iteration, prevArtifacts };
+      // Credential objects: the one node's refs -> its env. A missing name stops
+      // the run BEFORE this stage starts: no stage.start, no node process
+      // (员工一号 7d5e5805). Resolved ahead of the context file so a refused node
+      // leaves nothing behind but run.start → run.end.
+      const creds = resolveNodeEnv({ rootDir, doc, stage });
+      if (creds.error) {
+        const error = creds.error;
+        writeWarnIfHalf(writer, runDir, id, null);
+        writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: error.code, stage } });
+        writer.sync();
+        const manifestFile = path.join(runDir, 'manifest.json');
+        const prevStatus = fs.existsSync(manifestFile) ? JSON.parse(fs.readFileSync(manifestFile, 'utf8')).status : null;
+        writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: prevStatus ? undefined : runStart.ts, drift: driftAccepted });
+        // Not a before-write refusal: the CLI prints an error for exactly that, and
+        // this one is already on the run's own run.end.
+        return { exitCode: 1, runId: id, error };
+      }
       const contextSha = writeContext(runDir, stage, iteration, ctx);
       // The stage's own entry count is written in the TWO places the reader looks at,
       // and never in `payload` (#流水线:#18): a resumed start can carry a number that is
@@ -297,6 +322,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const checksFile = path.join(runDir, 'checks.lock');
       fs.writeFileSync(checksFile, CHECKER_CONTENT);
       const checksShaBefore = sha256Hex(fs.readFileSync(checksFile));
+      const credentialValues = Object.values(creds.env);
       let res;
       const abortWatch = {};
       // Both executors kill the node's group when the request lands (§3: the
@@ -310,14 +336,14 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       });
       if (runtime?.stage === stage && runtimeCalls + 1 <= quota) {
         runtimeCalls += 1;
-        res = await invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, abortWatch });
+        res = await invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, abortWatch, credentialEnv: creds.env });
       } else if (runtime?.stage === stage) {
         abortWatch.now();
         await abortSeen;
         // Over the cap: stop here instead of calling the runtime again.
         res = { submit: null, submitError: structuredError({ code: 'E_RUNTIME_QUOTA', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'stop; raise --max-runtime-calls only deliberately', used: runtimeCalls, limit: quota } }) };
       } else {
-        res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, checksFile, timeoutS: stageTimeoutS ?? DEFAULT_STAGE_TIMEOUT_S, abortWatch });
+        res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, checksFile, timeoutS: stageTimeoutS ?? DEFAULT_STAGE_TIMEOUT_S, abortWatch, credentialEnv: creds.env });
       }
       abortWatch.now();
       await abortSeen;
@@ -352,6 +378,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy } });
         writer.sync();
         writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'aborted', runStartedAt: runStart.ts, drift: driftAccepted });
+        // Not a before-write refusal: the CLI prints an error for exactly that, and
+        // this one is already on the run's own run.end.
         return { exitCode: 1, runId: id, error };
       }
       if (res.crash) {
@@ -371,7 +399,12 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         err.exitCode = resume ? 1 : 2;
         throw err;
       }
+      // Nothing a node says carries the value it was given: the Submit and the
+      // tool list are scrubbed of this node's own credential values before they
+      // are written (the ref `cred://<name>` is what stays).
+      const scrubSubmit = (x) => redactValues(x, credentialValues);
       const judged = judgeSubmit({ res, checksWritten, id, stage, flowRecord });
+      if (res && typeof res === 'object' && res.submit && typeof res.submit === 'object') res.submit = scrubSubmit(res.submit);
       // Node lifecycle §7: the stage's tool-call list rides on `stage.end` as
       // `payload.tools` — always present, `[]` when the Submit named none, cut and
       // masked by src/tools.js before anything reaches the event stream.
@@ -645,7 +678,7 @@ const RUNTIME_EVIDENCE_URL = /\b(?:https?|ftp|wss?):\/\//i;
 // contract: a non-zero exit without an answer is a crash, exit 2). The adapter
 // is async and gets a hard timeout; its whole process group is killed on
 // timeout, on adapter failure, or when the orchestrator is interrupted.
-async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null }) {
+async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {} }) {
   const unavailable = (detail, action = 'retry-stage') =>
     structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action, detail: String(detail).slice(-800) } });
   const adapter = path.join(rootDir, 'fixtures', 'design-runtime.js');
@@ -684,7 +717,8 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
     // marker), so one group kill reaches both.
     const child = spawnRuntime(process.execPath, ['-e', EXEC_ADAPTER, adapter, stage], {
       cwd: nodeDir,
-      env: { ...process.env, FORGE_RUNTIME_BIN: runtime.bin, FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId, FORGE_NODE_LEADER: '1' },
+      // Credential objects: this node's own resolved values, and nothing else new.
+      env: { ...process.env, ...credentialEnv, FORGE_RUNTIME_BIN: runtime.bin, FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId, FORGE_NODE_LEADER: '1' },
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -1210,7 +1244,7 @@ function snapshotEvents(runDir, dir) {
   return copy;
 }
 
-async function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs, checksFile, timeoutS, abortWatch = null }) {
+async function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs, checksFile, timeoutS, abortWatch = null, credentialEnv = {} }) {
   const script = path.join(rootDir, 'fixtures', 'fake-runner.js');
   if (!fs.existsSync(script)) {
     return { submit: { v: 1, status: 'ok', artifacts: [], summary: `stub ${stage}`, evidence: [{ check: 'stub', cmd: 'noop', exit: 0 }] } };
@@ -1220,7 +1254,7 @@ async function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration,
   return new Promise((resolve) => {
     const child = spawnRuntime(process.execPath, [script, stage], {
       cwd: nodeDir,
-      env: { ...process.env, FORGE_FAKE: fake ?? '1', FORGE_STAGE: stage, FORGE_ITERATION: String(iteration), FORGE_EVENTS: snapshotEvents(runDir, nodeDir), FORGE_CHECKS_FILE: checksFile, FORGE_PREV_SEQ: String(prevSeqs), FORGE_NODE_DIR: nodeDir },
+      env: { ...process.env, ...credentialEnv, FORGE_FAKE: fake ?? '1', FORGE_STAGE: stage, FORGE_ITERATION: String(iteration), FORGE_EVENTS: snapshotEvents(runDir, nodeDir), FORGE_CHECKS_FILE: checksFile, FORGE_PREV_SEQ: String(prevSeqs), FORGE_NODE_DIR: nodeDir },
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });

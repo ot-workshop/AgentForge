@@ -1,2 +1,4 @@
 .forge/
 __pycache__/
+# Credential objects are put on a machine by a person; never in the repo.
+credentials.json
