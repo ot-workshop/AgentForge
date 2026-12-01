@@ -5,6 +5,7 @@ import path from 'node:path';
 import { structuredError } from './errors.js';
 import { parseYaml } from './yamlish.js';
 import { loadRole, responsibilityOf, mergePermissions } from './roles.js';
+import { PARAM_NAME_RE, PARAM_TYPES, coerceDefault, templateRefs, stringLeaves } from './params.js';
 
 // The executors the platform can start (#流水线:#26). `fake` is the test harness only.
 export const EXECUTOR_NAMES = ['opencode', 'claude-code', 'codex', 'fake'];
@@ -463,6 +464,62 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
   // leaves its SCC" cannot be told apart from a legal entry edge, so it is not
   // emitted; docs/error-codes.md carries the rule for P0.5.
 
+  // Flow-level params (#流水线:#28): declarations are typed, a default must match
+  // its type, and a template may only name a declared param.
+  const declaredParams = flow.params;
+  if (declaredParams !== undefined && declaredParams !== null) {
+    if (typeof declaredParams !== 'object' || Array.isArray(declaredParams)) {
+      errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#params`, fix: { field: 'params', action: 'params is a map: name -> {type, default?, required?}' } }));
+    } else {
+      for (const [name, spec] of Object.entries(declaredParams)) {
+        const where = `${file}#params.${name}`;
+        if (!PARAM_NAME_RE.test(name)) {
+          errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: where, fix: { field: 'params', action: 'a param name is 1-64 chars: a-z 0-9 _ - , starting with a letter', got: name } }));
+        }
+        if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+          errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: where, fix: { field: 'params', action: 'a param declares {type: string|number|boolean, default?, required?}', got: spec ?? null } }));
+          continue;
+        }
+        const type = spec.type ?? 'string';
+        if (!PARAM_TYPES.includes(type)) {
+          errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.type`, fix: { field: 'params.type', use: PARAM_TYPES, got: type } }));
+        }
+        if (spec.required !== undefined && typeof spec.required !== 'boolean') {
+          errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.required`, fix: { field: 'params.required', action: 'required is true or false' } }));
+        }
+        if (!coerceDefault(spec).ok) {
+          errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.default`, fix: { field: 'params.default', action: `the default does not match type ${type}`, got: spec.default } }));
+        }
+      }
+    }
+  }
+  const declaredNames = declaredParams && typeof declaredParams === 'object' && !Array.isArray(declaredParams) ? Object.keys(declaredParams) : [];
+  for (const n of nodes) {
+    if (!n || typeof n !== 'object') continue;
+    // Node-level timeout (#28): a positive integer, overriding the run-level one.
+    const t = n.runtime && n.runtime.timeout_s;
+    if (t !== undefined && (!Number.isInteger(t) || t <= 0)) {
+      errors.push(code('E_INVALID_ARGS', { locatable: false, path: `${file}#${n.id}.runtime.timeout_s`, ids: [n.id], fix: { action: 'node.runtime.timeout_s is a positive integer number of seconds', got: t } }));
+    }
+    // Templates: `{{params.x}}` in `with` must name a declared param (flow-level
+    // templates are checked below through the same rule).
+    for (const leaf of stringLeaves(n.with)) {
+      for (const name of templateRefs(leaf.value)) {
+        if (!declaredNames.includes(name)) {
+          errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${n.id}.with.${leaf.path}`, ids: [n.id], fix: { ref: `params.${name}`, refKind: 'param', available: declaredNames } }));
+        }
+      }
+    }
+  }
+  // Any other `{{params.x}}` in the flow document (outside `nodes[].with[].env`,
+  // where only `cred://` is allowed) must name a declared param too.
+  for (const leaf of stringLeaves({ ...flow, nodes: undefined })) {
+    for (const name of templateRefs(leaf.value)) {
+      if (!declaredNames.includes(name)) {
+        errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${leaf.path}`, ids: [], fix: { ref: `params.${name}`, refKind: 'param', available: declaredNames } }));
+      }
+    }
+  }
   // E_LIMIT_UNBOUNDED is produced by the runtime only (ca9e717d): the validator
   // output never carries it.
 
