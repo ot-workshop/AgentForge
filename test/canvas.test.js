@@ -9,7 +9,7 @@ import { parseYaml } from '../src/yamlish.js';
 import { createServer } from '../src/serve.js';
 import { scanBlocks, MAX_VALIDATE_BYTES } from '../src/canvas-api.js';
 import { parseFlow, exportFlow, semantics, emptyFlow, parseSubset } from '../ui/flow-yaml.js';
-import { buildSamples, buildBlocks } from '../tools/canvas-sync.mjs';
+import { buildSamples, buildBlocks, buildSchemaModule } from '../tools/canvas-sync.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const FORGE = path.join(ROOT, 'bin', 'forge.js');
@@ -322,4 +322,33 @@ test('#32 the canvas page imports the schema-generated panels and the server ser
     const panel = await request(port, { p: '/ui/canvas-panel.js' });
     assert.match(panel.body, /from '\.\/canvas-form\.js'/, 'the panel module takes its form model from canvas-form.js');
   });
+});
+
+test('#32 every module the canvas page imports is served under /ui (no ../ imports can 404)', async () => {
+  // Walk the ES module graph from /ui/canvas.js exactly as a browser would resolve it:
+  // a static import of '../src/x.js' becomes '/src/x.js' (not under /ui) — the page
+  // then cannot run at all. Each reachable relative import must resolve and be 200.
+  const seen = new Set();
+  const walk = async (port, url, from) => {
+    if (seen.has(url)) return;
+    seen.add(url);
+    const res = await request(port, { p: url.split('?')[0] });
+    assert.equal(res.status, 200, `${url} (imported by ${from})`);
+    if (!/javascript/.test(res.headers['content-type'] ?? '')) return;
+    const base = new URL(url, 'http://x/');
+    for (const m of res.body.matchAll(/(?:^|\n)\s*import\s+(?:[^'"]*\s+from\s+)?['"]([^'"]+)['"]/g)) {
+      const target = new URL(m[1], base).pathname;
+      await walk(port, target, url);
+    }
+  };
+  await withServer(async (port) => {
+    await walk(port, '/ui/canvas.js', '(test)');
+    for (const must of ['/ui/canvas-form.js', '/ui/canvas-panel.js', '/ui/canvas-live.js', '/ui/flow-yaml.js', '/ui/flow-schema.js']) {
+      assert.ok(seen.has(must), `${must} is reachable from the page`);
+    }
+  });
+});
+
+test('#32 ui/flow-schema.js is the generated copy of src/flow-schema.js', () => {
+  assert.equal(read('ui/flow-schema.js'), buildSchemaModule(), 'regenerate with node tools/canvas-sync.mjs');
 });

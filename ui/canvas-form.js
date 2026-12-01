@@ -10,7 +10,9 @@
 //   fieldValue(obj, name) / setField(obj, name, value) — a value round trip that
 //                       keeps every unknown key of the object (extraFields()).
 //   summary(kind, value) — one line for the records page (outputs, judge rule…).
-import { FLOW_SCHEMA, nodeFields, resolvedFields } from '../src/flow-schema.js';
+// The browser's copy, generated from src/flow-schema.js (tools/canvas-sync.mjs):
+// every import the page makes must stay under /ui/ or the server answers 404.
+import { FLOW_SCHEMA, nodeFields, resolvedFields } from './flow-schema.js';
 
 // A node's kind (#31's rule): `type` when it is one of ours, else agent.
 export function nodeKind(node) {
