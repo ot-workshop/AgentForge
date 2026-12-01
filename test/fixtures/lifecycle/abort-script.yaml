@@ -1,0 +1,11 @@
+# #39 script 轮询 ABORT：一个很长的 script 节点，人中止后它应当被杀、stage.end 记 aborted。
+id: abort-script
+version: 1
+entry: long
+nodes:
+  - id: long
+    type: script
+    run: node $PROJECT/tools/test-scripts/loop-until-abort.mjs
+    outputs:
+      done: { type: json }
+edges: []

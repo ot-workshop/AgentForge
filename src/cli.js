@@ -288,6 +288,8 @@ export async function main(argv = process.argv.slice(2)) {
           // #28: --param k=v (repeatable). Names/types are checked against the
           // flow's declarations in runLinear, before anything is written.
           params: paramPairs(rawArgv),
+          // #39: `forge run` is a person's start; the scheduler passes its own record.
+          trigger: { type: 'manual', at: new Date().toISOString() },
           stageTimeoutS: stageTimeout,
           openedBy: by ? { name: by, goal, acceptance } : null,
           flowPath,

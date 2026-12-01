@@ -1,0 +1,27 @@
+# #39 `on: always` 收尾边：`check` 无论成败都走到 `report`（fall-through，不是强制出口）。
+id: always-edge
+version: 1
+entry: check
+nodes:
+  - id: check
+    type: judge
+    test: { from: stage.iteration, gte: 99 }
+  - id: report
+    type: script
+    run: node $PROJECT/tools/test-scripts/note.mjs
+    outputs:
+      note: { type: json }
+  - id: done
+    type: script
+    run: node $PROJECT/tools/test-scripts/note.mjs
+    outputs:
+      note: { type: json }
+edges:
+  - from: check
+    to: done
+    on: { status: pass }
+  - from: check
+    to: report
+    on: { always: true }
+  - from: report
+    to: done

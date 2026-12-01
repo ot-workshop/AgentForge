@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { structuredError } from '../errors.js';
 import { buildRuntimePrompt } from './prefix.js';
+import { parseYaml } from '../yamlish.js';
 
 export const DEFAULT_TIMEOUT_S = 120;
 
@@ -65,7 +66,7 @@ export function buildPrompt(task) {
   ].join('\n');
 }
 
-export function buildSubmit({ reply, planPath, planText, runtime, startedAt }) {
+export function buildSubmit({ reply, planPath, planText, runtime, startedAt, extras = {} }) {
   const evidence = [{ check: 'plan-written', cmd: `test -s ${planPath}`, exit: planText.length ? 0 : 1 }];
   return {
     v: 1,
@@ -74,8 +75,50 @@ export function buildSubmit({ reply, planPath, planText, runtime, startedAt }) {
     summary: (reply || `design plan written to ${planPath}`).slice(0, 2000),
     evidence,
     ...(planText.length ? {} : { next_hint: 'the runtime did not write plan.md' }),
+    // #37: a node whose product is structured (a plan, a digest) declares its
+    // outputs on a line of its own; the same line may carry `memory_writes`.
+    ...(extras.outputs !== undefined ? { outputs: extras.outputs } : {}),
+    ...(extras.memory_writes !== undefined ? { memory_writes: extras.memory_writes } : {}),
     runtime: { name: runtime.name, version: runtime.version, duration_ms: Date.now() - startedAt },
   };
+}
+
+// An agent node whose block declares structured outputs (#37: a plan, a digest) is
+// told so in its own turn: the last line of the reply must be one JSON object with
+// an `outputs` map (and may carry `memory_writes`). Executor dialect, so this lives
+// next to the prompt wiring rather than in the flow validator.
+export function structuredOutputContract(task) {
+  const stage = task?.stage;
+  const node = (task?.doc?.nodes ?? []).find((n) => n.id === stage);
+  const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(node?.uses ?? ''));
+  if (!m) return null;
+  const blockFile = path.join(task.project_dir ?? process.cwd(), 'blocks', m[1], `v${m[2]}.yaml`);
+  const out = {};
+  try {
+    const block = parseYaml(fs.readFileSync(blockFile, 'utf8'), blockFile);
+    for (const [k, v] of Object.entries(block?.outputs ?? {})) if (v?.type === 'json') out[k] = 'json';
+  } catch {
+    return null;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+// The runtime's structured product (if any): the LAST line of its reply that is one
+// JSON object with an `outputs` (or `memory_writes`) map. Free text around it stays
+// text; a line that is JSON but the wrong shape is simply not a product line.
+export function productLine(reply) {
+  const lines = String(reply ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    if (!l.startsWith('{') || !l.endsWith('}')) continue;
+    let doc;
+    try { doc = JSON.parse(l); } catch { continue; }
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
+    if (doc.outputs !== undefined && (typeof doc.outputs !== 'object' || doc.outputs === null || Array.isArray(doc.outputs))) continue;
+    if (doc.memory_writes !== undefined && !Array.isArray(doc.memory_writes)) continue;
+    if (doc.outputs !== undefined || doc.memory_writes !== undefined) return doc;
+  }
+  return null;
 }
 
 // Validate a Submit that came from a real runtime against the same rules the
@@ -421,7 +464,20 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
           finished_at: endsAt,
         }));
       }
-      const submit = buildSubmit({ reply, planPath, planText, runtime: { name: 'opencode', version }, startedAt });
+      const extras = productLine(reply) ?? {};
+      if (structuredOutputContract(task)) {
+        // The block declares structured outputs: a reply without the product line
+        // is not a deliverable, however good the plan.md is.
+        if (!extras.outputs) {
+          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: 'end the reply with one JSON line {"outputs": {...}} carrying this node\'s declared outputs', outputs: structuredOutputContract(task), detail }));
+        }
+        const want = structuredOutputContract(task);
+        const missing = Object.keys(want).filter((k) => extras.outputs[k] === undefined);
+        if (missing.length) {
+          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: 'the product line names every declared output', missing, outputs: want, detail }));
+        }
+      }
+      const submit = buildSubmit({ reply, planPath, planText, runtime: { name: 'opencode', version }, startedAt, extras });
       resolve(submit);
     });
     child.stdin.on('error', () => { /* the child may exit before reading its input */ });

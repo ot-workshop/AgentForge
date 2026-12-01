@@ -215,3 +215,16 @@ Sub-pipeline node (`type: pipeline`, #流水线:#36; **new names, separate doc:
   ended without `status: ok`. The parent's `stage.end(failed)` carries it, `fix`
   names the child `run_id` and the child's own failure code. An aborted child
   keeps `E_STAGE_ABORTED`, an exhausted loop keeps `E_LIMIT_UNBOUNDED`.
+
+Triggers / finally / retry (#流水线:#39; the behaviour is in `docs/triggers-and-finally.md`):
+
+- No new error code. A bad `triggers` entry (unknown `type`, a cron outside the
+  supported subset, `cron` on a non-schedule trigger, a param the flow does not
+  declare or one holding `{{…}}` / `cred://`) is `E_SCHEMA_INVALID` (or
+  `E_UNKNOWN_REF` for the undeclared param) from `validate` and from `run`.
+  A bad `retry` (`{count: 0..10, backoff_s?: 0..300}`) is `E_SCHEMA_INVALID`.
+  A bad `on: {always: true}` (other keys, or `status` next to `always`) is
+  `E_CONTRACT_MISMATCH`.
+- A finally node's own failure keeps its own code on its `stage.end` and is listed
+  in `run.end.payload.finallyErrors` as `{stage, code}`; the run's status is the
+  one the real turn ended with, unchanged.

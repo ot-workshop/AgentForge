@@ -7,6 +7,8 @@ import { parseYaml } from './yamlish.js';
 import { loadRole, responsibilityOf, mergePermissions } from './roles.js';
 import { isPlainNode, checkPlainNode } from './plain.js';
 import { checkPipelineNode } from './pipeline.js';
+import { checkNodeRetry } from './plain.js';
+import { parseCron, TRIGGER_TYPES } from './triggers.js';
 import { checkConnector, checkCallNode, connectorFile, connectorNames } from './connectors.js';
 import { PARAM_NAME_RE, PARAM_TYPES, coerceDefault, templateRefs, stringLeaves } from './params.js';
 
@@ -163,8 +165,14 @@ function onError(file, e) {
   if (typeof on !== 'object' || Array.isArray(on)) {
     return code('E_CONTRACT_MISMATCH', { path: where, ids, fix: { edge: e.id ?? null, on: on ?? null, expected: '{from, status[, check]}' } });
   }
-  if (!['pass', 'fail', 'error'].includes(on.status)) {
-    return code('E_CONTRACT_MISMATCH', { path: where, ids, fix: { edge: e.id ?? null, field: 'status', expected: 'pass | fail | error', actual: on.status ?? null } });
+  // #39: `on: {always: true}` (or `on: always`) is a fall-through edge: the walk
+  // takes it only when no pass/fail/error edge matched.
+  const always = on.always === true || on.status === 'always';
+  if (!always && !['pass', 'fail', 'error'].includes(on.status)) {
+    return code('E_CONTRACT_MISMATCH', { path: where, ids, fix: { edge: e.id ?? null, field: 'status', expected: 'pass | fail | error | always', actual: on.status ?? null } });
+  }
+  if (always && (on.always === true ? Object.keys(on).some((k) => k !== 'always') : Object.keys(on).length > 1)) {
+    return code('E_CONTRACT_MISMATCH', { path: where, ids, fix: { edge: e.id ?? null, field: 'always', expected: '{always: true} (nothing else on this edge)', actual: on } });
   }
   if (on.from !== undefined && !/^(check\.(result|status)|input\.|\{\{)/.test(String(on.from))) {
     return code('E_CONTRACT_MISMATCH', { path: where, ids, fix: { edge: e.id ?? null, field: 'from', expected: 'check.result | check.status | input.*', actual: String(on.from) } });
@@ -270,7 +278,14 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
     const cur = stack.pop();
     for (const t of out.get(cur) ?? []) if (!seen.has(t)) { seen.add(t); stack.push(t); }
   }
-  for (const n of nodes) if (!seen.has(n.id)) errors.push(code('E_UNREACHABLE', { path: `${file}#${n.id}`, ids: [n.id], fix: { nodeId: n.id } }));
+  // #39: a `finally: true` node runs on the way out even with no outgoing edge; it
+  // is reachable if any edge targets it (an `on: always` edge always is) or if it
+  // is the run's only kind of exit. A node nothing can reach is still reported.
+  const finallyIds = new Set(nodes.filter((n) => n?.finally === true).map((n) => n.id));
+  for (const n of nodes) {
+    if (seen.has(n.id) || finallyIds.has(n.id)) continue;
+    errors.push(code('E_UNREACHABLE', { path: `${file}#${n.id}`, ids: [n.id], fix: { nodeId: n.id } }));
+  }
   // exit
   if (!nodes.some((n) => (out.get(n.id) ?? []).length === 0)) errors.push(code('E_MISSING_EXIT', { locatable: false, path: file, fix: { action: 'add-terminal-node' } }));
 
@@ -643,12 +658,49 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
       }
     }
   }
+  // #39: flow-level `triggers` — the server may start this flow on its own. The
+  // cron is read by src/triggers.js (5 fields, no names, no macros); params must be
+  // declared by the flow, typed, and free of templates and cred:// references.
+  if (flow.triggers !== undefined) {
+    if (!Array.isArray(flow.triggers)) {
+      errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#triggers`, fix: { field: 'triggers', action: 'triggers is a list of {type, cron?, params?}' } }));
+    } else {
+      flow.triggers.forEach((t, i) => {
+        const where = `${file}#triggers.${i}`;
+        if (!t || typeof t !== 'object' || Array.isArray(t)) {
+          errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: where, fix: { field: 'triggers', action: 'each trigger is {type, cron?, params?}' } }));
+          return;
+        }
+        for (const k of Object.keys(t)) if (!['type', 'cron', 'params'].includes(k)) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.${k}`, fix: { field: `triggers.${k}`, action: 'a trigger has type, and (for schedule) cron and params' } }));
+        if (!TRIGGER_TYPES.includes(t.type)) {
+          errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.type`, fix: { field: 'type', use: TRIGGER_TYPES, got: t.type ?? null } }));
+        } else if (t.type === 'schedule') {
+          const c = parseCron(t.cron);
+          if (!c.ok) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.cron`, fix: { field: 'cron', action: c.reason, got: t.cron ?? null } }));
+        } else if (t.cron !== undefined) {
+          errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.cron`, fix: { field: 'cron', action: `only a schedule trigger has cron (type is ${t.type})` } }));
+        }
+        if (t.params !== undefined) {
+          const decl = flow.params && typeof flow.params === 'object' && !Array.isArray(flow.params) ? flow.params : {};
+          if (!t.params || typeof t.params !== 'object' || Array.isArray(t.params)) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.params`, fix: { field: 'params', action: 'trigger params is a map name -> value' } }));
+          else for (const [k, v] of Object.entries(t.params)) {
+            if (!Object.hasOwn(decl, k)) errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${where}.params.${k}`, ids: [], fix: { ref: k, refKind: 'param', available: Object.keys(decl) } }));
+            if (typeof v === 'string' && (v.includes('{{') || v.includes('cred://'))) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.params.${k}`, fix: { field: `triggers.params.${k}`, action: 'a trigger param is a literal value (no template, no credential reference)' } }));
+          }
+        }
+      });
+    }
+  }
   // #30: every connector file this project ships must declare itself correctly.
   for (const name of connectorNames(projectRoot)) {
     const cf = connectorFile(projectRoot, name);
     let decl = null;
     try { decl = parseYaml(fs.readFileSync(cf, 'utf8'), cf); } catch { errors.push(code('E_SCHEMA_INVALID', { path: `connectors/${name}.yaml`, ids: [], fix: { action: 'a connector file is valid YAML', connector: name } })); continue; }
     for (const p of checkConnector(decl)) errors.push(code('E_SCHEMA_INVALID', { path: `connectors/${name}.yaml#${p.field}`, ids: [], fix: { ...p, connector: name } }));
+  }
+  // #39: `retry` is a node field like any other — the same rules on every kind.
+  for (const n of nodes) {
+    if (n?.retry !== undefined) for (const p of checkNodeRetry(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
   }
   // #29: a plain node's own fields (script: run/inputs/outputs; judge: test), and
   // an agent node must still name a block that exists.

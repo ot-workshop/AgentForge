@@ -11,6 +11,7 @@ import { snapshot, project } from './project.js';
 import { structuredError } from './errors.js';
 import { scanBlocks, validateText, readBody, MAX_VALIDATE_BYTES } from './canvas-api.js';
 import { runLinear } from './run.js';
+import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './triggers.js';
 import { validateFlow } from './validate.js';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -107,8 +108,48 @@ export function pipelineAsyncOpen(snap, events) {
   return false;
 }
 
-export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined }) {
-  return http.createServer((req, res) => {
+// #39: the server's clock for `schedule` triggers. Each matching minute starts ONE
+// run per flow (a live run of that flow, or a start already made in this minute,
+// holds the next one back), the start is a plain `runLinear` call (no second
+// execution path) and it is recorded as `run.start.payload.trigger`. The minute a
+// flow last fired is kept in `.forge/schedule/<id>.last`, so a restart neither
+// repeats it nor makes up the minutes it was down for.
+export function startScheduler({ rootDir, now = () => Date.now(), startRun = runLinear, log = () => {} }) {
+  const seen = new Set(); // "<flow id>@<minute>" this process already started
+  let lastMinute = Math.floor(now() / 60000);
+  const busy = new Set();
+  return async function tick() {
+    const at = now();
+    const minute = Math.floor(at / 60000);
+    const flows = scheduledFlows(rootDir).map((f) => ({ ...f, lastFired: readLastFired(rootDir, f.id) ?? 0 }));
+    // A restart does not make up a minute it was down for: the clock starts at the
+    // tick this process first saw, and only later minutes may match.
+    // The first tick of this process only marks the minute: whatever matched earlier
+    // was missed while it was down, and is not made up.
+    const { starts } = dueStarts({ flows, now: at, lastTick: lastMinute, firedThisMinute: new Set(), open: busy });
+    lastMinute = Math.max(minute, lastMinute);
+    const fired = [];
+    for (const st of starts) {
+      if (busy.has(st.id) || seen.has(`${st.id}@${minute}`)) continue;
+      seen.add(`${st.id}@${minute}`);
+      writeLastFired(rootDir, st.id, st.at);
+      busy.add(st.id);
+      const iso = new Date(st.at).toISOString();
+      const flowBase = path.basename(st.flow).replace(/\.ya?ml$/, '');
+      const runId = `${flowBase}-${iso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
+      log(`schedule ${st.flow} (${st.cron}) -> run ${runId}`);
+      fired.push(runId);
+      Promise.resolve()
+        .then(() => startRun({ rootDir, flowPath: path.join(rootDir, st.flow), fake: process.env.FORGE_FAKE ?? null, runId, params: st.params, trigger: { type: 'schedule', cron: st.cron, at: iso } }))
+        .catch((e) => log(`schedule ${st.flow} failed: ${e?.message ?? e}`))
+        .finally(() => busy.delete(st.id));
+    }
+    return { minute, starts: fired };
+  };
+}
+
+export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined }) {
+  const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/healthz') {
       const runs = loadAllRuns(rootDir).map((r) => r.id);
@@ -193,6 +234,17 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     // /snapshot and /events above are evaluated exactly as before.
     if (!canvasRoute(req, res, url, { rootDir, uiDir })) sendJson(res, 404, { error: 'not found' });
   });
+  // #39: a `schedule` trigger is served by the same process, on a one-minute tick
+  // (the tick itself is injectable, so a test advances a clock instead of waiting).
+  if (scheduler !== false) {
+    const opts = scheduler && typeof scheduler === 'object' ? scheduler : {};
+    const tick = startScheduler({ rootDir, ...opts });
+    const timer = setInterval(() => { tick().catch(() => {}); }, 20000);
+    timer.unref?.();
+    server.on('close', () => clearInterval(timer));
+    server.schedulerTick = tick;
+  }
+  return server;
 }
 
 // ---- run records page (#流水线:#16) --------------------------------------------
