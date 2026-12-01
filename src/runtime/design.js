@@ -289,7 +289,12 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
   binary = process.env.FORGE_RUNTIME_BIN || task.executor || binary;
   const version = await readRuntimeVersion(binary, runDir);
   // #26: one fixed prefix per executor, then the variable part.
-  const prompt = buildRuntimePrompt({ rootDir: process.cwd(), executor: task.executor ?? 'opencode', task }) ?? task.prompt ?? buildPrompt(task);
+  // prompts/<executor>.md lives in the PROJECT, not in the node's cwd: the
+  // orchestrator fills the prompt into the task book (`task.prompt`); fall back to
+  // the project it names, then to buildPrompt.
+  const prompt = task.prompt
+    ?? buildRuntimePrompt({ rootDir: task.project_dir ?? process.cwd(), executor: task.executor ?? 'opencode', task })
+    ?? buildPrompt(task);
   const fail = (code, fix) => {
     const err = structuredError({ code, severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix });
     err.exitCode = 3;
