@@ -1049,65 +1049,108 @@ export function m3_entryCount(repo, { reds: withReds = WITH_REDS } = {}) {
 
 export function v5_humanEnds(repo) {
   const id = `${V}.5 人只在两端`;
-  const standard = 'forge run 自己绝不产生 human 事件，manifest 里没有任何「已验收」字段';
+  const standard = '人只在两端：开跑时人给目标和验收标准（run.start actor=human），验收时人出面（gate.decision actor=human）；agent 代写即拒；forge run 自己绝不产生 human 事件，manifest 里没有任何「已验收」字段';
   const scratch = tempDir('af-v5-');
   try {
     copyDir(repo, scratch);
     fs.rmSync(path.join(scratch, '.forge'), { recursive: true, force: true });
-    const r = node(path.join(scratch, 'bin', 'forge.js'), ['run', '--run', 'v5-1', '--flow', 'flows/main.yaml'], { cwd: scratch, env: { FORGE_ROOT: scratch }, timeoutMs: RUN_TIMEOUT_MS });
-    const runDir = path.join(scratch, '.forge', 'runs', 'v5-1');
-    const evFile = path.join(runDir, 'events.jsonl');
-    const events = r.code === 0 && fs.existsSync(evFile) ? readJsonl(evFile) : [];
-    const humanEvents = events.filter((e) => e.actor?.kind === 'human' || /accept/i.test(String(e.type ?? '')));
-    const manifest = fs.existsSync(path.join(runDir, 'manifest.json')) ? JSON.parse(fs.readFileSync(path.join(runDir, 'manifest.json'), 'utf8')) : {};
-    const acceptedKeys = Object.keys(manifest).filter((k) => /accept|verified/i.test(k));
-    // ② 代码路径：src/ 里不得有写 human 事件或 accept 事件的构造。
+    const cli = (args, env = {}) => node(path.join(scratch, 'bin', 'forge.js'), args, { cwd: scratch, env: { FORGE_ROOT: scratch, ...env }, timeoutMs: RUN_TIMEOUT_MS });
+    const runDirOf = (runId) => path.join(scratch, '.forge', 'runs', runId);
+    const eventsOf = (runId) => { const f = path.join(runDirOf(runId), 'events.jsonl'); return fs.existsSync(f) ? readJsonl(f) : []; };
+    const manifestOf = (runId) => { const f = path.join(runDirOf(runId), 'manifest.json'); return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {}; };
+    const humanOf = (events) => events.filter((e) => e.actor?.kind === 'human' || /accept/i.test(String(e.type ?? '')));
+    const acceptedKeysOf = (m) => Object.keys(m).filter((k) => /accept|verified/i.test(k));
+    const checks = [];
+    const check = (what, ok, raw, cmd) => checks.push({ what, ok: Boolean(ok), raw, cmd });
+
+    // ① A run nobody opened: no human event, no acceptance key on the manifest.
+    const plain = cli(['run', '--run', 'v5-1', '--flow', 'flows/main.yaml']);
+    const plainEvents = eventsOf('v5-1');
+    check('1 普通 run：事件流里没有 human 事件', plain.code === 0 && plainEvents.length > 0 && humanOf(plainEvents).length === 0, `rc=${plain.code} events=${plainEvents.length} human=${humanOf(plainEvents).length}`, 'run --run v5-1 --flow flows/main.yaml');
+    check('1 manifest 里没有「已验收」字段', acceptedKeysOf(manifestOf('v5-1')).length === 0, `keys=${acceptedKeysOf(manifestOf('v5-1')).join(',') || 'none'}`, 'scan manifest.json: keys ~ /accept|verified/');
+
+    // ② A person opens a run: run.start carries the human actor, the goal and the criteria.
+    const opened = cli(['run', '--run', 'v5-2', '--flow', 'flows/main.yaml', '--by', 'shangxinha', '--goal', 'ship it', '--acceptance', 'docs/accept.md#A1']);
+    const openedStart = eventsOf('v5-2')[0];
+    check('2 人开启：run.start.actor.kind=human，payload 带 goal 与 acceptance', opened.code === 0 && openedStart?.type === 'run.start' && openedStart.actor?.kind === 'human' && openedStart.actor.name === 'shangxinha' && openedStart.payload?.goal === 'ship it' && openedStart.payload?.acceptance === 'docs/accept.md#A1', `rc=${opened.code} actor=${JSON.stringify(openedStart?.actor)} goal=${openedStart?.payload?.goal} acceptance=${openedStart?.payload?.acceptance}`, 'run --run v5-2 --by shangxinha --goal ship it --acceptance docs/accept.md#A1');
+    const onlyOpenHuman = eventsOf('v5-2').filter((e) => e.actor?.kind === 'human').length === 1 && eventsOf('v5-2')[0].actor?.kind === 'human';
+    check('2 开启之后，人没有再出现：run 自己跑完，human 事件只有 run.start 这一条', onlyOpenHuman && !eventsOf('v5-2').some((e) => e.type === 'gate.decision'), `human=${eventsOf('v5-2').filter((e) => e.actor?.kind === 'human').map((e) => e.type).join(',') || 'none'} gate=${eventsOf('v5-2').filter((e) => e.type === 'gate.decision').length}`, 'scan v5-2 events.jsonl');
+
+    // ③ The same person accepts: one gate.decision with a human actor, right after the last stage.end.
+    const accepted = cli(['accept', 'v5-2', '--by', 'shangxinha', '--decision', 'pass', '--criteria', 'docs/accept.md#A1']);
+    const accEvents = eventsOf('v5-2');
+    const gate = accEvents.at(-1);
+    const lastEndIdx = accEvents.findLastIndex((e) => e.type === 'stage.end');
+    check('3 人验收：gate.decision(actor=human, decision, criteriaRef) 紧跟最后一个 stage.end', accepted.code === 0 && gate?.type === 'gate.decision' && gate.actor?.kind === 'human' && gate.actor.name === 'shangxinha' && gate.payload?.decision === 'pass' && gate.payload?.criteriaRef === 'docs/accept.md#A1' && lastEndIdx > 0 && accEvents.slice(lastEndIdx + 1, -1).every((e) => e.type === 'run.end') && gate.stage === accEvents[lastEndIdx].stage, `rc=${accepted.code} gate=${JSON.stringify(gate?.actor)} decision=${gate?.payload?.decision} ref=${gate?.payload?.criteriaRef} stage=${gate?.stage}`, 'accept v5-2 --by shangxinha --decision pass --criteria docs/accept.md#A1');
+
+    // ④ The refusals: no criteria registered, a foreign ref, an agent writing the verdict.
+    const noCriteria = cli(['accept', 'v5-1', '--by', 'shangxinha', '--decision', 'pass', '--criteria', 'docs/accept.md#A1']);
+    check('4a 没登记验收标准的 run 不能被验收（E_GATE_NO_CRITERIA，什么都不写）', noCriteria.code === 1 && /E_GATE_NO_CRITERIA/.test(noCriteria.stdout + noCriteria.stderr) && !eventsOf('v5-1').some((e) => e.type === 'gate.decision'), `rc=${noCriteria.code} ${rawLine(noCriteria.stdout + noCriteria.stderr)}`, 'accept v5-1 --by shangxinha --decision pass --criteria docs/accept.md#A1');
+    const foreignRef = cli(['accept', 'v5-2', '--by', 'shangxinha', '--decision', 'pass', '--criteria', 'docs/accept.md#OTHER']);
+    check('4b 引用的不是登记的那条 → 拒（自说自话不算）', foreignRef.code === 1 && /E_INVALID_ARGS/.test(foreignRef.stdout + foreignRef.stderr) && eventsOf('v5-2').filter((e) => e.type === 'gate.decision').length === 1, `rc=${foreignRef.code} ${rawLine(foreignRef.stdout + foreignRef.stderr)} gates=${eventsOf('v5-2').filter((e) => e.type === 'gate.decision').length}`, 'accept v5-2 --criteria docs/accept.md#OTHER');
+    const forgedFile = path.join(scratch, 'forged.jsonl');
+    fs.writeFileSync(forgedFile, JSON.stringify({ run_id: 'v5-2', stage: 'verify', actor: { kind: 'agent', name: '员工三号' }, type: 'gate.decision', payload: { decision: 'pass', by: '员工三号', criteriaRef: 'docs/accept.md#A1' } }) + '\n');
+    const forged = cli(['append', '--run', 'v5-2', '--event-file', forgedFile]);
+    check('4c agent 经 forge append 代写 gate.decision → E_GATE_NOT_HUMAN，链里没有第二条', forged.code === 1 && /E_GATE_NOT_HUMAN/.test(forged.stdout + forged.stderr) && eventsOf('v5-2').filter((e) => e.type === 'gate.decision').length === 1, `rc=${forged.code} ${rawLine(forged.stdout + forged.stderr)} gates=${eventsOf('v5-2').filter((e) => e.type === 'gate.decision').length}`, 'append --run v5-2 (gate.decision actor=agent)');
+
+    // ⑤ Code paths: a human actor may be constructed only for run.start (a person
+    // opening) or gate.decision (a person accepting); no other accept-type event.
     const srcDir = path.join(repo, 'src');
     const offenders = [];
+    const humanSites = [];
     for (const f of fs.readdirSync(srcDir).filter((x) => x.endsWith('.js'))) {
-      const text = fs.readFileSync(path.join(srcDir, f), 'utf8');
-      const lines = text.split('\n');
+      const lines = fs.readFileSync(path.join(srcDir, f), 'utf8').split('\n');
       lines.forEach((l, i) => {
-        // Only an *event constructor* counts. `ref.drift` carries `acceptedBy: 'flag'`
-        // (the --allow-drift record), which is not an acceptance of the run, so a
-        // line is an offender only when it builds an event object with kind:"human"
-        // or a `type` whose value ends in `accept`.
-        const buildsEvent = /\b(type|append|writer\.append)\b/.test(l);
-        const humanActor = /kind:\s*['"]human['"]/.test(l);
-        const acceptType = /\btype:\s*['"][^'"]*accept[^'"]*['"]/i.test(l);
-        if (humanActor || (buildsEvent && acceptType)) offenders.push(`src/${f}:${i + 1}: ${l.trim().slice(0, 80)}`);
+        if (/kind:\s*['"]human['"]/.test(l)) {
+          const ctx = lines.slice(i, i + 6).join('\n');
+          const type = /type:\s*['"]([a-z.]+)['"]/.exec(ctx)?.[1] ?? null;
+          humanSites.push(`src/${f}:${i + 1}->${type}`);
+          if (type !== 'run.start' && type !== 'gate.decision') offenders.push(`src/${f}:${i + 1}: kind:"human" on ${type ?? 'an event with no type in sight'}`);
+        }
+        // any other event type that smells like acceptance is a second door
+        if (/\b(type|append|writer\.append)\b/.test(l) && /\btype:\s*['"][^'"]*accept[^'"]*['"]/i.test(l)) offenders.push(`src/${f}:${i + 1}: ${l.trim().slice(0, 80)}`);
       });
     }
-    // 反例：把一条 human 事件塞进事件流，第①条必须能看出来（否则它是空转）。
-    let redOk = false;
-    if (events.length) {
-      const withHuman = [...events.slice(0, 2), { ...events[1], seq: 3, type: 'run.accept', actor: { kind: 'human', name: 'probe' } }, ...events.slice(2).map((e) => ({ ...e }))];
-      const seen = withHuman.filter((e) => e.actor?.kind === 'human' || /accept/i.test(String(e.type ?? '')));
-      redOk = seen.length > 0;
+    check('5 src/ 里 kind:"human" 只出现在 run.start / gate.decision 两个构造里', offenders.length === 0 && humanSites.length === 2, `sites=${humanSites.join(',') || 'none'} offenders=${offenders.join(',') || 'none'}`, 'scan src/*.js: kind:"human" -> the event type must be run.start or gate.decision');
+    const manifestStillClean = acceptedKeysOf(manifestOf('v5-2')).length === 0;
+    check('5 验收写进事件流，不写进 manifest', manifestStillClean, `keys=${acceptedKeysOf(manifestOf('v5-2')).join(',') || 'none'}`, 'scan v5-2 manifest.json after accept');
+
+    const failed = checks.filter((c) => !c.ok);
+    // The scanner must actually be able to see a planted offender (a human actor
+    // on a stage.end, and a run.accept type): both reds are run on a copy.
+    const probeDir = tempDir('af-v5-probe-');
+    let redStageEnd = 'fail';
+    let redAcceptType = 'fail';
+    try {
+      const scan = (text) => {
+        const lines = text.split('\n');
+        const found = [];
+        lines.forEach((l, i) => {
+          if (/kind:\s*['"]human['"]/.test(l)) {
+            const type = /type:\s*['"]([a-z.]+)['"]/.exec(lines.slice(i, i + 6).join('\n'))?.[1] ?? null;
+            if (type !== 'run.start' && type !== 'gate.decision') found.push(`${i + 1}:${type}`);
+          }
+          if (/\b(type|append|writer\.append)\b/.test(l) && /\btype:\s*['"][^'"]*accept[^'"]*['"]/i.test(l)) found.push(`${i + 1}:accept-type`);
+        });
+        return found;
+      };
+      redStageEnd = scan("writer.append({ type: 'stage.end', payload: { x: 1 }, actor: { kind: 'human', name: 'x' } });").length > 0 ? 'pass' : 'fail';
+      redAcceptType = scan("writer.append({ actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.accept' });").length > 0 ? 'pass' : 'fail';
+    } finally {
+      removeDir(probeDir);
     }
     const reds = [
-      row(`${id}.red`, '反例：注入一条 human/accept 事件后扫描必须命中', redOk ? 'pass' : 'fail', ['scan(events + injected run.accept)'], ''),
-      row(`${id}.red2`, '反例：把 src/ 放一个写 human 事件的构造后代码扫描必须命中', offendersSyntaxOk(repo) ? 'pass' : 'fail', ['scan(src/ for kind:\"human\" / type:\"…accept…\")'], ''),
+      row(`${id}.red`, '反例：把 kind:"human" 挂到 stage.end 上，第 5 条扫描必须命中', redStageEnd, ['scan(stage.end + kind:"human")'], ''),
+      row(`${id}.red2`, '反例：src/ 出现 run.accept 类型，扫描必须命中', redAcceptType, ['scan(type:"run.accept")'], ''),
     ];
-    const ok = r.code === 0 && events.length > 0 && humanEvents.length === 0 && acceptedKeys.length === 0 && offenders.length === 0 && redOk && offendersSyntaxOk(repo);
-    return row(id, standard, ok ? 'pass' : 'fail', [
-      `run --run v5-1 --flow flows/main.yaml → ${r.code}`,
-      'scan events.jsonl: actor.kind=human / type~accept',
-      'scan manifest.json: keys ~ /accept|verified/',
-      'scan src/*.js: kind:"human" / type:"…accept…"',
-    ], `events=${events.length} human=${humanEvents.length} manifest=${acceptedKeys.join(',') || 'none'} src=${offenders.join(',') || 'none'}`, {
-      reds: reds,
-      notes: '负向判据：正向那一半（人工验收命令 / run.accept 事件）等 #9 第 3 块落地再补；现在没有代码路径能自己宣布通过',
-    });
+    const ok = failed.length === 0 && reds.every((r) => r.status === 'pass');
+    if (ok) {
+      return row(id, standard, 'pass', checks.filter((c) => c.cmd).map((c) => c.cmd), checks.map((c) => `${c.what}: ${c.raw}`).join(' | '), { reds });
+    }
+    return row(id, standard, 'fail', failed.map((c) => c.cmd ?? c.what), failed.map((c) => `${c.what}: ${c.raw}`).join(' | '), { reds });
   } finally {
     removeDir(scratch);
   }
-}
-
-// The src/ scanner must actually be able to see a planted offender.
-function offendersSyntaxOk(repo) {
-  const sample = "writer.append({ actor: { kind: 'human', name: 'x' }, type: 'run.accept' });";
-  return /kind:\s*['"]human['"]/.test(sample) || /type:\s*['"][^'"]*accept[^'"]*['"]/i.test(sample);
 }
 
 // ---------------------------------------------------------------- H1/H2 交接前置

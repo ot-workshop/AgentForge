@@ -3,7 +3,7 @@ import path from 'node:path';
 import { verifyChain } from './eventlog.js';
 import { readEvents } from './eventlog.js';
 import { replayJsonl, snapshot } from './project.js';
-import { runLinear, runRerun, writeAbortRequest } from './run.js';
+import { runLinear, runRerun, writeAbortRequest, writeAccept } from './run.js';
 import { createServer } from './serve.js';
 import { validateFlow, validateP0, loadYamlFile } from './validate.js';
 import { appendEvents } from './append.js';
@@ -17,12 +17,18 @@ const USAGE = `forge <command> [options]
   snapshot --run <run_id>                    投影后的状态（JSON）
   verify --check-refs --run <run_id>         引用漂移检测（A7.2）
   append --run <run_id> --event-file <jsonl>  经锁与哈希链追加事件（A5.3）
+  accept <run_id> --by <name> --decision pass|fail --criteria <ref> [--note <text>]
+                                             人验收：记 gate.decision(actor=human)；run 必须是人开启的，
+                                             --criteria 必须就是开启时登记的 --acceptance
   abort --run <run_id> --by <name> [--reason <text>]
                                              人触发的中止：停一个正在跑的 run，落
                                              stage.end(failed,E_STAGE_ABORTED,stoppedBy) → run.end(aborted)
   serve [--port <n>]                          Live（/healthz /snapshot /events）
   validate <flow.yaml> [--json]          块按 FORGE_ROOT，否则流程文件所在仓库
   run --run <run_id> --flow <path> [--stage-timeout <s>] [--runtime design] [--max-runtime-calls <n>]
+                                             [--by <name> --goal <text> --acceptance <ref>]
+                                             （--by/--goal/--acceptance 三者一起给 = 人开启：run.start 记人、
+                                               目标与验收标准，之后才能 forge accept；
                                              （--stage-timeout：每个节点的墙钟上限秒数，默认 120；
                                                --runtime design：只有 design 阶段改用本机真运行时，
                                                会出网、会产生模型调用；不给就是原来的假执行器）
@@ -76,7 +82,7 @@ function flowProjectDir(absFlow) {
 
 function emitErrors(errors, json) {
   if (json) process.stdout.write(JSON.stringify({ errors }) + '\n');
-  else for (const e of errors) process.stderr.write(`${e.code}: ${e.path || ''}\n`);
+  else for (const e of errors) process.stderr.write(`${e.code}: ${e.path || ''}${e.fix?.action ? ` — ${e.fix.action}` : ''}\n`);
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -174,9 +180,17 @@ export async function main(argv = process.argv.slice(2)) {
             exitCode: 1,
           };
         }
+        // Node lifecycle §6: --by + --goal + --acceptance together open the run as a
+        // person; any one of them alone is a usage error (no half-opened run).
+        const by = opts.by === undefined ? null : opts.by === true ? null : String(opts.by);
+        const goal = opts.goal === undefined ? null : opts.goal === true ? null : String(opts.goal);
+        const acceptance = opts.acceptance === undefined ? null : opts.acceptance === true ? null : String(opts.acceptance);
+        const given = [by, goal, acceptance].filter((x) => x !== null).length;
+        if (given > 0 && given < 3) throw usageError('--by, --goal and --acceptance go together (a person opens a run with its acceptance criteria)');
         const res = await runLinear({
           rootDir: root(),
           stageTimeoutS: stageTimeout,
+          openedBy: by ? { name: by, goal, acceptance } : null,
           flowPath,
           fake: process.env.FORGE_FAKE ?? null,
           runId: opts.run && opts.run !== true ? String(opts.run) : undefined,
@@ -258,6 +272,27 @@ export async function main(argv = process.argv.slice(2)) {
         if (!res.ok) emitErrors(res.errors, json);
         else if (json) process.stdout.write(JSON.stringify({ ok: true }) + '\n');
         return res.ok ? 0 : 1;
+      }
+      case 'accept': {
+        // Node lifecycle §6: only the person accepts, against the criteria the
+        // run was opened with. `--by` is never filled in here.
+        // `forge accept <run_id>` takes the id positionally (node-lifecycle §6);
+        // `--run <id>` is accepted too, as on the other commands.
+        const runArg = opts._.length ? String(opts._[0]) : opts.run === undefined || opts.run === true ? null : String(opts.run);
+        if (!runArg) throw usageError('accept <run_id> (or --run <run_id>) required');
+        if (opts._.length > 1) throw usageError('accept takes one run id');
+        if (opts.by === undefined || opts.by === true) throw usageError('--by <name> required: who is accepting this run');
+        if (opts.decision === undefined || opts.decision === true) throw usageError('--decision pass|fail required');
+        if (opts.criteria === undefined || opts.criteria === true) throw usageError('--criteria <ref> required: the acceptance registered on run.start');
+        if (opts.note === true) throw usageError('--note needs text');
+        const res = writeAccept({ rootDir: root(), runId: runArg, name: String(opts.by), decision: String(opts.decision), criteriaRef: String(opts.criteria), note: opts.note === undefined ? '' : String(opts.note) });
+        if (res.error) {
+          emitErrors([res.error], json);
+          return res.exitCode;
+        }
+        if (json) process.stdout.write(JSON.stringify({ ok: true, run_id: res.runId, seq: res.seq }) + '\n');
+        else process.stdout.write(`accepted: run ${res.runId} seq ${res.seq}\n`);
+        return 0;
       }
       case 'abort': {
         // Node lifecycle §3: only a person stops a run, and says who. `--by` is

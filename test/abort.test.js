@@ -48,7 +48,8 @@ async function startRun(root, runId = 'r1') {
   // wait until the design stage has started AND the node has written its pids
   // (stage.start is written before the node is spawned, so pids can lag)
   const file = path.join(root, '.forge', 'runs', runId, 'events.jsonl');
-  const pidsFile = path.join(root, '.forge', 'runs', runId, 'pids');
+  // Node lifecycle §5: the node runs in its own directory, not the run directory.
+  const pidsFile = path.join(root, '.forge', 'runs', runId, 'node', 'design@1', 'pids');
   for (let i = 0; i < 200; i++) {
     if (fs.existsSync(pidsFile) && fs.existsSync(file)) {
       const evs = readEvents(file).events;
@@ -87,7 +88,7 @@ test('§3 abort: the node is killed, stage.end(failed, E_STAGE_ABORTED, stoppedB
   assert.equal(verifyChain(path.join(root, '.forge', 'runs', 'r1', 'events.jsonl')).ok, true);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'manifest.json'), 'utf8')).status, 'aborted');
   // the node and its child are gone
-  const pids = fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'pids'), 'utf8').trim().split('\n').map(Number);
+  const pids = fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'node', 'design@1', 'pids'), 'utf8').trim().split('\n').map(Number);
   for (let i = 0; i < 40 && pids.some(alive); i++) await new Promise((r) => setTimeout(r, 25));
   for (const p of pids) assert.equal(alive(p), false, `pid ${p} survived the abort`);
   // and nothing is appended afterwards
@@ -139,7 +140,7 @@ test('§3 SIGTERM is not an abort: no stage.end, no stoppedBy, no ABORT file', {
   assert.ok(!evs.some((e) => e.type === 'stage.end'), 'a killed orchestrator writes no stage.end');
   assert.ok(!evs.some((e) => e.type === 'run.end'), 'and no run.end');
   assert.ok(!fs.existsSync(path.join(root, '.forge', 'runs', 'r1', 'ABORT')));
-  const pids = fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'pids'), 'utf8').trim().split('\n').map(Number);
+  const pids = fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'node', 'design@1', 'pids'), 'utf8').trim().split('\n').map(Number);
   for (const p of pids) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
 });
 

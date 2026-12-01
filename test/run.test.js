@@ -90,20 +90,27 @@ test('A5.8 runner process crash → exit 2, no new error event', () => {
   assert.ok(!events.some((e) => e.payload?.error));
 });
 
-test('A5.8 crash mid-write: run exits 2, no error event, half line repaired with a warn', () => {
+test('A5.8 + node-lifecycle §5 crash mid-write: the node cannot put a half line into the live log', () => {
+  // Before the input wall the runner's half line landed in events.jsonl and the
+  // orchestrator repaired it with a warn. Now FORGE_EVENTS is a read-only
+  // snapshot in the node's own directory: the write is refused (EACCES), the
+  // node dies without a Submit, and the LIVE log never sees the half line, so
+  // there is nothing to repair. The repair path itself is still covered by A5.9
+  // below (a half line seeded by an outside writer).
   const root = workspace(OK_RUNNER);
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), REAL_RUNNER);
   assert.equal(run(root, '1').status, 0);
   const res = run(root, 'crash-midwrite');
-  assert.equal(res.status, 2, res.stderr + res.stdout);
+  assert.equal(res.status, 1, res.stderr + res.stdout);
   const file = path.join(root, '.forge', 'runs', 'r1', 'events.jsonl');
   const raw = fs.readFileSync(file, 'utf8');
   assert.ok(raw.endsWith('\n'), 'a shipped run never ends with a half line');
   const chain = verifyChain(file);
   assert.equal(chain.ok, true);
   assert.equal(chain.trailingPartial, false);
-  assert.ok(!chain.events.some((e) => e.payload?.error));
-  assert.ok(chain.events.some((e) => e.payload?.severity === 'warn' && /truncated/.test(e.payload.message)));
+  const end = chain.events.filter((e) => e.type === 'stage.end').at(-1);
+  assert.equal(end.payload.error.code, 'E_SCHEMA_INVALID', 'the node died without a Submit; the stage fails as a block error');
+  assert.ok(!chain.events.some((e) => e.payload?.severity === 'warn' && /truncated/.test(e.payload.message)), 'nothing reached the live log, so nothing was repaired');
 });
 
 

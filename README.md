@@ -7,12 +7,12 @@ Status: **draft, not pushed**. This tree is the working copy of @员工三号.
 
 ## What is here
 
-- `bin/forge.js` — CLI: `run`, `replay`, `incremental`, `verify-chain`, `snapshot`, `serve`.
+- `bin/forge.js` — CLI: `run`, `rerun`, `abort`, `accept`, `replay`, `incremental`, `verify-chain`, `snapshot`, `serve`.
 - `src/project.js` — the single projection function (full replay and SSE both call it).
 - `src/eventlog.js` — events.jsonl reader/verifier/writer (hash chain, half-line rule).
 - `src/lock.js` — exclusive run writer guard (`E_EVENTS_LOCKED`).
 - `src/procgroup.js` — residual-process check for node lifecycle §4: is the node's process group empty after return; `run.js` records the `proc-left` warn when it is not.
-- `src/run.js` — linear orchestrator (design → build → verify) + fake runner contract; stage wall clock, crash code, human abort (`forge abort`), residual-process check.
+- `src/run.js` — linear orchestrator (design → build → verify) + fake runner contract; stage wall clock, crash code, human abort (`forge abort`), residual-process check, input wall (node cwd + read-only log snapshot), human ends (`--by/--goal/--acceptance`, `forge accept`).
 - `src/serve.js` — Live: `/healthz`, `/snapshot`, `/events?since=N` (SSE), plus the M2-A canvas routes below.
 - `test/` — A1, A2.1/A2.2/A2.4, A4.1/A4.3, A5.2/A5.4/A5.5/A5.8/A5.9/A5.11/A5.12.
 

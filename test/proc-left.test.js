@@ -60,7 +60,7 @@ test('§4 a node that leaves a child behind: stage.end ok, then log{proc-left, p
     }
     assert.equal(verifyChain(path.join(root, '.forge', 'runs', 'r1', 'events.jsonl')).ok, true);
     // the recorded pids were really alive at that moment
-    const pid = Number(fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'late.pid'), 'utf8'));
+    const pid = Number(fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'node', 'verify@1', 'late.pid'), 'utf8'));
     assert.ok(warns.at(-1).payload.pids.includes(pid));
   } finally {
     // the test owns the leftovers: kill them so the suite leaves nothing behind

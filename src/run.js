@@ -34,7 +34,7 @@ export function recordFlowPath(flowPath, rootDir) {
   return rel.split(path.sep).join('/');
 }
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false }) {
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -206,14 +206,24 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // the flow bytes before/after when the edit was accepted. `prior` is the
     // original run's own `stage.end.payload.submit` for every step before the resume
     // point — copied verbatim, never recomputed, and those steps get no events here.
+    // Node lifecycle §6: a run "opened" by a person names the goal and the
+    // acceptance criteria on run.start, with a human actor. Without --by the
+    // actor is the orchestrator as before, and `forge accept` will refuse the
+    // run (E_GATE_NO_CRITERIA).
+    if (openedBy) {
+      if (!openedBy.name || !openedBy.goal || !openedBy.acceptance) {
+        throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--goal/--acceptance/--by', ids: [], fix: { action: 'opening a run for acceptance needs --by <name>, --goal <text> and --acceptance <ref> together' } })], exitCode: 1 };
+      }
+    }
     const runStart = writer.append({
       run_id: id,
       stage: null,
-      actor: { kind: 'orchestrator', name: 'forge' },
+      actor: openedBy ? { kind: 'human', name: String(openedBy.name) } : { kind: 'orchestrator', name: 'forge' },
       type: 'run.start',
       payload: {
         flow: flowRecord,
         fake: fake ?? null,
+        ...(openedBy ? { goal: String(openedBy.goal), acceptance: String(openedBy.acceptance) } : {}),
         ...(resume ? { resumed_from: resume.resumedFrom } : {}),
         ...(resume && acceptFlowChange ? { flowChange: resume.flowChange } : {}),
       },
@@ -947,6 +957,10 @@ function edgeTargetFromFlow(doc, stages, events, stage, iteration, status, submi
 // resume state. Every refusal below happens before the new run directory exists.
 export async function runRerun({ rootDir, originalRunId, fromStage = null, flowPath = null, fake = null, runId = null, acceptFlowChange = false, stageTimeoutS }) {
   const original = readOriginalRun(rootDir, originalRunId);
+  // A rerun of a person-opened run stays person-opened: the goal and the
+  // acceptance criteria carry over with their human actor (§6).
+  const origStart = original.events?.find((e) => e.type === 'run.start');
+  const openedBy = origStart?.actor?.kind === 'human' && origStart.payload?.acceptance ? { name: origStart.actor.name, goal: origStart.payload.goal, acceptance: origStart.payload.acceptance } : null;
   if (original.error) return { exitCode: 1, beforeWrite: true, error: original.error, runId: null };
   const point = resumePoint(original, fromStage);
   if (point.error) return { exitCode: 1, beforeWrite: true, error: point.error, runId: null };
@@ -986,6 +1000,7 @@ export async function runRerun({ rootDir, originalRunId, fromStage = null, flowP
     flowPath: resolvedFlow,
     fake,
     runId: runId ?? undefined,
+    openedBy,
     // `--stage-timeout` applies to a rerun's nodes too (#27 took the flag but
     // never forwarded it: a hung node made `forge rerun` wait forever).
     stageTimeoutS,
@@ -1036,6 +1051,50 @@ function writeManifest(runDir, { runId, flowPath, flowRecord, blocks, status, ru
 }
 
 const VALIDATOR_VERSION = 'forge-protocol-v1';
+
+// Human acceptance (node lifecycle §6): the person who opened the run with
+// --acceptance records the verdict; the orchestrator's writer seals it. A run
+// without registered criteria cannot be accepted, and the criteria the verdict
+// cites must be the registered one (no self-certifying).
+export function writeAccept({ rootDir, runId, name, decision, criteriaRef, note }) {
+  const runDir = path.join(rootDir, '.forge', 'runs', runId);
+  const file = path.join(runDir, 'events.jsonl');
+  if (!fs.existsSync(file)) return { error: structuredError({ code: 'E_UNKNOWN_RUN', severity: 'block', locatable: false, path: `runs/${runId}`, ids: [`run:${runId}`], fix: { action: 'pass the id of an existing run' } }), exitCode: 1 };
+  const { events } = readEvents(file);
+  const start = events.find((e) => e.type === 'run.start');
+  if (!start) return { error: structuredError({ code: 'E_GATE_NO_CRITERIA', severity: 'block', locatable: false, path: `runs/${runId}/events.jsonl#run.start`, ids: [`run:${runId}`], fix: { action: 'the run was not opened with --goal/--acceptance; nothing to accept against' } }), exitCode: 1 };
+  if (start.actor?.kind !== 'human' || !start.payload?.acceptance || !start.payload?.goal) {
+    return { error: structuredError({ code: 'E_GATE_NO_CRITERIA', severity: 'block', locatable: false, path: `runs/${runId}/events.jsonl#run.start`, ids: [`run:${runId}`], fix: { action: 'the run was not opened by a person with --goal/--acceptance; nothing to accept against' } }), exitCode: 1 };
+  }
+  if (decision !== 'pass' && decision !== 'fail') return { error: structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--decision', ids: [], fix: { action: 'pass or fail' } }), exitCode: 1 };
+  if (criteriaRef !== start.payload.acceptance) {
+    return { error: structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: `--criteria (registered: ${start.payload.acceptance}; got: ${criteriaRef})`, ids: [`run:${runId}`], fix: { action: 'cite the acceptance registered on run.start', registered: start.payload.acceptance, got: criteriaRef } }), exitCode: 1 };
+  }
+  if (events.some((e) => e.type === 'run.end' && e.payload?.status === 'aborted')) return { error: structuredError({ code: 'E_RUN_ENDED', severity: 'block', locatable: false, path: `runs/${runId}`, ids: [`run:${runId}`], fix: { action: 'an aborted run is not accepted; rerun it first' } }), exitCode: 1 };
+  const lock = acquireRunLock(runDir);
+  try {
+    const writer = new EventWriter(runDir, events).open();
+    try {
+      // §6: the verdict follows "被验收那一步" — the last step that ended,
+      // looked up past the run.end the run may already have written.
+      const judged = [...events].reverse().find((e) => e.type === 'stage.end');
+      const ev = writer.append({
+        run_id: runId,
+        stage: judged?.stage ?? null,
+        iteration: 1,
+        actor: { kind: 'human', name: String(name) },
+        type: 'gate.decision',
+        payload: { decision, by: String(name), criteriaRef: start.payload.acceptance, run_id: runId, ...(note ? { note: String(note).slice(0, 2000) } : {}) },
+      });
+      writer.sync();
+      return { exitCode: 0, runId, seq: ev.seq };
+    } finally {
+      writer.close();
+    }
+  } finally {
+    lock.release();
+  }
+}
 
 // Human abort (node lifecycle §3). `forge abort` writes the request into the run
 // directory; the orchestrator, the only writer of events, picks it up and
@@ -1108,16 +1167,43 @@ function writeContext(runDir, stage, iteration, ctx) {
 // runtime (DEFAULT_STAGE_TIMEOUT_S, or --stage-timeout). It is started as its
 // own process group so the deadline can kill the whole tree; a `spawnSync` here
 // would block the orchestrator and the deadline could never fire.
+// Node lifecycle §5 (input wall): the node runs in its OWN working directory,
+// not the run directory, and `FORGE_EVENTS` points at a read-only SNAPSHOT of
+// the log as it stood when the stage started — never at the live events.jsonl.
+// What the node writes there is thrown away with the snapshot. The checker file
+// stays out of that directory and keeps its before/after hash (A4.4).
+// Not a mount: on the same machine and user the live files are still reachable
+// through `..`; that part is recorded as 未验 in the spec, not as achieved.
+function nodeWorkdir({ runDir, stage, iteration }) {
+  const dir = path.join(runDir, 'node', `${stage}@${iteration}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+function snapshotEvents(runDir, dir) {
+  const live = path.join(runDir, 'events.jsonl');
+  const copy = path.join(dir, 'events.snapshot.jsonl');
+  const body = fs.existsSync(live) ? fs.readFileSync(live, 'utf8') : '';
+  // The snapshot is only the bytes written so far: a half line at the tail
+  // would be a lie about what the orchestrator has sealed.
+  const sealed = body.endsWith('\n') ? body : body.slice(0, body.lastIndexOf('\n') + 1);
+  // The directory is reused when a run id is run again: the previous snapshot is
+  // 0444 and would refuse the write. Replace it, never append to it.
+  fs.rmSync(copy, { force: true });
+  fs.writeFileSync(copy, sealed, { mode: 0o444 });
+  return copy;
+}
+
 async function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs, checksFile, timeoutS, abortWatch = null }) {
   const script = path.join(rootDir, 'fixtures', 'fake-runner.js');
   if (!fs.existsSync(script)) {
     return { submit: { v: 1, status: 'ok', artifacts: [], summary: `stub ${stage}`, evidence: [{ check: 'stub', cmd: 'noop', exit: 0 }] } };
   }
   const timeoutErr = () => structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'stage', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise --stage-timeout', stage, timeout_s: timeoutS } });
+  const nodeDir = nodeWorkdir({ runDir, stage, iteration });
   return new Promise((resolve) => {
     const child = spawnRuntime(process.execPath, [script, stage], {
-      cwd: runDir,
-      env: { ...process.env, FORGE_FAKE: fake ?? '1', FORGE_STAGE: stage, FORGE_ITERATION: String(iteration), FORGE_EVENTS: path.join(runDir, 'events.jsonl'), FORGE_CHECKS_FILE: checksFile, FORGE_PREV_SEQ: String(prevSeqs) },
+      cwd: nodeDir,
+      env: { ...process.env, FORGE_FAKE: fake ?? '1', FORGE_STAGE: stage, FORGE_ITERATION: String(iteration), FORGE_EVENTS: snapshotEvents(runDir, nodeDir), FORGE_CHECKS_FILE: checksFile, FORGE_PREV_SEQ: String(prevSeqs), FORGE_NODE_DIR: nodeDir },
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -1169,7 +1255,9 @@ async function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration,
       if (/^EVENT /m.test(stdout)) return finish({ illegalEvent: true, procLeft });
       if (!submit || typeof submit !== 'object' || !('status' in submit)) {
         return finish({
-          submitError: structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `submit`, ids: [], fix: { action: 'emit a Submit JSON object with status/artifacts/summary/evidence' } }),
+          // The node's last stderr lines ride along, as on the runtime path: a
+          // node that died before its Submit is otherwise a silent E_SCHEMA_INVALID.
+          submitError: structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `submit`, ids: [], fix: { action: 'emit a Submit JSON object with status/artifacts/summary/evidence', detail: String(stderr).slice(-400) } }),
           submit: null,
           procLeft,
         });
