@@ -894,7 +894,7 @@ export function resolveExecutor(doc, rootDir, stage) {
   return { executor: DEFAULT_EXECUTOR, model: null, from: 'platform default', nodeId: stage };
 }
 
-async function invokeRuntime({ runtime, params = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {} }) {
+async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {} }) {
   const unavailable = (detail, action = 'retry-stage') =>
     structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action, detail: String(detail).slice(-800) } });
   const adapter = path.join(rootDir, 'fixtures', 'design-runtime.js');
@@ -928,7 +928,10 @@ async function invokeRuntime({ runtime, params = {}, rootDir, doc, runDir, stage
     flow_id: doc?.id ?? null,
     request: String((doc?.nodes?.find((n) => n.id === stage)?.with?.request) ?? '')
       .replace(/\{\{input\.request\}\}/g, 'the request in this task')
-      .replace(/\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}/g, (m, k) => (runParams && Object.hasOwn(runParams, k) ? String(runParams[k]) : m)),
+      // `params` is this function's own argument (runLinear passes runParams in);
+      // `runParams` does not exist here (a real runtime with a templated request
+      // used to crash with "runParams is not defined").
+      .replace(/\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}/g, (m, k) => (flowParams && Object.hasOwn(flowParams, k) ? String(flowParams[k]) : m)),
     doc,
     node_dir: nodeDir,
     executor: exec.executor,
