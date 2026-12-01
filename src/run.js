@@ -16,6 +16,7 @@ import { parseYaml } from './yamlish.js';
 import { backEdgesOfScc, validateFlow, validateP0 } from './validate.js';
 import { project } from './project.js';
 import { stronglyConnectedIds } from './graph.js';
+import { toolList, submitForEvent } from './tools.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
 // Checker definitions live in the run dir and are read-only to the runner (A4.4).
@@ -371,13 +372,16 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         throw err;
       }
       const judged = judgeSubmit({ res, checksWritten, id, stage, flowRecord });
+      // Node lifecycle §7: the stage's tool-call list rides on `stage.end` as
+      // `payload.tools` — always present, `[]` when the Submit named none, cut and
+      // masked by src/tools.js before anything reaches the event stream.
       writer.append({
         run_id: id,
         stage,
         iteration,
         actor: { kind: 'orchestrator', name: 'forge' },
         type: 'stage.end',
-        payload: { status: judged.status, submit: res.submit ?? null, ...(judged.error ? { error: judged.error } : {}) },
+        payload: { status: judged.status, submit: submitForEvent(res.submit), tools: toolList(res.submit), ...(judged.error ? { error: judged.error } : {}) },
       });
       // Node lifecycle §4: a node that returned but left live processes in its
       // group did not exit cleanly. Warn only; rc and the stage result stand.

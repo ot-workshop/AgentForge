@@ -50,6 +50,22 @@
         }
       }
     },
-    "next_hint": { "type": "string", "maxLength": 2000 }
+    "next_hint": { "type": "string", "maxLength": 2000 },
+    "tools": {
+      "type": "array",
+      "description": "Tool calls this stage made (node-lifecycle §7). Optional in the Submit; the orchestrator writes `stage.end.payload.tools` as [] when absent. Strings are cut to 256 chars and key-shaped values are masked before they reach the event stream.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "args": {},
+          "result": {},
+          "duration_ms": { "type": "number", "minimum": 0 },
+          "ok": { "type": "boolean" }
+        }
+      }
+    }
   }
 }
