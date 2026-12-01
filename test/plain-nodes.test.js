@@ -59,7 +59,7 @@ function project({ flow = FLOW_SHOP.replace('MAXITER', '2'), params = 'params:\n
   fs.mkdirSync(path.join(root, 'flows'));
   fs.mkdirSync(path.join(root, 'pscripts'));
   fs.writeFileSync(path.join(root, 'flows', 'shop.yaml'), flow.replace('entry: count', `${params}entry: count`));
-  for (const f of ['count.mjs', 'note.mjs', 'fail.mjs']) {
+  for (const f of ['count.mjs', 'note.mjs', 'fail.mjs', 'echo-inputs.mjs']) {
     fs.copyFileSync(path.join(REPO, 'tools', 'test-scripts', f), path.join(root, 'pscripts', f));
   }
   const forge = (args) => spawnSync(process.execPath, [FORGE, ...args], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
@@ -175,4 +175,50 @@ test('#29 validate refuses a plain node with a shell command or an unknown check
   const r2 = forge2(['validate', 'flows/shop.yaml', '--json']);
   assert.equal(r2.status, 1);
   assert.ok(JSON.parse(r2.stdout).errors.some((e) => e.code === 'E_SCHEMA_INVALID'), r2.stdout);
+});
+
+test('#34 a plain node gets flow params: {{params.x}} in with: is the value, and in run: it is expanded too', () => {
+  const flow = `id: p
+version: 1
+entry: one
+params:
+  where: { type: string, default: from-param }
+nodes:
+  - id: one
+    type: script
+    run: node $PROJECT/pscripts/echo-inputs.mjs {{params.where}}
+    with:
+      from_param: "{{params.where}}"
+    outputs:
+      got: { type: json }
+edges: []
+`;
+  const { root, forge } = project({ flow });
+  const r = forge(['run', '--run', 'p1', '--flow', 'flows/shop.yaml', '--param', 'where=chosen']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const got = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', 'p1', 'node', 'one@1', 'got.json'), 'utf8'));
+  assert.deepEqual(got.inputs, { from_param: 'chosen' }, 'with: carries the param value, not a reference');
+  assert.deepEqual(got.argv, ['chosen'], 'run: expands {{params.x}} too');
+});
+
+test('#34 a plain node run, into a fresh .forge, writes no "undefined" block into the manifest', () => {
+  const flow = `id: p
+version: 1
+entry: one
+nodes:
+  - id: one
+    type: script
+    run: node $PROJECT/pscripts/note.mjs
+    outputs:
+      note: { type: json }
+edges: []
+`;
+  const { root, forge } = project({ flow });
+  const r = forge(['run', '--run', 'm1', '--flow', 'flows/shop.yaml']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const runsDir = path.join(root, '.forge', 'runs');
+  const first = fs.readdirSync(runsDir);
+  assert.deepEqual(first, ['m1'], 'the project started with no runs at all');
+  const manifest = JSON.parse(fs.readFileSync(path.join(runsDir, 'm1', 'manifest.json'), 'utf8'));
+  assert.deepEqual(Object.keys(manifest.blocks), [], 'a script node has no block content to record');
 });
