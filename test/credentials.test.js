@@ -215,3 +215,13 @@ test('§4.2 the real-runtime path injects the same way (fake runtime binary, no 
   assert.ok(!text.includes(VALUE), 'the runtime path scrubs the value from what it hands back');
   assert.ok(!/\bsk-[A-Za-z0-9_-]{8,}/.test(text), 'no key shape on the runtime path either');
 });
+
+test('§4.6 `forge validate` refuses a literal env value with E_CREDENTIAL_REF_INVALID at nodes.<id>.env.<KEY>', () => {
+  const { root, forge } = workspace();
+  fs.writeFileSync(path.join(root, 'flows', 'main.yaml'), fs.readFileSync(path.join(root, 'flows', 'main.yaml'), 'utf8').replace('"cred://demo"', '"plaintext-value"'));
+  const v = forge(['validate', 'flows/main.yaml', '--json']);
+  assert.equal(v.status, 1);
+  const errs = JSON.parse(v.stdout).errors;
+  assert.deepEqual(errs.map((e) => [e.code, e.path]), [['E_CREDENTIAL_REF_INVALID', 'flows/main.yaml#build.env.DEMO_KEY']]);
+  assert.ok(!v.stdout.includes('plaintext-value') && !v.stderr.includes('plaintext-value'), 'the validator does not echo the literal it refused');
+});
