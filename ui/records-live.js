@@ -1,0 +1,45 @@
+// Pure rules for the run-records page's status badges (#流水线:#22, node lifecycle
+// §2 "页面呈现"). No DOM in here: ui/records.js only paints what these return, and
+// `node --test` checks the rules without a browser.
+//
+// Every word below comes from an event payload, never from inferred state:
+//   step:   stage.end.payload.status + payload.error.code
+//   run:    run.end.payload.status / code / reason / stoppedBy
+
+// Four step endings, four words. Timeout and abort are both `failed` at the
+// payload level; they are told apart ONLY by `payload.error.code` (§2), and a
+// failed step with another code shows that code as the body of the failure.
+export function stepBadge(cell, endEvent) {
+  const status = cell?.status ?? 'pending';
+  if (status === 'pending') return { label: '等待', cls: 'pending', code: null, detail: 'stage.start 还没有出现' };
+  if (status === 'running') return { label: '运行中', cls: 'running', code: null, detail: 'stage.start 已出现，stage.end 还没有' };
+  if (status === 'ok') return { label: '成功', cls: 'ok', code: null, detail: 'stage.end.payload.status=ok' };
+  const p = endEvent?.payload ?? {};
+  const code = p.error?.code ?? null;
+  if (status === 'failed' && code === 'E_RUNTIME_TIMEOUT') {
+    const s = p.error?.fix?.timeout_s;
+    return { label: '超时', cls: 'timeout', code, detail: `stage.end.payload.error.code=${code}${s != null ? `，时限 ${s} 秒` : ''}` };
+  }
+  if (status === 'failed' && code === 'E_STAGE_ABORTED') {
+    const by = p.stoppedBy?.name ?? null;
+    return { label: '被中止', cls: 'aborted', code, detail: `stage.end.payload.error.code=${code}${by ? `，由 ${by} 停止` : ''}` };
+  }
+  if (status === 'failed') return { label: '失败', cls: 'failed', code, detail: code ? `stage.end.payload.error.code=${code}` : 'stage.end.payload.status=failed（无 code）' };
+  return { label: status, cls: '', code, detail: `stage.end.payload.status=${status}` };
+}
+
+// The run-level ending. A crash has no stage.end (A5.8), so it is shown at the run
+// level only: "崩溃（原因）" from run.end.payload.reason.
+export function runBadge(endEvent, events = []) {
+  if (!endEvent) return { label: '进行中', cls: 'running', code: null, detail: null };
+  const p = endEvent.payload ?? {};
+  const code = p.code ?? null;
+  if (p.status === 'crashed') return { label: `崩溃${p.reason ? `：${p.reason}` : ''}`, cls: 'crashed', code, detail: p.reason ? 'run.end.payload.reason' : 'run.end.payload.status=crashed（无 reason）' };
+  if (p.status === 'aborted') {
+    const by = p.stoppedBy?.name ?? null;
+    return { label: `被中止${by ? `（${by}）` : ''}`, cls: 'aborted', code, detail: by ? 'run.end.payload.stoppedBy.name' : 'run.end.payload.status=aborted' };
+  }
+  if (p.status === 'failed') return { label: '失败', cls: 'failed', code, detail: code ? null : 'run.end.payload.status=failed（无 code）' };
+  if (p.status === 'ok') return { label: '成功', cls: 'ok', code: null, detail: null };
+  return { label: p.status ?? '已结束', cls: '', code, detail: null };
+}

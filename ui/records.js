@@ -3,6 +3,8 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
+import { stepBadge, runBadge } from './records-live.js';
+
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -24,6 +26,9 @@
   function endText(end, events = []) {
     if (!end) return { label: '进行中', cls: 'running' };
     const p = end.payload ?? {};
+    // Node lifecycle §2: aborted / crashed are run-level words of their own; the
+    // loop wording below is for `failed`/`ok` only.
+    if (p.status === 'crashed' || p.status === 'aborted') return runBadge(end, events);
     if (p.code === 'E_LIMIT_UNBOUNDED') {
       const loop = p.loopId ? `循环 ${p.loopId}` : '循环';
       const limit = p.fix?.max_iterations;
@@ -65,15 +70,15 @@
     const tbody = $('runs').querySelector('tbody');
     tbody.innerHTML = '';
     for (const run of rows) {
-      const t = endText(run.status === 'running' ? null : { payload: { status: run.status, code: run.code, loopId: run.loopId, iterations: run.iterations, fix: run.fix } });
+      const t = endText(run.status === 'running' ? null : { payload: { status: run.status, code: run.code, reason: run.reason, loopId: run.loopId, iterations: run.iterations, fix: run.fix } });
       const tr = document.createElement('tr');
-      tr.className = run.status === 'running' ? 'running' : t.cls === 'failed' ? 'failed' : '';
+      tr.className = run.status === 'running' ? 'running' : ['failed', 'timeout', 'aborted', 'crashed'].includes(t.cls) ? t.cls : '';
       // A rerun row says what it continues, from its own run.start.payload (#流水线:#18);
       // a run without that value shows nothing extra.
       const res = run.resumedFrom;
       const resumed = res ? ` <span class="muted">（续跑自 ${esc(res.run_id)}@${esc(res.stage)}@${esc(res.iteration)}）</span>` : '';
       tr.innerHTML = `<td>${esc(run.run_started_at ?? '未知')}</td>` +
-        `<td class="status-${esc(run.status)}">${esc(t.label)}</td>` +
+        `<td class="status-${esc(t.cls)}">${esc(t.label)}</td>` +
         `<td>${esc(t.code ?? run.code ?? '')}</td>` +
         `<td>${esc(run.cells)}</td>` +
         `<td><a href="/records#${encodeURIComponent(run.run_id)}">${esc(run.run_id)}</a>${resumed}</td>`;
@@ -104,9 +109,10 @@
         const text = JSON.stringify(ev.payload ?? {}, null, 0);
         return `<span class="seq" title="${esc(text)}">#${esc(ev.seq)}</span> <span class="raw">${esc(digest(ev.payload))}</span> ${details(JSON.stringify(ev.payload ?? {}, null, 2))}`;
       };
+      const badge = stepBadge(c, end);
       const tr = document.createElement('tr');
       tr.innerHTML = `<td>${esc(c.stage)}</td><td>@${esc(c.iteration)}</td>` +
-        `<td class="status-${esc(c.status)}">${esc(c.status)}</td>` +
+        `<td class="status-${esc(badge.cls)}" title="${esc(badge.detail ?? '')}">${esc(badge.label)}</td>` +
         `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>` +
         `<td>${io(start)}</td><td>${io(end)}</td>`;
       tbody.appendChild(tr);

@@ -25,13 +25,13 @@
     <p id="detail-state"></p>
     <p id="detail-why" class="hint"></p>
     <table id="steps">
-      <thead><tr><th>阶段</th><th>第几次</th><th>状态</th><th>seq</th><th>输入（stage.start.payload）</th><th>输出（stage.end.payload）</th></tr></thead>
+      <thead><tr><th>阶段</th><th>第几次</th><th>状态（成功 / 失败 / 超时 / 被中止）</th><th>seq</th><th>输入（stage.start.payload）</th><th>输出（stage.end.payload）</th></tr></thead>
       <tbody></tbody>
     </table>
     <h3>过程</h3>
     <ol id="timeline"></ol>
   </section>
 </main>
-<script src="/records.js"></script>
+<script type="module" src="/records.js"></script>
 </body>
 </html>

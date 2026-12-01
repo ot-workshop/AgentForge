@@ -121,7 +121,7 @@ test('#流水线:#16 页面文件可读，未知 run 是结构化 404', async ()
   const server = createServer({ rootDir: base });
   const port = await listen(server);
   try {
-    for (const p of ['/records', '/records.js', '/records.css']) {
+    for (const p of ['/records', '/records.js', '/records-live.js', '/records.css']) {
       const r = await get(port, p);
       assert.equal(r.status, 200, p);
       assert.ok(r.body.length > 100, p);
@@ -328,6 +328,73 @@ test('#流水线:#18 记录页列表的 resumedFrom 就是 run.start.payload.res
     assert.deepEqual(row.resumedFrom, resumed_from, 'field for field, straight from run.start.payload');
     const plain = list.runs.find((r) => r.run_id === 'plain');
     assert.equal(plain.resumedFrom, null);
+  } finally {
+    server.close();
+  }
+});
+
+// ---- #流水线:#22 ④ 页面四色（ui/records-live.js 纯规则） --------------------------------
+import { stepBadge, runBadge } from '../ui/records-live.js';
+
+test('#22 四色：每步徽标只看 stage.end.payload.status + error.code；超时/中止都是 failed，靠 error.code 分', () => {
+  assert.deepEqual(stepBadge({ status: 'pending' }), { label: '等待', cls: 'pending', code: null, detail: 'stage.start 还没有出现' });
+  assert.deepEqual(stepBadge({ status: 'running' }), { label: '运行中', cls: 'running', code: null, detail: 'stage.start 已出现，stage.end 还没有' });
+  assert.equal(stepBadge({ status: 'ok' }).label, '成功');
+  assert.equal(stepBadge({ status: 'ok' }).cls, 'ok');
+  const t = stepBadge({ status: 'failed' }, { payload: { status: 'failed', error: { code: 'E_RUNTIME_TIMEOUT', fix: { timeout_s: 1 } } } });
+  assert.equal(t.label, '超时'); assert.equal(t.cls, 'timeout'); assert.equal(t.code, 'E_RUNTIME_TIMEOUT'); assert.match(t.detail, /时限 1 秒/);
+  const a = stepBadge({ status: 'failed' }, { payload: { status: 'failed', error: { code: 'E_STAGE_ABORTED' }, stoppedBy: { name: 'shangxinha' } } });
+  assert.equal(a.label, '被中止'); assert.equal(a.cls, 'aborted'); assert.match(a.detail, /shangxinha/);
+  const f = stepBadge({ status: 'failed' }, { payload: { status: 'failed', error: { code: 'E_STAGE_FAILED' } } });
+  assert.equal(f.label, '失败'); assert.equal(f.cls, 'failed'); assert.equal(f.code, 'E_STAGE_FAILED');
+  assert.equal(stepBadge({ status: 'failed' }, { payload: { status: 'failed' } }).detail, 'stage.end.payload.status=failed（无 code）');
+  // A cell marked failed with no stage.end in hand (should not happen) still says failed, never one of the four.
+  assert.equal(stepBadge({ status: 'failed' }, null).cls, 'failed');
+});
+
+test('#22 四色：运行级看 run.end.payload.status —— 崩溃单独显示并带 reason，中止带谁停的', () => {
+  assert.deepEqual(runBadge(null), { label: '进行中', cls: 'running', code: null, detail: null });
+  const c = runBadge({ payload: { status: 'crashed', code: 'E_STAGE_CRASHED', reason: 'fake-runner: simulated crash' } });
+  assert.equal(c.label, '崩溃：fake-runner: simulated crash'); assert.equal(c.cls, 'crashed'); assert.equal(c.code, 'E_STAGE_CRASHED');
+  assert.equal(runBadge({ payload: { status: 'crashed' } }).cls, 'crashed');
+  const a = runBadge({ payload: { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy: { name: 'shangxinha', at: 'x' } } });
+  assert.equal(a.label, '被中止（shangxinha）'); assert.equal(a.cls, 'aborted');
+  assert.equal(runBadge({ payload: { status: 'aborted' } }).label, '被中止');
+  assert.equal(runBadge({ payload: { status: 'failed', code: 'E_LIMIT_UNBOUNDED' } }).cls, 'failed');
+  assert.equal(runBadge({ payload: { status: 'ok' } }).cls, 'ok');
+  assert.equal(runBadge({ payload: { status: 'weird' } }).label, 'weird');
+});
+
+test('#22 四色：/records/runs 把 reason / stoppedBy 原样带出，页面才有词可用', () => {
+  const base = root();
+  writeRun(base, 'crash', '2026-11-30T09:00:00.000Z', [
+    { stage: 'design', iteration: 1, type: 'stage.start', payload: {} },
+  ], { status: 'crashed', code: 'E_STAGE_CRASHED', reason: 'fake-runner: simulated crash' });
+  writeRun(base, 'abort', '2026-11-30T10:00:00.000Z', [
+    { stage: 'design', iteration: 1, type: 'stage.start', payload: {} },
+    { stage: 'design', iteration: 1, type: 'stage.end', payload: { status: 'failed', error: { code: 'E_STAGE_ABORTED' }, stoppedBy: { name: 'shangxinha' } } },
+  ], { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy: { name: 'shangxinha' } });
+  const [ab, cr] = recordList(base).runs;
+  assert.equal(ab.run_id, 'abort'); assert.equal(ab.reason, null); assert.deepEqual(ab.stoppedBy, { name: 'shangxinha' });
+  assert.equal(cr.run_id, 'crash'); assert.equal(cr.reason, 'fake-runner: simulated crash'); assert.equal(cr.stoppedBy, null);
+  const runBadgeOf = (r) => runBadge({ payload: { status: r.status, code: r.code, reason: r.reason, stoppedBy: r.stoppedBy } });
+  assert.equal(runBadgeOf(ab).label, '被中止（shangxinha）');
+  assert.equal(runBadgeOf(cr).label, '崩溃：fake-runner: simulated crash');
+});
+
+test('#22 四色：/records-live.js 与 records.js 都是 ESM，records.js 从 records-live.js 导入而不是挂 window', async () => {
+  const server = createServer({ rootDir: root() });
+  const port = await listen(server);
+  try {
+    const live = await get(port, '/records-live.js');
+    assert.equal(live.status, 200);
+    assert.match(live.type, /javascript/);
+    assert.match(live.body, /export function stepBadge/);
+    const page = await get(port, '/records');
+    assert.match(page.body, /<script type="module" src="\/records\.js"><\/script>/);
+    const js = await get(port, '/records.js');
+    assert.match(js.body, /import \{ stepBadge, runBadge \} from '\.\/records-live\.js';/);
+    assert.ok(!/window\.RecordsLive/.test(js.body));
   } finally {
     server.close();
   }
