@@ -120,12 +120,6 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
   fs.mkdirSync(runsDir, { recursive: true });
   const id = runId ?? new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14) + '-' + Math.random().toString(16).slice(2, 6);
   const runDir = path.join(runsDir, id);
-  // A profile's credential store lives in the profile dir, next to (not inside)
-  // `.forge/runs/`; FORGE_CREDENTIALS still wins.
-  if (!process.env.FORGE_CREDENTIALS && !fs.existsSync(path.join(rootDir, '.forge', 'credentials.json'))) {
-    const profileStore = path.join(rootDir, 'credentials.json');
-    if (fs.existsSync(profileStore)) process.env.FORGE_CREDENTIALS = profileStore;
-  }
   const isNewRun = !fs.existsSync(runDir);
   if (isNewRun) fs.mkdirSync(runDir, { recursive: true });
 

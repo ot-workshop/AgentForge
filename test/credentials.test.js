@@ -225,3 +225,27 @@ test('§4.6 `forge validate` refuses a literal env value with E_CREDENTIAL_REF_I
   assert.deepEqual(errs.map((e) => [e.code, e.path]), [['E_CREDENTIAL_REF_INVALID', 'flows/main.yaml#build.env.DEMO_KEY']]);
   assert.ok(!v.stdout.includes('plaintext-value') && !v.stderr.includes('plaintext-value'), 'the validator does not echo the literal it refused');
 });
+
+test('§4.6 the store never follows the working directory: a credentials.json next to the root is not picked up', () => {
+  const { root, forge } = workspace();
+  // A decoy store in the root (and in a `current`-like subdir), valid but empty or with
+  // a decoy value: with no FORGE_CREDENTIALS, neither may be used. The default is the
+  // person's own HOME store, so an unregistered name is what this run must see.
+  fs.writeFileSync(path.join(root, 'credentials.json'), JSON.stringify({ v: 1, credentials: { demo: { secret: 'decoy-root', created_at: '', note: '' } } }));
+  fs.mkdirSync(path.join(root, 'other'));
+  fs.writeFileSync(path.join(root, 'other', 'credentials.json'), JSON.stringify({ v: 1, credentials: { demo: { secret: 'decoy-sub', created_at: '', note: '' } } }));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-cred-home-'));
+  try {
+    const run = spawnSync(process.execPath, [FORGE, 'run', '--run', 'c7', '--flow', 'flows/main.yaml'], {
+      cwd: root, env: { ...process.env, HOME: home, FORGE_ROOT: root, FORGE_FAKE: 'probe-build', FORGE_PROBE_KEY: 'DEMO_KEY' }, encoding: 'utf8',
+    });
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    assert.match(run.stderr, /E_CREDENTIAL_NOT_FOUND/);
+    const build = eventsOf(root, 'c7').find((e) => e.stage === 'build');
+    assert.equal(build, undefined, 'the node never ran, so the decoy value never reached it');
+    const text = allText(root, 'c7', [run.stdout, run.stderr]);
+    assert.ok(!text.includes('decoy-root') && !text.includes('decoy-sub'));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

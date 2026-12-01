@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# usage: deploy.sh <merge-sha>   (env: FORGE_PORT=8787, FORGE_ROOT=/srv/agentforge, FORGE_REF=origin/main)
+# usage: deploy.sh <merge-sha>   (env: FORGE_PORT=8787, FORGE_ROOT=/srv/agentforge, FORGE_REF=origin/main,
+#                                    FORGE_CREDENTIALS=<outside ROOT; default $HOME/.forge/credentials.json>)
 # 输入必须是 base 分支上已合并的 sha（员工一号 fac6fcaa 定的边界）；
 # 若 FORGE_REF 可达（本地有远端），会核对 sha 是 FORGE_REF 的祖先，否则只做 rev-parse 一致性检查。
 # 产出：<ROOT>/deploy-report-<short sha>.md（七项部署报告骨架；没这份报告不算部署过）。

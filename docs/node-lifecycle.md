@@ -128,7 +128,7 @@ a7840ff0（加第 7 条：工具调用清单）。
 
 边界、形状、命令、判红与 V4.1–V4.6 以员工一号的方案为准；本节只记落在本代码里的三件事，免得下一个读 §5 的人把它们当成输入墙的一部分：
 
-- **文件**：`$FORGE_CREDENTIALS`，否则 `~/.forge/credentials.json`，0600；在 profile 部署（`--repo <deploy root>/current`）里没有 `FORGE_CREDENTIALS` 时，`<deploy root>/credentials.json` 优先于 `~/.forge/`，`deploy.sh` 不碰它（部署扫描是员工一号的 V4.6，不在本仓 `tools/acceptance` 里的那几条）。文件和 `.forge/runs/` 的路径关系由代码拒绝（`E_CREDENTIAL_FILE_LOCATION`），不靠约定。
+- **文件**：`$FORGE_CREDENTIALS`，否则 `~/.forge/credentials.json`（本机那个人的 HOME），0600。代码**不看部署根 / cwd** 去找凭据（员工一号 a2aeeda5：隐式跟着目录走的状态会让同一个名字在不同 `--repo` 下读到不同值）；`deploy/start.sh` 只在 `FORGE_CREDENTIALS` 未设时把它钉成 `$HOME/.forge/credentials.json`，不读、不写、不创建。store 指进 `.forge/runs/` 由代码拒（`E_CREDENTIAL_FILE_LOCATION`）。
 - **注入**：Flow 的 `nodes[].env` 只收 `cred://<name>`（字面值 `E_CREDENTIAL_REF_INVALID`，建 run 之前拒）；解析在 `stage.start` 之前，缺名字 → 该节点**没有** `stage.start`，run 序列 `run.start → run.end{failed, E_CREDENTIAL_NOT_FOUND, stage}`，rc=1。值只进那一个节点进程的环境，编排器自己的 `process.env` 不动、不回退同名变量。
 - **遮**：节点 Submit（两条执行器路径）写出前把本节点自己的每个值替换成 `[masked]`（`redactValues`，长的先换）。这是保底；判红仍按方案用逐字比对 + 密钥形状正则扫事件/日志/任务书/页面。
 
