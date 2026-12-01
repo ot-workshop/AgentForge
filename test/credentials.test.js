@@ -20,7 +20,7 @@ const VALUE_SHA = crypto.createHash('sha256').update(VALUE).digest('hex').slice(
 
 function workspace() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-cred-'));
-  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures']) {
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
   fs.writeFileSync(path.join(root, 'flows', 'main.yaml'), [

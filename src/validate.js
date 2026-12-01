@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { structuredError } from './errors.js';
 import { parseYaml } from './yamlish.js';
+import { loadRole, responsibilityOf, mergePermissions } from './roles.js';
 
 // Edge-level `on` / `max_iterations` / `on_exhausted` are P0 since #流水线:#10;
 // `loop_id` / `group` stay P0.5.
@@ -188,6 +189,12 @@ function resolveRef(ids, blockOutputs, ref) {
   const info = blockOutputs(ids.get(nodeId)?.uses);
   if (!info || !info.outputs.includes(out)) return null;
   return { nodeId, out, type: info.outputTypes?.[out] ?? null };
+}
+
+function listRoleIds(projectRoot) {
+  const dir = path.join(projectRoot, 'roles');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.yaml')).map((f) => f.slice(0, -5)).sort();
 }
 
 export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = null } = {}) {
@@ -482,16 +489,50 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
     } catch {
       continue;
     }
-    const allowed = new Set([...(agent.tools?.allow ?? []), ...(agent.responsibilities?.may ?? [])]);
-    const denied = new Set([...(agent.tools?.deny ?? []), ...(agent.responsibilities?.may_not ?? [])]);
-    for (const tool of bf.requires?.tools ?? []) {
-      if (denied.has(tool) || !allowed.has(tool)) {
-        errors.push(code('E_PERMISSION_GAP', { path: `${file}#${n.id}`, ids: [n.id], fix: { tool, requiredBy: bf.id, agentSpec: bf.agent, suggestAddTo: denied.has(tool) ? 'may_not 冲突' : 'tools.allow' } }));
+    // Responsibilities (#25): the spec's `responsibility` must name an existing
+    // roles/<id>.yaml; then the role's may/may_not merge with the agent's own.
+    const ptr = responsibilityOf(agent);
+    let role = null;
+    if (ptr.status === 'invalid') {
+      errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${n.id}`, ids: [n.id], fix: { ref: ptr.id, refKind: 'role', reason: ptr.reason, agentSpec: bf.agent } }));
+    } else if (ptr.status === 'ok') {
+      const loaded = loadRole(projectRoot, ptr.id);
+      if (loaded.missing) {
+        errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${n.id}`, ids: [n.id], fix: { ref: ptr.id, refKind: 'role', agentSpec: bf.agent, available: listRoleIds(projectRoot) } }));
+      } else if (loaded.invalid) {
+        errors.push(code('E_SCHEMA_INVALID', { path: `roles/${ptr.id}.yaml`, ids: [n.id], fix: { action: 'fix the role file', detail: loaded.reason } }));
+      } else {
+        role = loaded.role;
       }
     }
+    const merged = mergePermissions(agent, role);
+    const allowed = merged.may;
+    const denied = merged.may_not;
+    // Which side put a tool out of reach: the role's hard may_not (reported as a
+    // role limit, #25), the agent's own lists, the role not listing it at all, or
+    // simply "not allowed".
+    const gapReason = (tool) => {
+      if (role && (role.may_not ?? []).includes(tool)) return { by: 'role', role: role.id, suggestAddTo: 'role may_not is a hard limit: even may:[…] on the spec cannot reopen it' };
+      if (denied.has(tool)) return { suggestAddTo: 'may_not 冲突' };
+      if (role && !(role.may ?? []).includes(tool)) return { by: 'role', role: role.id, suggestAddTo: 'the role does not list it; an agent cannot add what the role does not allow' };
+      return { suggestAddTo: 'tools.allow' };
+    };
+    // `tools.allow` allows a required tool regardless of the lists (the existing
+    // rule); the role layer only narrows: a role's may_not removes it, and a tool
+    // that has to come from the role must be listed by the role's may.
+    const gapFor = (tool) => {
+      if (denied.has(tool)) return gapReason(tool);
+      if (role && !(role.may ?? []).includes(tool)) return gapReason(tool);
+      return null;
+    };
+    for (const tool of bf.requires?.tools ?? []) {
+      const gap = gapFor(tool);
+      if (gap) errors.push(code('E_PERMISSION_GAP', { path: `${file}#${n.id}`, ids: [n.id], fix: { tool, requiredBy: bf.id, agentSpec: bf.agent, ...gap } }));
+    }
     const need = String(bf.requires?.network === true ? 'network' : '');
-    if (need && (denied.has(need) || !allowed.has(need))) {
-      errors.push(code('E_PERMISSION_GAP', { path: `${file}#${n.id}`, ids: [n.id], fix: { tool: need, requiredBy: bf.id, agentSpec: bf.agent, suggestAddTo: 'may_not 冲突' } }));
+    if (need) {
+      const gap = gapFor(need);
+      if (gap) errors.push(code('E_PERMISSION_GAP', { path: `${file}#${n.id}`, ids: [n.id], fix: { tool: need, requiredBy: bf.id, agentSpec: bf.agent, ...gap } }));
     }
   }
   // Checkers: every check must name a checker that exists under checks/.

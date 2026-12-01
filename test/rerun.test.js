@@ -14,7 +14,7 @@ const FORGE = path.join(ROOT, 'bin', 'forge.js');
 
 function project_() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-rerun-'));
-  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures']) {
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
   }
   return root;

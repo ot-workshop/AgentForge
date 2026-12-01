@@ -21,6 +21,7 @@ function workspace(flowYaml) {
   fs.cpSync(new URL('../src/', import.meta.url), path.join(root, 'src'), { recursive: true });
   fs.cpSync(new URL('../blocks/', import.meta.url), path.join(root, 'blocks'), { recursive: true });
   fs.cpSync(new URL('../agents/', import.meta.url), path.join(root, 'agents'), { recursive: true });
+  fs.cpSync(new URL('../roles/', import.meta.url), path.join(root, 'roles'), { recursive: true });
   fs.mkdirSync(path.join(root, 'fixtures'), { recursive: true });
   fs.copyFileSync(new URL('../fixtures/fake-runner.js', import.meta.url), path.join(root, 'fixtures', 'fake-runner.js'));
   fs.mkdirSync(path.join(root, 'flows'), { recursive: true });

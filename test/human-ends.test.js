@@ -15,7 +15,7 @@ const OK = "process.stdout.write(JSON.stringify({ v: 1, status: 'ok', artifacts:
 
 function workspace(runnerBody = OK) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-human-'));
-  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures']) {
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), runnerBody);

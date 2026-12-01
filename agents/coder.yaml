@@ -5,6 +5,7 @@ identity:
 model: { provider: fake, model: fake }
 runtime:
   runner: fake
+responsibility: builder
 responsibilities:
   may: [write_src, run_tests]
   may_not: [modify_checks, modify_frozen]

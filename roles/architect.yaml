@@ -1,0 +1,10 @@
+# Responsibilities (role) layer, #流水线:#25. See roles/builder.yaml for the rules.
+id: architect
+version: 1
+mission: 把人的需求拆成一条可执行的流程与一份简短的设计计划
+criteria:
+  - 设计计划落在本节点的 plan.md，说明目标、范围与交接条件
+  - 不修改源码与检查文件
+may: [read_request, read_file]
+may_not: [write_src, modify_checks, modify_frozen, network]
+tags: [design, default]

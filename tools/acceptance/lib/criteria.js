@@ -405,7 +405,7 @@ const LOOP = 'fixtures/loop-bounded.yaml';
 // fixtures. One copy per `v4_loops` call, removed in `finally`.
 function scratchCheckout(repo) {
   const dir = tempDir('af-v14-');
-  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json']) fs.cpSync(path.join(repo, d), path.join(dir, d), { recursive: true });
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'roles', 'package.json']) if (fs.existsSync(path.join(repo, d))) fs.cpSync(path.join(repo, d), path.join(dir, d), { recursive: true });
   fs.cpSync(path.join(repo, 'fixtures'), path.join(dir, 'fixtures'), { recursive: true });
   return dir;
 }
@@ -1255,7 +1255,8 @@ export async function d2_servedRunTraceable(repo) {
     return row(id, standard, 'unverified', ['deploy/ci/serve_probe.sh 不在被测提交里'], '', { reds: [], notes: '依赖员工四号的 PR（feat/serve-probe）；合入后本条自动开判' });
   }
   const copyParts = (dst) => {
-    for (const d of ['bin', 'src', 'flows', 'blocks', 'fixtures', 'agents', 'checks', 'deploy', 'package.json']) {
+    for (const d of ['bin', 'src', 'flows', 'blocks', 'fixtures', 'agents', 'checks', 'roles', 'deploy', 'package.json']) {
+      if (!fs.existsSync(path.join(repo, d))) continue;
       fs.cpSync(path.join(repo, d), path.join(dst, d), { recursive: true });
     }
   };
