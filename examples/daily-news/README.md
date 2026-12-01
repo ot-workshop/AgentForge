@@ -22,7 +22,7 @@ forge run --run <run_id> --flow examples/daily-news/flows/daily.yaml \
   --param source=examples/daily-news/feed.xml
 ```
 
-- `source`（必填）：RSS 2.0 / RSS 1.0(RDF) / Atom 的地址；相对路径按仓库根解析，也可以是 `http://127.0.0.1:…`。
+- `source`（必填）：RSS 2.0 / RSS 1.0(RDF) / Atom 的地址。**指向本机文件时按项目根（仓库根）解析**（例如 `examples/daily-news/feed.xml`）；也可以是 `http://127.0.0.1:…`。
 - `site_title`（默认「每日新闻」）、`digest_limit`（默认 3）、`out_dir`（默认 `site`）可覆盖。
 - 成功后页面在 `<仓库根>/<out_dir>/index.html`（默认 `site/index.html`）。
 
