@@ -29,6 +29,9 @@ const USAGE = `forge <command> [options]
                                              只收名字，从不回显值；已存在必须 --replace
   credential list                            名字 + 创建时间 + 被哪些 Flow 引用（没有值）
   credential rm <name>                       删一个（同样只报名字）
+  memory list [--layer L1|L2] [--scope …]    项目记忆的文件清单（id/层/作用域/时间/首行摘要，无全文）
+  memory search <query> [--k <n>]            按同样的打分检索（默认前 5 条，只打摘要）
+  memory show <id>                          一条记忆的全文（frontmatter + 正文）
   validate <flow.yaml> [--json]          块按 FORGE_ROOT，否则流程文件所在仓库
   run --run <run_id> --flow <path> [--stage-timeout <s>] [--runtime design] [--runtime-bin <path>]
                                              [--max-runtime-calls <n>] [--param k=v ...]
@@ -122,6 +125,53 @@ function emitErrors(errors, json) {
 // Every branch reports the NAME and never the value. Returns the exit code, or
 // throws the same error objects the other commands throw (so -e prints them the
 // usual way).
+// Project memory (#流水线:#27): read-only views over .forge/memory (written by
+// #35). `list`/`search` print a one-line摘要 each — never the whole note; `show`
+// prints one note in full. Nothing here writes: the files are the truth.
+async function memoryCommand(opts, json) {
+  const Mem = await import('./memory.js');
+  const action = opts._[0] ?? null;
+  const one = (line) => (line.length > 100 ? `${line.slice(0, 100)}…` : line);
+  if (action === 'list') {
+    const layer = opts.layer === undefined || opts.layer === true ? null : String(opts.layer);
+    const scope = opts.scope === undefined || opts.scope === true ? null : String(opts.scope);
+    const notes = Mem.loadNotes(root())
+      .filter((n) => (layer ? n.meta.layer === layer : true) && (scope ? n.meta.scope === scope : true))
+      .sort((a, b) => String(b.meta.at ?? '').localeCompare(String(a.meta.at ?? '')));
+    if (json) {
+      process.stdout.write(JSON.stringify({ v: 1, notes: notes.map((n) => ({ id: n.id, layer: n.meta.layer, scope: n.meta.scope, owner: n.meta.owner, stage: n.meta.stage, at: n.meta.at ?? null, summary: one(n.body.replace(/\s+/g, ' ')) })) }) + '\n');
+      return 0;
+    }
+    process.stdout.write(`memory: ${Mem.memoryDir(root())}${notes.length ? '' : '（空）'}\n`);
+    for (const n of notes) process.stdout.write(`${n.id}  ${n.meta.layer} ${n.meta.scope}/${n.meta.owner}  ${n.meta.at ?? '-'}  ${one(n.body.replace(/\s+/g, ' '))}\n`);
+    return 0;
+  }
+  if (action === 'search') {
+    const query = opts._.slice(1).join(' ');
+    if (!query.trim()) throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'memory search', ids: [], fix: { action: 'give a query: `forge memory search <words>`' } })], exitCode: 1 };
+    const k = opts.k === undefined || opts.k === true ? Mem.RECALL_K : Number(opts.k);
+    if (!Number.isInteger(k) || k < 1 || k > 50) throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--k', ids: [], fix: { action: '--k is 1..50' } })], exitCode: 1 };
+    const hits = Mem.recall({ rootDir: root(), stage: 'cli', query, k, readable: () => true });
+    if (json) {
+      process.stdout.write(JSON.stringify({ v: 1, query, hits: hits.map((h) => ({ id: h.id, score: Number(h.score.toFixed(4)), layer: h.layer, scope: h.scope, summary: one(h.body.replace(/\s+/g, ' ')) })) }) + '\n');
+      return 0;
+    }
+    if (!hits.length) process.stdout.write('memory: no notes yet\n');
+    for (const h of hits) process.stdout.write(`${h.id}  ${h.score.toFixed(3)}  ${h.layer} ${h.scope}  ${one(h.body.replace(/\s+/g, ' '))}\n`);
+    return 0;
+  }
+  if (action === 'show') {
+    const id = opts._[1];
+    if (!id) throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'memory show', ids: [], fix: { action: 'pass a note id from `forge memory list`' } })], exitCode: 1 };
+    const f = path.join(Mem.memoryDir(root()), `${id}.md`);
+    if (!/^[A-Za-z0-9._-]+$/.test(id) || !fs.existsSync(f)) throw { errors: [structuredError({ code: 'E_FILE_NOT_FOUND', severity: 'block', locatable: false, path: `memory ${id}`, ids: [id], fix: { action: 'pass a note id from `forge memory list`' } })], exitCode: 1 };
+    const text = fs.readFileSync(f, 'utf8');
+    process.stdout.write(json ? JSON.stringify({ v: 1, id, text }) + '\n' : text);
+    return 0;
+  }
+  throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: `memory ${action ?? ''}`.trim(), ids: [], fix: { action: 'use `forge memory list|search|show`' } })], exitCode: 1 };
+}
+
 async function credentialCommand(opts, json) {
   const Cred = await import('./credentials.js');
   const action = opts._[0] ?? null;
@@ -428,6 +478,9 @@ export async function main(argv = process.argv.slice(2)) {
       }
       case 'credential': {
         return credentialCommand(opts, json);
+      }
+      case 'memory': {
+        return memoryCommand(opts, json);
       }
       case 'snapshot': {
         const { events } = readEvents(runFile(opts));
