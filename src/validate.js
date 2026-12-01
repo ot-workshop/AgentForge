@@ -213,49 +213,9 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
   if (!Array.isArray(nodes) || nodes.length === 0) {
     return [code('E_MISSING_ENTRY', { locatable: false, path: file, fix: { action: 'add-nodes' } })];
   }
-  // Executor names (#流水线:#26): a node's runtime.executor or an AgentSpec's
-  // runtime.runner must be one the platform can start. `run` would refuse such a
-  // node only when the --runtime stage reaches it, so the validator says it first.
-  {
-    const blockAgent = new Map();
-    for (const n of nodes) {
-      const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(n.uses ?? ''));
-      if (!m) continue;
-      try {
-        const b = parseYaml(fs.readFileSync(path.join(projectDir ?? '.', 'blocks', m[1], `v${m[2]}.yaml`), 'utf8'));
-        blockAgent.set(n.id, String(b?.agent ?? ''));
-      } catch { /* a missing block is reported by its own rule */ }
-    }
-  }
   if (nodes.length > MAX_NODES) errors.push(code('E_NODE_COUNT_EXCEEDED', { locatable: false, path: file, fix: { count: nodes.length, max: MAX_NODES } }));
   const ids = new Map(nodes.map((n) => [n.id, n]));
 
-  // Executor names (#流水线:#26): a node's runtime.executor or its AgentSpec's
-  // runtime.runner must be one the platform can start; otherwise `run` would refuse
-  // it only later. Errors, not warnings: an unknown name is never the default.
-  {
-    const blockAgent = new Map();
-    for (const n of nodes) {
-      const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(n.uses ?? ''));
-      if (!m) continue;
-      try {
-        const b = parseYaml(fs.readFileSync(path.join(projectDir ?? '.', 'blocks', m[1], `v${m[2]}.yaml`), 'utf8'));
-        blockAgent.set(n.id, String(b?.agent ?? ''));
-      } catch { /* a missing block is reported by its own rule */ }
-    }
-    const badExec = (v) => typeof v !== 'string' || !EXECUTOR_NAMES.includes(v);
-    for (const n of nodes) {
-      const ne = n.runtime && (n.runtime.executor ?? n.runtime.runner);
-      if (ne !== undefined && badExec(ne)) errors.push(code('E_UNKNOWN_EXECUTOR', { path: `${file}#${n.id}`, ids: [n.id], fix: { executor: ne ?? null, from: 'node.runtime', use: EXECUTOR_NAMES } }));
-      const am = /^([a-z][a-z0-9-]*)@([0-9]+)$/.exec(blockAgent.get(n.id) ?? '');
-      if (!am) continue;
-      try {
-        const spec = parseYaml(fs.readFileSync(path.join(projectDir ?? '.', 'agents', `${am[1]}.yaml`), 'utf8'));
-        const re = spec?.runtime?.executor ?? spec?.runtime?.runner;
-        if (re !== undefined && badExec(re) && ne === undefined) errors.push(code('E_UNKNOWN_EXECUTOR', { path: `agents/${am[1]}.yaml`, ids: [n.id], fix: { executor: re, from: 'agent.runtime', agentSpec: `${am[1]}@${am[2]}`, use: EXECUTOR_NAMES } }));
-      } catch { /* an unreadable spec falls back to the platform default */ }
-    }
-  }
   // Credential objects (M3 block 4): a node's `env` values are `cred://<name>`
   // references only — the same rule `forge run` enforces before any run dir
   // exists. A literal here would be a value a flow smuggles in.
@@ -532,6 +492,18 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
       agent = parseYaml(fs.readFileSync(af, 'utf8'), af);
     } catch {
       continue;
+    }
+    // Executor names (#26): the node's own name, else the AgentSpec's, must be one
+    // the platform can start; `run` refuses this before any event too.
+    const badExec = (v) => typeof v !== 'string' || !EXECUTOR_NAMES.includes(v);
+    const ne = n.runtime && (n.runtime.executor ?? n.runtime.runner);
+    if (ne !== undefined && badExec(ne)) {
+      errors.push(code('E_UNKNOWN_EXECUTOR', { path: `${file}#${n.id}`, ids: [n.id], fix: { executor: ne ?? null, from: 'node.runtime', use: EXECUTOR_NAMES } }));
+    } else if (ne === undefined) {
+      const re = agent?.runtime?.executor ?? agent?.runtime?.runner;
+      if (re !== undefined && badExec(re)) {
+        errors.push(code('E_UNKNOWN_EXECUTOR', { path: `agents/${am[1]}.yaml`, ids: [n.id], fix: { executor: re, from: 'agent.runtime', agentSpec: `${am[1]}@${am[2]}`, use: EXECUTOR_NAMES } }));
+      }
     }
     // Responsibilities (#25): the spec's `responsibility` must name an existing
     // roles/<id>.yaml; then the role's may/may_not merge with the agent's own.

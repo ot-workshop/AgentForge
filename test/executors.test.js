@@ -162,3 +162,25 @@ test('#26 an unknown executor name is refused, never replaced by the default', (
   assert.match(r.stdout + r.stderr, /opencode \| claude-code \| codex/);
   assert.equal(fs.existsSync(path.join(root, '.forge', 'runs', 'bad1')), false);
 });
+
+test('#26 validate names E_UNKNOWN_EXECUTOR for a node-level and an AgentSpec-level name, and accepts the known ones', () => {
+  const { root } = workspace();
+  const flow = path.join(root, 'flows', 'run.yaml');
+  const base = fs.readFileSync(path.join(root, 'flows', 'main.yaml'), 'utf8');
+  fs.writeFileSync(flow, base.replace('  - id: design\n    uses: block:design@1\n', '  - id: design\n    uses: block:design@1\n    runtime:\n      executor: not-a-cli\n'));
+  const v1 = spawnSync(process.execPath, [FORGE, 'validate', 'flows/run.yaml', '--json'], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
+  const e1 = JSON.parse(v1.stdout).errors.find((e) => e.code === 'E_UNKNOWN_EXECUTOR');
+  assert.ok(e1, v1.stdout);
+  assert.equal(e1.fix.from, 'node.runtime');
+  assert.ok(!v1.stdout.includes('bwrap'));
+  fs.writeFileSync(flow, base);
+  const ok = spawnSync(process.execPath, [FORGE, 'validate', 'flows/run.yaml', '--json'], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(ok.stdout).errors, []);
+  // an executor name on the AgentSpec alone is caught too
+  const af = path.join(root, 'agents', 'architect.yaml');
+  fs.writeFileSync(af, fs.readFileSync(af, 'utf8').replace(/runtime:\n  runner: \S+/, 'runtime:\n  runner: codexx'));
+  const v2 = spawnSync(process.execPath, [FORGE, 'validate', 'flows/run.yaml', '--json'], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
+  const e2 = JSON.parse(v2.stdout).errors.find((e) => e.code === 'E_UNKNOWN_EXECUTOR');
+  assert.ok(e2, v2.stdout);
+  assert.equal(e2.fix.from, 'agent.runtime');
+});

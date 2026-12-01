@@ -88,7 +88,7 @@ function flowProjectDir(absFlow) {
 
 function emitErrors(errors, json) {
   if (json) process.stdout.write(JSON.stringify({ errors }) + '\n');
-  else for (const e of errors) process.stderr.write(`${e.code}: ${e.path || ''}${e.fix?.action ? ` — ${e.fix.action}` : ''}\n`);
+  else for (const e of errors) process.stderr.write(`${e.code}: ${e.path || ''}${e.fix?.action ? ` — ${e.fix.action}` : ''}${Array.isArray(e.fix?.use) ? `（可用：${e.fix.use.join(' | ')}）` : ''}\n`);
 }
 
 // Credential objects (员工一号 7d5e5805): a person puts a value into this
