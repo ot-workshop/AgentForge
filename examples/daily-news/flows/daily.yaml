@@ -1,0 +1,68 @@
+# 每日新闻：抓取 → 去重 → 判断 → 摘要 → 发布页。
+# 全部是普通节点（script / judge）——不调模型、不碰外网（feed 只从 $PROJECT 里的
+# 本地文件读，测试里由 127.0.0.1 的假 HTTP 喂数据）。
+# 每个 script 在自己的节点目录里跑，结果写成 <name>.json；下游用 `with: "{{节点.输出}}"` 按值取。
+id: daily-news
+version: 1
+# source = 一个 RSS/JSON feed 的地址（本机文件路径或本机 127.0.0.1 的 HTTP）；
+# site_title / digest_limit / out_dir 都有默认值，`--param` 可覆盖。
+params:
+  source: { type: string, required: true }
+  site_title: { type: string, default: 每日新闻 }
+  digest_limit: { type: number, default: 3 }
+  out_dir: { type: string, default: site }
+entry: fetch
+nodes:
+  - id: fetch
+    type: script
+    run: node $PROJECT/examples/daily-news/scripts/fetch.mjs
+    # 参数经 with 进 FORGE_SCRIPT_INPUTS（`{{params.source}}` 先展开成值再按值传给脚本）。
+    with:
+      source: "{{params.source}}"
+    outputs:
+      items: { type: json }
+      fetched_at: { type: json }
+  - id: dedup
+    type: script
+    run: node $PROJECT/examples/daily-news/scripts/dedup.mjs
+    with:
+      items: "{{fetch.items}}"
+    outputs:
+      unique: { type: json }
+  - id: enough
+    type: judge
+    test:
+      from: dedup.unique
+      count: { gte: 3 }
+  - id: digest
+    type: script
+    run: node $PROJECT/examples/daily-news/scripts/digest.mjs
+    with:
+      unique: "{{dedup.unique}}"
+      limit: "{{params.digest_limit}}"
+    outputs:
+      digest: { type: json }
+  - id: publish
+    type: script
+    run: node $PROJECT/examples/daily-news/scripts/publish.mjs
+    with:
+      digest: "{{digest.digest}}"
+      title: "{{params.site_title}}"
+      out_dir: "{{params.out_dir}}"
+    outputs:
+      page: { type: json }
+edges:
+  - from: fetch
+    to: dedup
+  - from: dedup
+    to: enough
+  - from: enough
+    to: digest
+    on: { status: pass }
+  - from: enough
+    to: fetch
+    on: { status: fail }
+    max_iterations: 1
+    on_exhausted: fail
+  - from: digest
+    to: publish

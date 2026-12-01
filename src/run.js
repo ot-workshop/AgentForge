@@ -354,7 +354,11 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       let withValues = {};
       if (plain || isCall) {
         try {
-          for (const [k, v] of Object.entries(nodeDef.with ?? {})) withValues[k] = resolveValueTemplate(v, { produced: ctxValues, stage, callValues });
+          // `{{params.x}}` in a plain node's `with:` is a literal (a feed address, a
+          // mode, a title), expanded first; only a whole `{{node.output}}` reference
+          // is then looked up among the outputs this run already produced (#34).
+          const expandedWith = JSON.parse(JSON.stringify(nodeDef.with ?? {}), (k, v) => (typeof v === 'string' ? expandParams(v, runParams) : v));
+          for (const [k, v] of Object.entries(expandedWith)) withValues[k] = resolveValueTemplate(v, { produced: ctxValues, stage, callValues });
         } catch (e) {
           if (!e || !e.plainInputError) throw e;
           const error = e.plainInputError;
@@ -410,7 +414,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         // #29: a script node runs one command in its own directory; a judge node
         // compares a value and never starts a process. Both end with a normal
         // stage.end, so `on:` edges, rerun and the records page need nothing new.
-        const pres = await runPlainNode({ node: nodeDef, kind: nodeDef.type, rootDir, runDir, stage, iteration, withValues, values: ctxValues, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S });
+        // #28: `{{params.k}}` also expands in a script's command (a feed address given
+        // with --param), so the program can read it without a `with:` binding.
+        const cmdDef = typeof nodeDef.run === 'string' ? { ...nodeDef, run: expandParams(nodeDef.run, runParams) } : nodeDef;
+        const pres = await runPlainNode({ node: cmdDef, kind: nodeDef.type, rootDir, runDir, stage, iteration, withValues, values: ctxValues, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S });
         ctxValues.set(`${stage}@${iteration}`, new Map(Object.entries(pres.submit.outputs ?? {})));
         ctxChain.set(stage, (pres.paths ?? []).map((x) => x));
         const pjudged = { status: pres.status, error: pres.error ?? null };
@@ -1361,7 +1368,9 @@ function writeManifest(runDir, { runId, flowPath, flowRecord, blocks, status, ru
     run_started_at: prev.run_started_at ?? runStartedAt ?? new Date().toISOString(),
     flow: flowPath ? { path: flowRecord, sha256: fs.existsSync(flowPath) ? sha256Hex(fs.readFileSync(flowPath)) : null } : null,
     // order is fixed: content sha256 -> validator version -> validation result
-    blocks: Object.fromEntries(Object.entries(refs).map(([id, b]) => [id, { ref: b.ref, sha256: b.sha256, validator: VALIDATOR_VERSION, result: b.result ?? 'ok' }])),
+    // A plain node (script/judge) has no block content, so it adds no entry: the key
+    // `undefined` would otherwise be written as "undefined" (#34).
+    blocks: Object.fromEntries(Object.entries(refs).filter(([, b]) => b && b.ref).map(([id, b]) => [id, { ref: b.ref, sha256: b.sha256, validator: VALIDATOR_VERSION, result: b.result ?? 'ok' }])),
     status,
     // The drift record is a projection of the `ref.drift` event, never a second fact.
     ...(drift ? { drift: { acceptedBy: 'flag', refs: drift } } : {}),
