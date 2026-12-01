@@ -887,6 +887,10 @@ async function invokeRuntime({ runtime, params = {}, rootDir, doc, runDir, stage
     node_dir: nodeDir,
     executor: exec.executor,
     model: exec.model,
+    // Where prompts/ lives: the orchestrator fills task.prompt anyway, so the
+    // adapter reaches prompts/ through `task.prompt`, never through this path
+    // (#26: rootDir is the node's own cwd when the adapter looks for files).
+    project_dir: rootDir,
     // #28: a node-level timeout overrides the run-level one for the real runtime too.
     ...(Number.isInteger(node.runtime?.timeout_s) && node.runtime.timeout_s > 0 ? { timeout_s: node.runtime.timeout_s } : {}),
     // `--runtime design --runtime-bin <path>` names the binary to run for this

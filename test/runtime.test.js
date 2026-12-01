@@ -263,3 +263,21 @@ test('a runtime that ignores its deadline and returns with no plan.md is E_RUNTI
     return true;
   });
 });
+
+test('a runtime node works when the caller hands the prompt in the task book (the project may have no prompts/)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-noprompt-'));
+  const bin = path.join(dir, 'ok-runtime.cjs');
+  // Speaks opencode's dialect, writes plan.md, echoes what it got as the reply.
+  fs.writeFileSync(bin, [
+    '#!/usr/bin/env node',
+    "process.argv[2] === '--version' && (console.log('ok-runtime 1.0'), process.exit(0));",
+    "const fs = require('fs'); let input = '';",
+    "process.stdin.on('data', (c) => (input += c));",
+    "process.stdin.on('end', () => { fs.writeFileSync('plan.md', '# p\\n'); process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'ran' } }) + String.fromCharCode(10)); });",
+  ].join('\n'), { mode: 0o755 });
+  // The orchestrator always fills task.prompt (it has the project's prompts/);
+  // a caller that does not must still get a prompt instead of a crash.
+  const submit = await runDesign({ binary: bin, task: { v: 1, run_id: 'np', stage: 'design', iteration: 1, doc: null, request: 'x', node_dir: dir, prompt: 'do the thing for $RUN\n' }, runDir: dir, timeoutS: 30 });
+  assert.equal(submit.status, 'ok');
+  assert.ok(fs.existsSync(path.join(dir, 'plan.md')));
+});
