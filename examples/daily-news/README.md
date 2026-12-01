@@ -15,16 +15,16 @@ test/daily-news.test.js 5 条 node --test
 
 ## 跑一次
 
-在项目根（有 `blocks/` 的那一层）执行：
+**在仓库根**执行（样例的 `run:` 写的是 `$PROJECT/examples/daily-news/scripts/…`，`$PROJECT` 就是仓库根）：
 
 ```
 forge run --run <run_id> --flow examples/daily-news/flows/daily.yaml \
   --param source=examples/daily-news/feed.xml
 ```
 
-- `source`（必填）：RSS 2.0 / RSS 1.0(RDF) / Atom 的地址；本机相对路径按项目根解析，也可以是 `http://127.0.0.1:…`。
+- `source`（必填）：RSS 2.0 / RSS 1.0(RDF) / Atom 的地址；相对路径按仓库根解析，也可以是 `http://127.0.0.1:…`。
 - `site_title`（默认「每日新闻」）、`digest_limit`（默认 3）、`out_dir`（默认 `site`）可覆盖。
-- 成功后页面在 `<项目根>/<out_dir>/index.html`。
+- 成功后页面在 `<仓库根>/<out_dir>/index.html`（默认 `site/index.html`）。
 
 ## 流程怎么跑
 
@@ -55,7 +55,8 @@ fetch ──► dedup ──► enough（judge：unique 条数 ≥ 3）── pa
 node --test examples/daily-news/test/
 ```
 
-5 条，全部假执行器、只连 `127.0.0.1`：
+5 条，全部假执行器、只连 `127.0.0.1`。前三条**就是 README 的跑法**：在仓库根、对仓库里的 flow 与脚本原样跑，
+每次用临时 run id + 临时 `out_dir`，跑完删掉对应的 `.forge/runs/<id>` 与输出目录（不拷贝、不改路径）：
 
 1. 第一轮 1 条 → 判断失败 → 回边 → 第二轮 3 条 → 发布页里有 3 条；
 2. 永远 1 条 → 回边用满后停在判断节点，不发布；

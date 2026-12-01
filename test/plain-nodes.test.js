@@ -222,3 +222,5 @@ edges: []
   const manifest = JSON.parse(fs.readFileSync(path.join(runsDir, 'm1', 'manifest.json'), 'utf8'));
   assert.deepEqual(Object.keys(manifest.blocks), [], 'a script node has no block content to record');
 });
+
+

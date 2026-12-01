@@ -15,7 +15,7 @@ entry: fetch
 nodes:
   - id: fetch
     type: script
-    run: node $PROJECT/scripts/fetch.mjs
+    run: node $PROJECT/examples/daily-news/scripts/fetch.mjs
     # 参数经 with 进 FORGE_SCRIPT_INPUTS（`{{params.source}}` 先展开成值再按值传给脚本）。
     with:
       source: "{{params.source}}"
@@ -24,7 +24,7 @@ nodes:
       fetched_at: { type: json }
   - id: dedup
     type: script
-    run: node $PROJECT/scripts/dedup.mjs
+    run: node $PROJECT/examples/daily-news/scripts/dedup.mjs
     with:
       items: "{{fetch.items}}"
     outputs:
@@ -36,7 +36,7 @@ nodes:
       count: { gte: 3 }
   - id: digest
     type: script
-    run: node $PROJECT/scripts/digest.mjs
+    run: node $PROJECT/examples/daily-news/scripts/digest.mjs
     with:
       unique: "{{dedup.unique}}"
       limit: "{{params.digest_limit}}"
@@ -44,7 +44,7 @@ nodes:
       digest: { type: json }
   - id: publish
     type: script
-    run: node $PROJECT/scripts/publish.mjs
+    run: node $PROJECT/examples/daily-news/scripts/publish.mjs
     with:
       digest: "{{digest.digest}}"
       title: "{{params.site_title}}"

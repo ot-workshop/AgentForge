@@ -20,7 +20,7 @@ async function readSource(src) {
     if (!res.ok) throw new Error(`HTTP ${res.status} from ${src}`);
     return await res.text();
   }
-  // 相对路径按项目根解析（见 project-root.mjs）。
+  // 相对路径按项目根解析：命令行给的就是仓库根的相对路径（见 README）。
   const file = path.isAbsolute(src) ? src : path.resolve(projectRoot(), src);
   return fs.readFileSync(file, 'utf8');
 }
