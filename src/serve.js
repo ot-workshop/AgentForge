@@ -65,6 +65,48 @@ function runsAllowed(allowRun) {
 // One canvas-started run at a time, across every server in this process.
 const RUN_LOCK = { busy: false };
 
+// #36: when every run in the snapshot is closed, the deframer (the function that
+// finds message boundaries in a never-ending `/events` stream) can close at once.
+// A sub-pipeline node whose child was started with `wait: async` is not closed
+// from the parent's point of view, even when the parent's own run.end is written:
+// the stream must wait for the child's own end. A child run of a parent that is
+// still streaming counts as part of that parent.
+// `snap` is a `snapshot()` result: its `runs[].stages[]` cells carry the
+// `stage.end` payload (status + submit) the body of `/snapshot` already shows.
+export function pipelineAsyncOpen(snap, events) {
+  // A run is "open" while its `run.end` has not been written (the same reading as
+  // the records list), and a child run is whatever names it in run.start.parent.
+  const rows = new Map();
+  const row = (id) => { if (!rows.has(id)) rows.set(id, { end: false, started: null, asyncChildren: [] }); return rows.get(id); };
+  for (const run of snap?.runs ?? []) row(run.run_id);
+  for (const item of project(events, 0)) {
+    const r = row(item.run_id);
+    if (item.type === 'run.end') r.end = true;
+    if (item.type === 'run.start' && item.payload?.parent?.run_id) r.started = String(item.payload.parent.run_id);
+    // The async link is in the node's stage.end submit (the snapshot cell shows it).
+    // The child's own row exists as soon as the child started, even if nothing in
+    // this stream wrote a run.end for it yet.
+    if (item.type === 'stage.end' && item.payload?.submit?.outputs?.sub_pipeline?.wait === 'async') {
+      const childId = String(item.payload.submit.outputs.sub_pipeline.run_id);
+      r.asyncChildren.push(childId);
+      row(childId);
+    }
+  }
+  const openAsync = (id) => {
+    const r = rows.get(id);
+    if (!r) return false;
+    for (const childId of r.asyncChildren) {
+      const child = rows.get(childId);
+      if (child && !child.end) return true;
+    }
+    for (const [cid, cr] of rows) if (cr.started === id && openAsync(cid)) return true;
+    return false;
+  };
+  // Both ends count: the parent's own run.end and the open child's missing run.end.
+  for (const [id] of rows) if (openAsync(id)) return true;
+  return false;
+}
+
 export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined }) {
   return http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -129,7 +171,14 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
         }
       };
       push();
-      const timer = setInterval(push, pollMs);
+      const timer = setInterval(() => {
+        // #36: a parent whose pending async sub-pipeline is still running ends its
+        // own events, but the view is not closed: the stream stays open for the
+        // child, and closes once nothing it covers is still open.
+        const now = loadAllRuns(rootDir);
+        if (pipelineAsyncOpen(snapshot(merged(now)), now.flatMap((r) => r.events))) return;
+        push();
+      }, pollMs);
       req.on('close', () => clearInterval(timer));
       return;
     }

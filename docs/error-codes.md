@@ -200,3 +200,18 @@ The canvas run route (#32 step 3, **off by default**):
 A real runtime's Submit whose `evidence[].cmd` or `check` holds a URL is
 `E_SCHEMA_INVALID` with `path` at that evidence entry: the runtime goes to the
 network, the products may not depend on it.
+
+Sub-pipeline node (`type: pipeline`, #流水线:#36; **new names, separate doc:
+`docs/sub-pipeline.md`**):
+
+- `E_FLOW_VERSION_MISMATCH` (block, not locatable) — the node pins
+  `version: sha256:<hex>` and the child flow's bytes are not those. No child run is
+  created; `fix` carries the wanted and the actual sha256. There is no history
+  store, so a pin can only match the current bytes.
+- `E_SUBPIPELINE_NOT_FOUND` (block, not locatable) — the child flow `pipeline:`
+  names does not exist inside the project, or a run with the child's id is still
+  live under it (nothing is overwritten). No child run is created.
+- `E_SUBPIPELINE_FAILED` (block, not locatable) — the child run (blocking wait)
+  ended without `status: ok`. The parent's `stage.end(failed)` carries it, `fix`
+  names the child `run_id` and the child's own failure code. An aborted child
+  keeps `E_STAGE_ABORTED`, an exhausted loop keeps `E_LIMIT_UNBOUNDED`.

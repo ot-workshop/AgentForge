@@ -192,3 +192,25 @@ test('#36 validate：wait 不是两值之一 → E_SCHEMA_INVALID；子 flow 不
     assert.ok(errs.some((e) => e.code === 'E_SCHEMA_INVALID' && new RegExp(`${field}`).test(e.path)), `${field}: ${b.stdout}`);
   }
 });
+
+test('#36 /events 的收口：父的 async 子流水线还在跑时，流不关闭（A2.4b 的「空集即关」要让位给未结束的子）', async () => {
+  const root = project();
+  const { pipelineAsyncOpen } = await import('../src/serve.js');
+  // 父 run：sub 节点 async，父自己已有 run.end；子 run 还没结束
+  const parentEvents = [
+    { seq: 1, run_id: 'pa', type: 'run.start', stage: null, payload: {} },
+    { seq: 2, run_id: 'pa', type: 'stage.start', stage: 'sub', iteration: 1, payload: {} },
+    { seq: 3, run_id: 'pa', type: 'stage.end', stage: 'sub', iteration: 1, payload: { status: 'ok', submit: { outputs: { sub_pipeline: { run_id: 'pa-sub-1', status: 'running', wait: 'async' } } } } },
+    { seq: 4, run_id: 'pa', type: 'run.end', stage: null, payload: { status: 'ok' } },
+    { seq: 5, run_id: 'pa-sub-1', type: 'run.start', stage: null, payload: { parent: { run_id: 'pa', stage: 'sub', iteration: 1 } } },
+    { seq: 6, run_id: 'pa-sub-1', type: 'stage.start', stage: 'slow', iteration: 1, payload: {} },
+  ];
+  // snapshot() 会为只出现过 run.start/stage.start 的子 run 建一行（这里手写等价的行）
+  const snap = (evs) => ({ runs: [...new Set(evs.map((e) => e.run_id))].map((id) => ({ run_id: id, stages: [], lastSeq: 0 })) });
+  assert.equal(pipelineAsyncOpen(snap(parentEvents), parentEvents), true, '子还在跑：流要留着');
+  const closedChild = [...parentEvents, { seq: 7, run_id: 'pa-sub-1', type: 'run.end', stage: null, payload: { status: 'ok' } }];
+  assert.equal(pipelineAsyncOpen(snap(closedChild), closedChild), false, '子和父都结束了：流可以关');
+  // blocking 的父不靠这个判定：父的 run.end 就是结束
+  const blocking = parentEvents.slice(0, 4).map((e) => (e.seq === 3 ? { ...e, payload: { status: 'ok', submit: { outputs: { sub_pipeline: { run_id: 'pa-sub-1', status: 'ok' } } } } } : e));
+  assert.equal(pipelineAsyncOpen(snap(blocking), blocking), false);
+});
