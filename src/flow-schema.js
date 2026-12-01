@@ -16,7 +16,7 @@
 //
 // `required` is for the author's form; `bounds` is what the validator enforces.
 
-const NODE_KINDS = ['agent', 'script', 'judge'];
+const NODE_KINDS = ['agent', 'script', 'judge', 'call'];
 const TYPES = ['text', 'json', 'file', 'tree', 'number', 'boolean'];
 
 const SLOT = (doc) => ({ kind: 'map', values: TYPES, doc });
@@ -73,6 +73,15 @@ export const FLOW_SCHEMA = {
           { name: 'inputs', ...SLOT('declared inputs (name → {type, required?})') },
           { name: 'outputs', ...SLOT('each output is written as <name>.json'), required: true },
           { name: 'env', kind: 'map', values: ['cred'] },
+          { name: 'runtime', kind: 'object', fields: 'runtime' },
+        ],
+      },
+      call: {
+        when: { type: 'call' },
+        fields: [
+          { name: 'connector', kind: 'text', required: true, doc: 'a name in connectors/<name>.yaml' },
+          { name: 'with', kind: 'map', doc: 'the connector inputs; header values are cred://<name> only' },
+          { name: 'outputs', ...SLOT('what the connector output provides (read by downstream nodes)') },
           { name: 'runtime', kind: 'object', fields: 'runtime' },
         ],
       },

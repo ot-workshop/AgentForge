@@ -178,3 +178,11 @@ shangxinha bc3af050：「根据 yaml … 确定 flow 流程图，保证一致性
 - **validator 与界面都从它读**：画布按 `nodeFields(type)` 画表单，记录页按 `FLOW_SCHEMA.events` 显示；以后加 `call` 节点或连接器，是加一条目录 + 运行时，不是每处手写一份表单。
 - **一致性**：`ui/flow-yaml.js` 的模型现在保留 `type`（此前会丢），`semantics()` 也包含它；`test/flow-schema.test.js` 断言「YAML → 画布模型 → YAML 语义相等、二次往返是不动点」，新类型必须加一条。
 - `flow.params` 的声明形状（`type/default/required`）也在目录里：画布的参数表与运行填值面板都按它生成，`{{params.x}}` 未声明由校验器报 `E_UNKNOWN_REF`。
+
+---
+
+## 附：`type: call` 节点与连接器（#流水线:#30，shangxinha 649efd71）
+
+- 只有一种新节点类型 `call`（没有独立的 `http` 类型）：`connector: <name>` 指向项目里的 `connectors/<name>.yaml`；`with` 给连接器的输入，`outputs` 声明它能提供什么（`submit.outputs`，下游用 `{{<node>.<output>}}` 取）。
+- 由**编排器自己发请求**（`src/connectors.js`，`node:http/https`，不开壳、不起执行器）：节点时限即请求超时；`headers` 的值只许 `cred://<name>`，密钥由连接器的 `secret`/`secret_header` 指向凭据对象并在发请求时注入，不进事件；目标主机必须在连接器 `network` 白名单里（精确主机名，重定向不跟随），否则 `E_CONNECTOR_NETWORK` 且请求不发出；401/403 → `E_CONNECTOR_AUTH`，超时 → `E_CONNECTOR_TIMEOUT`。回复大于 2 MiB 即停止读取并报 `E_CONNECTOR_NETWORK`。
+- 结果写在 `stage.end.payload.submit`（`outputs` + `connector: {name, kind, status, duration_ms}`），状态 `ok` 时走 `on: {from: check.result, status: pass}`，失败时走 `fail`；只做输入 → 输出，不做控制流。

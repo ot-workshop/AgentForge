@@ -1,0 +1,15 @@
+# A generic HTTP connector (#流水线:#30). A `type: call` node names it with
+# `connector: http` and passes its inputs through `with:`.
+id: http
+kind: http
+inputs:
+  url: { type: text, required: true }
+  method: { type: text, default: GET }
+  headers: { type: map }
+  body: { type: json }
+# Only these hosts may be reached; a redirect is never followed, so a reply cannot
+# move the request to another host.
+network:
+  - "127.0.0.1"
+  - localhost
+output: { type: json }

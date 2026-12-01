@@ -6,6 +6,7 @@ import { structuredError } from './errors.js';
 import { parseYaml } from './yamlish.js';
 import { loadRole, responsibilityOf, mergePermissions } from './roles.js';
 import { isPlainNode, checkPlainNode } from './plain.js';
+import { checkConnector, checkCallNode, connectorFile, connectorNames } from './connectors.js';
 import { PARAM_NAME_RE, PARAM_TYPES, coerceDefault, templateRefs, stringLeaves } from './params.js';
 
 // The executors the platform can start (#流水线:#26). `fake` is the test harness only.
@@ -636,9 +637,25 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
       }
     }
   }
+  // #30: every connector file this project ships must declare itself correctly.
+  for (const name of connectorNames(projectRoot)) {
+    const cf = connectorFile(projectRoot, name);
+    let decl = null;
+    try { decl = parseYaml(fs.readFileSync(cf, 'utf8'), cf); } catch { errors.push(code('E_SCHEMA_INVALID', { path: `connectors/${name}.yaml`, ids: [], fix: { action: 'a connector file is valid YAML', connector: name } })); continue; }
+    for (const p of checkConnector(decl)) errors.push(code('E_SCHEMA_INVALID', { path: `connectors/${name}.yaml#${p.field}`, ids: [], fix: { ...p, connector: name } }));
+  }
   // #29: a plain node's own fields (script: run/inputs/outputs; judge: test), and
   // an agent node must still name a block that exists.
   for (const n of nodes) {
+    if (n?.type === 'call') {
+      // #30: a call node names one of the project's connectors; the connector file
+      // itself is checked once below, before the run could ever reach it.
+      for (const p of checkCallNode(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
+      if (typeof n.connector === 'string' && !connectorNames(projectRoot).includes(n.connector)) {
+        errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${n.id}.connector`, ids: [n.id], fix: { ref: n.connector, refKind: 'connector', available: connectorNames(projectRoot) } }));
+      }
+      continue;
+    }
     if (isPlainNode(n) || n.type !== undefined) {
       for (const p of checkPlainNode(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
       continue;

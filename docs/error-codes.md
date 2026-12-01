@@ -176,6 +176,18 @@ Plain nodes (script / judge, #流水线:#29; **new names, not in the table above
   `stage.end.payload.submit.judge` carries the rule and the observed value; the
   stage status is `failed`, so a `on: {status: fail}` edge branches on it.
 
+Connectors for `type: call` nodes (M3 block 3/3, 员工一号 649efd71; **new names,
+not in the table above**):
+
+- `E_CONNECTOR_NETWORK` (block, not locatable) — the target host is not in the
+  connector's `network` allowlist (no request is sent; redirects are never
+  followed), or the remote service answered with an error status / could not be
+  reached. `fix` carries `status` / `host` / `allowed` when known.
+- `E_CONNECTOR_AUTH` (block, not locatable) — the remote service answered 401 or
+  403. The credential itself is never echoed; `fix` carries `status`.
+- `E_CONNECTOR_TIMEOUT` (block, not locatable) — the request did not finish inside
+  the node's effective timeout; `fix` carries `timeout_ms`.
+
 A real runtime's Submit whose `evidence[].cmd` or `check` holds a URL is
 `E_SCHEMA_INVALID` with `path` at that evidence entry: the runtime goes to the
 network, the products may not depend on it.
