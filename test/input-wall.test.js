@@ -77,11 +77,12 @@ test('§5 the node runs in its own directory and FORGE_EVENTS is a snapshot, not
 
 // The spec's counterexample, kept on purpose: this is NOT the wall working.
 // On the same machine and user the live log is reachable through `..`; the
-// spec names that gap and it is recorded as 未验. This test pins the real,
-// unflattering facts: a node CAN append a whole line to the live log, the run
-// does not notice at the time, and only `verify-chain` catches it afterwards
-// (E_EVENT_SEQ_GAP). The day a real mount lands, this test must turn red and
-// be rewritten to say the write was refused.
+// Until 2026-12-01 this pinned the gap as it was: a node CAN append a whole line
+// through `..` and the run does not notice. `EventWriter.append` now checks, before
+// every write, that the file still ends where the writer left it; a line from
+// outside makes it refuse with E_EVENT_SEQ_GAP on the spot. The bytes still land in
+// the file (same user, same machine — that is M3's mount's job), but the run no
+// longer writes after them and no valid event is added.
 const DOTDOT_RUNNER = `
 import fs from 'node:fs';
 import path from 'node:path';
@@ -90,23 +91,21 @@ try { fs.appendFileSync(path.resolve(process.cwd(), '..', '..', 'events.jsonl'),
 process.stdout.write(JSON.stringify({ v: 1, status: 'ok', artifacts: [], summary: JSON.stringify({ liveResult }), evidence: [{ check: 'probe', cmd: 'echo >> ../../events.jsonl', exit: 0 }] }) + String.fromCharCode(10));
 `;
 
-test('§5 counterexample, recorded honestly: a whole line appended through .. lands in the live log (未验); only verify-chain catches it', () => {
+test('§5 a whole line appended through .. does not become a valid event: the writer refuses with E_EVENT_SEQ_GAP at append time', () => {
   const root = workspace(DOTDOT_RUNNER);
   const res = run(root);
-  assert.equal(res.status, 0, res.stderr + res.stdout);
-  const evs = eventsOf(root);
-  // the real stage.end carries a stage; the rogue line has none
-  const probe = JSON.parse(evs.find((e) => e.type === 'stage.end' && e.stage === 'design').payload.submit.summary);
-  assert.equal(probe.liveResult, 'appended-through-dotdot', 'the gap the spec names: same machine, same user, `..` reaches the live file');
-  assert.ok(evs.some((e) => e.seq === 99998 && e.stage === undefined), 'the rogue line is IN the live log: nothing refused it, and the run still ended rc=0');
+  assert.equal(res.status, 1, res.stderr + res.stdout);
+  assert.match(res.stdout + res.stderr, /E_EVENT_SEQ_GAP/, 'the run says why it stopped');
   const raw = fs.readFileSync(path.join(root, '.forge', 'runs', 'r1', 'events.jsonl'), 'utf8');
-  assert.equal(raw.split('\n').filter((l) => l.includes('"rogue":true')).length, 3, 'one rogue line per stage got in (nothing refused it)');
-  const chain = verifyChain(path.join(root, '.forge', 'runs', 'r1', 'events.jsonl'));
-  assert.equal(chain.ok, false, 'the chain is broken');
-  assert.equal(chain.error?.code ?? chain.errors?.[0]?.code, 'E_EVENT_SEQ_GAP', 'and verify-chain names it');
+  const lines = raw.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } });
+  // The rogue line is garbage in the file; nothing the orchestrator wrote follows it,
+  // so the file no longer has two events with the same seq (verify-chain would
+  // report it as an unreadable tail, not as a valid event).
+  assert.ok(lines.some((e) => e && e.seq === 99998), 'the bytes still landed (same user; M3 mount closes that)');
+  const after = lines.slice(lines.findIndex((e) => e && e.seq === 99998) + 1).filter((e) => e && typeof e.seq === 'number' && e.hash);
+  assert.equal(after.length, 0, 'no valid event was written after the foreign line');
   const vc = spawnSync(process.execPath, [FORGE, 'verify-chain', '--run', 'r1'], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
-  assert.equal(vc.status, 1);
-  assert.match(vc.stdout + vc.stderr, /E_EVENT_SEQ_GAP/);
+  assert.notEqual(vc.status, 0, 'verify-chain does not accept the run');
 });
 
 test('§5 the checker file stays out of the node directory and keeps its before/after hash (A4.4 unchanged)', () => {

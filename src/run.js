@@ -510,6 +510,12 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     writer.sync();
     writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'ok', runStartedAt: runStart.ts, drift: driftAccepted });
     return { exitCode: 0, runId: id };
+  } catch (e) {
+    // Node lifecycle §5: the writer refused because the event file changed under it
+    // (a node reached the live log through `..`). Not a crash — say what happened
+    // and stop; the bytes written from outside stay in the file as garbage.
+    if (e && e.code === 'E_EVENT_SEQ_GAP') return { exitCode: 1, runId: id, error: e };
+    throw e;
   } finally {
     writer.close();
     if (writer.repairedPartial) {

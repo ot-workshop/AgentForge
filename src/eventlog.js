@@ -126,12 +126,14 @@ export class EventWriter {
       ? this.events[this.events.length - 1].seq + 1
       : 1;
     this.fd = null;
+    this.ownSize = 0;
   }
 
   open() {
     // The lock is acquired by the caller (lock.js) before constructing us.
     this.fd = fs.openSync(this.file, 'a');
     this.repairTrailingPartial();
+    this.ownSize = fs.fstatSync(this.fd).size;
     return this;
   }
 
@@ -154,7 +156,19 @@ export class EventWriter {
     this.nextSeq = 1;
   }
 
+  // Node lifecycle §5 (#22, 员工一号 2026-12-01): before trusting the cached head,
+  // check the file on disk ends exactly where this writer left it. A node that
+  // reached the live log through `..` and appended a line makes the file disagree;
+  // the run is refused here instead of writing a second event with the same seq.
+  assertOwnHead() {
+    if (this.fd === null) return;
+    const size = fs.fstatSync(this.fd).size;
+    if (size === this.ownSize) return;
+    throw structuredError({ code: 'E_EVENT_SEQ_GAP', severity: 'block', locatable: false, path: `${this.file}#${this.nextSeq}`, ids: [`run:${path.basename(path.dirname(this.file))}`], fix: { action: 'the event file changed under the orchestrator (a writer outside it); this run is not trusted — rerun it; inspect the appended lines', expected_size: this.ownSize, found_size: size } });
+  }
+
   append(fields) {
+    this.assertOwnHead();
     const body = {
       v: 1,
       seq: this.nextSeq,
@@ -164,6 +178,7 @@ export class EventWriter {
     };
     const ev = sealEvent(body);
     fs.writeSync(this.fd, serializeEvent(ev) + '\n');
+    this.ownSize = fs.fstatSync(this.fd).size;
     this.events.push(ev);
     this.prev = ev.hash;
     this.nextSeq++;
