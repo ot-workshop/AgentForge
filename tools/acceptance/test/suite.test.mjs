@@ -24,8 +24,8 @@ function scratchCopy() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'af-suite-'));
   // Only what the probes read: code, fixtures, flows, deploy scripts, the suite.
   // Copying `.git` made every test clone a full checkout for nothing.
-  for (const d of ['src', 'bin', 'fixtures', 'flows', 'blocks', 'agents', 'checks', 'deploy', 'tools', 'package.json']) {
-    fs.cpSync(path.join(REPO, d), path.join(dir, d), { recursive: true });
+  for (const d of ['src', 'bin', 'fixtures', 'flows', 'blocks', 'agents', 'checks', 'roles', 'deploy', 'tools', 'package.json']) {
+    if (fs.existsSync(path.join(REPO, d))) fs.cpSync(path.join(REPO, d), path.join(dir, d), { recursive: true });
   }
   fs.rmSync(path.join(dir, '.forge'), { recursive: true, force: true });
   return dir;
@@ -39,7 +39,7 @@ const pickOne = (repo) => runSuite(repo);
 // a flow whose blocks/ it cannot find is refused (E_UNKNOWN_REF) -- into the scratch
 // root and run from there.
 function seedRun(repo, root, runId = 'linear-golden') {
-  for (const d of ['flows', 'blocks', 'agents', 'checks']) fs.cpSync(path.join(repo, d), path.join(root, d), { recursive: true });
+  for (const d of ['flows', 'blocks', 'agents', 'checks', 'roles']) fs.cpSync(path.join(repo, d), path.join(root, d), { recursive: true });
   return spawnSync(process.execPath, [path.join(repo, 'bin', 'forge.js'), 'run', '--run', runId, '--flow', 'flows/main.yaml'], {
     cwd: root,
     env: { ...process.env, FORGE_ROOT: root },

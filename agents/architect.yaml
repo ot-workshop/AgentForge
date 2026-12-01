@@ -1,10 +1,13 @@
 name: architect
 version: 1
+# Free-text description only, never a permission (role layer #25); the merge is
+# `responsibility` + roles/architect.yaml.
 identity:
   role: 需求拆解
 model: { provider: fake, model: fake }
 runtime:
   runner: fake
+responsibility: architect
 responsibilities:
   may: [read_request]
   may_not: [modify_checks]

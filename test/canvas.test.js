@@ -67,7 +67,7 @@ process.on('exit', () => fs.rmSync(WORK, { recursive: true, force: true }));
 
 async function withServer(fn, { bare = false } = {}) {
   const root = bare ? fs.mkdtempSync(path.join(os.tmpdir(), 'forge-bare-')) : fs.mkdtempSync(path.join(WORK, 'root-'));
-  for (const d of ['blocks', 'agents', 'checks', 'flows']) fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
+  for (const d of ['blocks', 'agents', 'checks', 'flows', 'roles']) fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
   const server = createServer({ rootDir: root });
   const port = await listen(server);
   try {

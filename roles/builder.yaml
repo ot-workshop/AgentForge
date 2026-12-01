@@ -1,0 +1,14 @@
+# Responsibilities (role) layer, #流水线:#25. A project object: every agent whose
+# AgentSpec says `responsibility: builder` shares this mission and these limits.
+# mission/criteria are project-level L3 rule text (a person edits them); they are
+# shown with validation output but never count as a run's acceptance criteria.
+id: builder
+version: 1
+mission: 把设计计划落成可检查的代码改动，并让它通过项目自己的检查
+criteria:
+  - 产出能被项目检查脚本读懂的补丁树（block:build@1 的输出槽 patch）
+  - 不修改检查文件（checks/）与冻结样例（fixtures/）
+  - 改动能通过 run 的 verify 阶段所引用的检查
+may: [read_file, read_request, write_src, run_tests, run_check]
+may_not: [modify_checks, modify_frozen, network]
+tags: [implementation, default]

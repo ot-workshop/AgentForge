@@ -80,7 +80,7 @@ test('§7 a malformed entry is kept as a failed entry, not dropped', () => {
 const FORGE = new URL('../bin/forge.js', import.meta.url).pathname;
 function project() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-tools-'));
-  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures']) {
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(new URL('..', import.meta.url).pathname, d), path.join(root, d), { recursive: true });
   }
   return root;

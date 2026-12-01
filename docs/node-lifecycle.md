@@ -133,3 +133,14 @@ a7840ff0（加第 7 条：工具调用清单）。
 - **遮**：节点 Submit（两条执行器路径）写出前把本节点自己的每个值替换成 `[masked]`（`redactValues`，长的先换）。这是保底；判红仍按方案用逐字比对 + 密钥形状正则扫事件/日志/任务书/页面。
 
 §5 的「经 `..` 写实时日志」与凭据无关：那里写的是事件行，不是环境；凭据值也不会出现在事件里，除非某个节点自己把它写回 Submit —— 那一层由上面的遮 + V4.4 的扫描兜住。
+
+---
+
+## 附：职责（role）层（#流水线:#25，员工一号 23c0de04 / shangxinha db8fcb48）
+
+本层回答「在这个项目里，担任这个角色的人/agent 共同认同的目标和判据」；它和节点生命周期各条的关系只有两点：
+
+- **它不是 §6 的验收判据。** 角色的 `mission` / `criteria` 是项目级 L3 规则文本（人写），只出现在校验产物与记录里；`forge accept` 仍然只认人开启 run 时给的 `--acceptance`。角色存在与否不改变 `gate.decision` 的任何规则。
+- **它只收窄 §7 里节点能用的工具。** 合并规则：`may_not` = 角色 ∪ agent（角色的 `may_not` 是硬限制，spec 写同名 `may` 也打不开）；`may` = 角色 ∩ agent（要靠角色给的工具必须由角色列出；`tools.allow` 仍按旧规则单独放行，只是不能打开 `may_not`）。`tags` 只用于展示/聚合，不参与任何判定。
+
+文件与引用：项目内 `roles/<id>.yaml`（`id`、`mission`、`criteria[]`、`may[]`、`may_not[]`、`tags[]`、可选 `version`），AgentSpec 用 `responsibility: <id>` 指向它；`identity.role` 仍是自由文本、不当权限；引用为空串/格式不对/文件不存在都是 `E_UNKNOWN_REF`（`fix.refKind = "role"`）。角色相关 L2 决定按约定带 `responsibility` 字段——本轮只定形状，不实现落盘。

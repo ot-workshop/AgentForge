@@ -17,7 +17,9 @@ try {
   // Only flows/ used to be copied: on #10 `run` validates the flow before it runs,
   // and a flow whose blocks/ cannot be found is refused (E_UNKNOWN_REF), so the
   // probe could no longer reach the manifest at all (found on 4de2dea, 08:5xZ).
-  for (const d of ['flows', 'blocks', 'agents', 'checks']) fs.cpSync(path.join(repo, d), path.join(root, d), { recursive: true });
+  // roles/ too: since #25 an AgentSpec's `responsibility` is checked against it.
+  for (const d of ['flows', 'blocks', 'agents', 'checks', 'roles']) if (fs.existsSync(path.join(repo, d))) fs.cpSync(path.join(repo, d), path.join(root, d), { recursive: true });
+  fs.copyFileSync(path.join(repo, 'package.json'), path.join(root, 'package.json'));
   const r = spawnSync(process.execPath, [path.join(repo, 'bin', 'forge.js'), 'run', '--run', 'rel-1', '--flow', 'flows/main.yaml'], {
     cwd: root,
     env: { ...process.env, FORGE_ROOT: root },

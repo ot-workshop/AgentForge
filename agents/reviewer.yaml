@@ -5,6 +5,7 @@ identity:
 model: { provider: fake, model: fake }
 runtime:
   runner: fake
+responsibility: reviewer
 responsibilities:
   may: [read_artifact, run_check]
   may_not: [write_src]

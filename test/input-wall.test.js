@@ -15,7 +15,7 @@ const REPO = new URL('..', import.meta.url).pathname;
 
 function workspace(runnerBody) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-wall-'));
-  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures']) {
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), runnerBody);
@@ -124,7 +124,7 @@ test('§5 the checker file stays out of the node directory and keeps its before/
 // FORGE_* variables that name the live files. The `..` gap stays 未验 (above).
 function runtimeWorkspace(runtimeBody) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-wall-rt-'));
-  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures']) {
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
   fs.writeFileSync(path.join(root, 'agents', 'architect.yaml'), 'name: architect\nlimits:\n  timeout_s: 30\n');

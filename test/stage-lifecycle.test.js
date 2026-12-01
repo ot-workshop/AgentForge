@@ -14,7 +14,7 @@ const FORGE = new URL('../bin/forge.js', import.meta.url).pathname;
 function workspace(runnerBody) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-lifecycle-'));
   const REPO = new URL('..', import.meta.url).pathname;
-  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures']) {
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), runnerBody);
