@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { structuredError } from '../errors.js';
+import { buildRuntimePrompt } from './prefix.js';
 
 export const DEFAULT_TIMEOUT_S = 120;
 
@@ -148,6 +149,43 @@ function parseReply(stdout) {
   return parseEvents(stdout).text;
 }
 
+// Each executor prints its events in its own JSONL dialect; this maps all three
+// to the same { events, bad, text } (#流水线:#26).
+//   opencode      {type:"text", part:{text}}                    (plus step_* etc.)
+//   codex (--json) {type:"item.completed", item:{type:"agent_message", text}}
+//   claude (--print --output-format json)
+//                 {result:"<final text>", is_error, session_id, ...}
+export function parseExecutorEvents(stdout, executor = 'opencode') {
+  const text = [];
+  let events = 0;
+  let bad = 0;
+  const lines = String(stdout ?? '').split('\n').filter((l) => l.trim());
+  for (const line of lines) {
+    let ev;
+    try { ev = JSON.parse(line); } catch { bad += 1; continue; }
+    if (!ev || typeof ev !== 'object') { bad += 1; continue; }
+    if (executor === 'codex') {
+      if (typeof ev.type !== 'string') { bad += 1; continue; }
+      events += 1;
+      if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && typeof ev.item.text === 'string') text.push(ev.item.text);
+    } else if (executor === 'claude-code') {
+      // one JSON document on stdout: the final result; `result` is the reply.
+      if (typeof ev.result === 'string') {
+        events += 1;
+        text.push(ev.result);
+      } else if (typeof ev.type === 'string') {
+        events += 1;
+        if (typeof ev.message?.content === 'string') text.push(ev.message.content);
+      } else { bad += 1; }
+    } else {
+      if (typeof ev.type !== 'string') { bad += 1; continue; }
+      events += 1;
+      if (ev.type === 'text' && typeof ev.part?.text === 'string') text.push(ev.part.text);
+    }
+  }
+  return { events, bad, text: text.join('\n').trim() };
+}
+
 // The command line is a product decision (员工一号 7d5e5805 的核实意见): the message
 // goes as one argv element, no `--auto` (an approval prompt stays a prompt; a
 // node that cannot write without it fails and says why), no model pin (the
@@ -164,6 +202,38 @@ export function opencodeEnv(env) {
   const out = cleanEnv(env);
   for (const k of OC_ENV_DROP) delete out[k];
   return out;
+}
+
+// The argv each executor needs for one non-interactive run reading the prompt
+// from stdin. Measured on this machine 2026-12-01:
+//   opencode v2.2.7 : `opencode run --archived --format json`
+//   codex  0.167.2  : `codex exec --json --skip-git-repo-check --sandbox <mode> --ephemeral -`
+//                     (prompt `-` = stdin; `--json` = JSONL events on stdout)
+//   claude          : no non-interactive call could be measured here (the native
+//                     binary is not installed: `claude --version` errors), so the
+//                     adapter uses the documented `claude -p --output-format json`
+//                     and says so in the PR; a deployment must re-measure it.
+export function executorArgs(executor, task = {}) {
+  if (executor === 'fake') {
+    // Harness only: the binary is --runtime-bin and its dialect is opencode's.
+    return [];
+  }
+  if (executor === 'codex') {
+    const mode = task.sandbox === 'none' ? 'workspace-write' : (task.sandbox ?? 'workspace-write');
+    return ['exec', '--json', '--skip-git-repo-check', '--sandbox', mode, '--ephemeral', '-'];
+  }
+  if (executor === 'claude-code') {
+    return ['-p', '--output-format', 'json'];
+  }
+  return opencodeArgs();
+}
+
+// One executor's environment: the live-run names never reach any of them, and
+// each gets only the switches it needs to read its prompt from stdin.
+export function runtimeEnv(executor, env) {
+  if (executor === 'opencode' || executor === 'fake') return { ...opencodeEnv(env), OPENCODE: '' };
+  if (executor === 'claude-code') return cleanEnv(env);
+  return cleanEnv(env);
 }
 
 function readRuntimeVersion(binary, cwd) {
@@ -207,7 +277,8 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
   timeoutS = Number.isInteger(timeoutS) && timeoutS > 0 ? timeoutS : DEFAULT_TIMEOUT_S;
   const startedAt = Date.now();
   const version = await readRuntimeVersion(binary, runDir);
-  const prompt = buildPrompt(task);
+  // #26: one fixed prefix per executor, then the variable part.
+  const prompt = buildRuntimePrompt({ rootDir: process.cwd(), executor: task.executor ?? 'opencode', task }) ?? task.prompt ?? buildPrompt(task);
   const fail = (code, fix) => {
     const err = structuredError({ code, severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix });
     err.exitCode = 3;
@@ -218,10 +289,19 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     // src/run.js). The runtime stays in THAT group's session: `detached: false`
     // (detaching would make it a new session that a group kill of the leader
     // misses, measured 2026-12-01). Not a leader -> keep our old own-group start.
-    const child = spawn(binary, opencodeArgs(), {
+    const executor = task.executor ?? 'opencode';
+    const argv = executorArgs(executor, task);
+    // A model pin, when the node names one (#26): same position for both CLIs that
+    // take it as a flag (`-m` before the message/stdin marker).
+    if (task.model) {
+      const at = executor === 'codex' ? argv.length - 1 : 0;
+      const flag = { codex: '-m', opencode: '-m', 'claude-code': '--model' }[executor] ?? '-m';
+      argv.splice(at, 0, flag, String(task.model));
+    }
+    const child = spawn(binary, argv, {
       cwd: runDir,
       // The prompt is on stdin; opencode must not pre-read it as its own message.
-      env: { ...opencodeEnv(process.env), OPENCODE: '' },
+      env: runtimeEnv(executor, process.env),
       detached: process.env.FORGE_NODE_LEADER !== '1',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -260,7 +340,16 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       clearTimeout(timer);
       const elapsed = Date.now() - startedAt;
       const endsAt = new Date(startedAt + elapsed).toISOString();
-      const parsed = parseEvents(stdout);
+      const parsed = parseExecutorEvents(stdout, executor);
+      if (executor === 'claude-code') {
+        // A claude `--print` run reported a failure inside its JSON document.
+        try {
+          const doc = JSON.parse(stdout.trim().split('\n').at(-1));
+          if (doc && doc.is_error) {
+            return reject(fail(/401|unauthori[sz]ed|api key|invalid x-api-key/i.test(String(doc.result)) ? 'E_RUNTIME_AUTH' : 'E_RUNTIME_UNAVAILABLE', { action: 'none: rerun to retry', runtime: executor, detail: errorDetail(String(doc.result ?? ''), stdout, vals()) }));
+          }
+        } catch { /* not a single JSON document: the generic checks below decide */ }
+      }
       const reply = scrub(parsed.text, vals());
       const detail = errorDetail(stderr, stdout, vals());
       if (timedOut || signal) {

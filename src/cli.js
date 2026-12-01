@@ -30,7 +30,8 @@ const USAGE = `forge <command> [options]
   credential list                            名字 + 创建时间 + 被哪些 Flow 引用（没有值）
   credential rm <name>                       删一个（同样只报名字）
   validate <flow.yaml> [--json]          块按 FORGE_ROOT，否则流程文件所在仓库
-  run --run <run_id> --flow <path> [--stage-timeout <s>] [--runtime design] [--max-runtime-calls <n>]
+  run --run <run_id> --flow <path> [--stage-timeout <s>] [--runtime design] [--runtime-bin <path>]
+                                             [--max-runtime-calls <n>]
                                              [--by <name> --goal <text> --acceptance <ref>]
                                              （--by/--goal/--acceptance 三者一起给 = 人开启：run.start 记人、
                                                目标与验收标准，之后才能 forge accept；
@@ -243,6 +244,9 @@ export async function main(argv = process.argv.slice(2)) {
         if (given > 0 && given < 3) throw usageError('--by, --goal and --acceptance go together (a person opens a run with its acceptance criteria)');
         const res = await runLinear({
           rootDir: root(),
+          // --runtime-bin <path> pins the binary of the --runtime stage (#26); without
+          // it that stage uses $FORGE_RUNTIME_BIN, else its executor's own name.
+          runtimeBin: opts['runtime-bin'] && opts['runtime-bin'] !== true ? String(opts['runtime-bin']) : undefined,
           stageTimeoutS: stageTimeout,
           openedBy: by ? { name: by, goal, acceptance } : null,
           flowPath,

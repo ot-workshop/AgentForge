@@ -1,0 +1,49 @@
+// Fixed prompt prefix per executor (#流水线:#26, 员工一号 06fde83b).
+//
+// Each executor has one file whose first part never changes from run to run:
+// the system role, the flow's shape rules, and the standing instruction ("write
+// only plan.md"). The variable part (run id, node directory, the task) is
+// appended after it. Two calls of the same executor therefore start with
+// byte-identical stdin, which is what a vendor's prefix cache keys on.
+//
+// The files under prompts/<executor>.md are plain text with `$VARIABLE` slots;
+// only the part before the first slot is fixed (see FIXED_PREFIX below).
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const EXECUTORS = ['opencode', 'claude-code', 'codex'];
+// slots are filled from the task; everything from the first slot on is variable
+export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID'];
+
+export function promptFile(rootDir, executor) {
+  return path.join(rootDir, 'prompts', `${executor}.md`);
+}
+
+// The fixed part of an executor's prompt: the file's text up to the first slot.
+export function fixedPrefix(rootDir, executor) {
+  const f = promptFile(rootDir, executor);
+  if (!fs.existsSync(f)) return null;
+  const text = fs.readFileSync(f, 'utf8');
+  const cut = PREFIX_SLOTS.map((s) => text.indexOf(s)).filter((i) => i >= 0).sort((a, b) => a - b)[0];
+  return cut === undefined ? text : text.slice(0, cut);
+}
+
+// Fill a template's slots; an unknown `$NAME` is left as written (a prompt is
+// text, not code — nothing here evaluates it).
+export function fillTemplate(text, vars) {
+  return String(text).replace(/\$(STAGE|FLOW_NODES|TASK|NODE_DIR|RUN_ID)\b/g, (m, k) => (vars[k] === undefined ? m : String(vars[k])));
+}
+
+// The full prompt for one call: the executor's file (prefix + slots) filled in.
+export function buildRuntimePrompt({ rootDir, executor, task }) {
+  const f = promptFile(rootDir, executor);
+  if (!fs.existsSync(f)) return null;
+  const nodes = (task?.doc?.nodes ?? []).map((n) => `- ${n.id} (${n.uses})`).join('\n') || '(none)';
+  return fillTemplate(fs.readFileSync(f, 'utf8'), {
+    STAGE: task?.stage ?? 'design',
+    FLOW_NODES: nodes,
+    TASK: task?.request ?? '',
+    NODE_DIR: task?.node_dir ?? 'the current directory',
+    RUN_ID: task?.run_id ?? '',
+  });
+}

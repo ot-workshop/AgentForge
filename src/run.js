@@ -18,6 +18,7 @@ import { project } from './project.js';
 import { stronglyConnectedIds } from './graph.js';
 import { toolList, submitForEvent } from './tools.js';
 import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
+import { buildRuntimePrompt } from './runtime/prefix.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
 // Checker definitions live in the run dir and are read-only to the runner (A4.4).
@@ -36,7 +37,7 @@ export function recordFlowPath(flowPath, rootDir) {
   return rel.split(path.sep).join('/');
 }
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null }) {
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -336,7 +337,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       });
       if (runtime?.stage === stage && runtimeCalls + 1 <= quota) {
         runtimeCalls += 1;
-        res = await invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, abortWatch, credentialEnv: creds.env });
+        res = await invokeRuntime({ runtime: runtimeBin ? { ...runtime, bin: runtimeBin } : runtime, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId: id, abortWatch, credentialEnv: creds.env });
       } else if (runtime?.stage === stage) {
         abortWatch.now();
         await abortSeen;
@@ -684,6 +685,36 @@ const RUNTIME_EVIDENCE_URL = /\b(?:https?|ftp|wss?):\/\//i;
 // contract: a non-zero exit without an answer is a crash, exit 2). The adapter
 // is async and gets a hard timeout; its whole process group is killed on
 // timeout, on adapter failure, or when the orchestrator is interrupted.
+// Executor resolution (#流水线:#26): node.runtime > AgentSpec runtime.runner > the
+// platform default (opencode). No automatic choice: an unknown name is an error.
+// `fake` is the harness executor (tests point --runtime-bin at a fake binary and
+// name `fake` so the real default is never assumed); production names are the three.
+export const EXECUTORS = ['opencode', 'claude-code', 'codex', 'fake'];
+export const DEFAULT_EXECUTOR = 'opencode';
+export function resolveExecutor(doc, rootDir, stage) {
+  const node = doc?.nodes?.find((n) => n.id === stage) ?? {};
+  const fromNode = node.runtime && (node.runtime.executor !== undefined || typeof node.runtime.runner === 'string')
+    ? { executor: node.runtime.executor ?? node.runtime.runner, model: node.runtime.model ?? null, from: 'node.runtime' }
+    : null;
+  if (fromNode) return { ...fromNode, nodeId: stage };
+  // The AgentSpec is named by the block the node uses (same rule as permissions).
+  const blockRef = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(node.uses ?? ''));
+  if (blockRef) {
+    try {
+      const block = parseYaml(fs.readFileSync(path.join(rootDir, 'blocks', blockRef[1], `v${blockRef[2]}.yaml`), 'utf8'));
+      const am = /^([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(block?.agent ?? ''));
+      if (am) {
+        const spec = parseYaml(fs.readFileSync(path.join(rootDir, 'agents', `${am[1]}.yaml`), 'utf8'));
+        const rt = spec?.runtime;
+        if (rt && (rt.executor !== undefined || typeof rt.runner === 'string')) {
+          return { executor: rt.executor ?? rt.runner, model: rt.model ?? null, from: 'agent.runtime', nodeId: stage };
+        }
+      }
+    } catch { /* an unreadable block/spec falls through to the default */ }
+  }
+  return { executor: DEFAULT_EXECUTOR, model: null, from: 'platform default', nodeId: stage };
+}
+
 async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {} }) {
   const unavailable = (detail, action = 'retry-stage') =>
     structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action, detail: String(detail).slice(-800) } });
@@ -697,6 +728,13 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
   // The run id is also the run directory name and names the artifact path.
   if (path.basename(runId) !== runId) return { submitError: unavailable('run id must be a plain directory name', 'pass a run id without path separators'), submit: null };
   const node = doc?.nodes?.find((n) => n.id === stage) ?? {};
+  // #26: the executor is resolved once (node > AgentSpec > platform default) and
+  // travels to the adapter in the task book; `runtime.bin` (FORGE_RUNTIME_BIN)
+  // still points at the binary when the node's executor is the `--runtime` stage.
+  const exec = resolveExecutor(doc, rootDir, stage);
+  if (!EXECUTORS.includes(exec.executor)) {
+    return { submitError: unavailable(`unknown executor ${JSON.stringify(exec.executor)} (${exec.from})`, 'use one of opencode | claude-code | codex'), submit: null };
+  }
   // Node lifecycle §5 (input wall), real-runtime path: same shape as the fake
   // runner — the node's cwd is its own directory, plan.md lands there, and the
   // task book points it at that directory, never at the live event log.
@@ -710,9 +748,17 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
     request: String(node.with?.request ?? '').replace(/\{\{input\.request\}\}/g, 'the request in this task'),
     doc,
     node_dir: nodeDir,
+    executor: exec.executor,
+    model: exec.model,
+    // `--runtime design --runtime-bin <path>` names the binary to run for this
+    // node whatever its executor is (tests and a deployment pin both use it).
+    runtime_bin: runtime?.bin ?? null,
     timeout_s: timeoutS,
     prev_seq: prevSeqs,
   };
+  // The prompt itself: one fixed prefix per executor, then this node's part. A
+  // harness executor ('fake') speaks opencode's dialect, so it gets opencode's prefix.
+  task.prompt = buildRuntimePrompt({ rootDir, executor: exec.executor === 'fake' ? 'opencode' : exec.executor, task }) ?? undefined;
   const started = Date.now();
   return new Promise((resolve) => {
     // Run the adapter IN this pid instead of as its child: a Node child spawned
@@ -780,14 +826,14 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
       try { submit = JSON.parse(start >= 0 ? stdout.slice(start) : '{}'); } catch { submit = null; }
       const runtimeError = submit && submit.runtimeError && submit.runtimeError.code && submit.runtimeError.severity ? submit.runtimeError : null;
       if (runtimeError) return finish({ submitError: runtimeError, submit: null, procLeft });
-      if (code === 3) return finish({ submitError: unavailable(stderr.trim() || 'adapter refused the stage', 'check the task book'), submit: null, procLeft });
+      if (code === 3) return finish({ submitError: unavailable(stderr.trim() || 'adapter refused the stage', /not found|ENOENT|no such file|not installed/i.test(stderr) ? `the executor binary (${exec?.executor ?? 'runtime'}) is not available on this machine; install it or set --runtime-bin` : 'check the task book'), submit: null, procLeft });
       if (!submit || typeof submit !== 'object' || !('status' in submit)) {
         if (code !== 0) return finish({ crash: true, stderr: stderr.trim().split('\n')[0] || `runtime exited ${code}`, procLeft });
         return finish({ submitError: structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: 'submit', ids: [`stage:${stage}`], fix: { action: 'emit a Submit JSON object with status/artifacts/summary/evidence', detail: String(stderr).slice(-400) } }), submit: null, procLeft });
       }
-      const bad = checkRuntimeSubmit(submit, stage);
+      const bad = checkRuntimeSubmit(submit, stage, { executor: exec.executor, bin: runtime.bin });
       if (bad) return finish({ submitError: bad, submit: null, procLeft });
-      submit.runtime = { ...(submit.runtime ?? {}), duration_ms: Date.now() - started };
+      submit.runtime = { ...(submit.runtime ?? {}), ...(exec.executor !== 'opencode' ? { name: exec.executor } : {}), ...(exec.model ? { model: exec.model } : {}), duration_ms: Date.now() - started };
       finish({ submit, procLeft });
     });
   });
@@ -795,7 +841,7 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
 
 // The rules the fake runner's Submit already meets, plus the one rule for real
 // runtimes (#9 b7d37ffa): evidence names a command or a path, never a URL.
-function checkRuntimeSubmit(submit, stage) {
+function checkRuntimeSubmit(submit, stage, exec = null) {
   const bad = (fix, where = 'submit') =>
     structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: where, ids: [`stage:${stage}`], fix });
   if (!['ok', 'failed', 'blocked'].includes(submit.status)) return bad({ action: 'status must be ok | failed | blocked', field: 'status' });

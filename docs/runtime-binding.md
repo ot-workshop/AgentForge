@@ -85,3 +85,14 @@
 - **不把人当验收**：design 的 Submit 仍只走编排器，`gate.decision` 只能由人写。
 
 实测（本机 opencode v2.2.7、真实模型、只跑 design 一个节点 `--max-runtime-calls 1`）：`stage.end(ok)`，产物 `.forge/runs/<id>/node/design@1/plan.md`，`submit.runtime = {name:"opencode", version:"opencode v2.2.7"}`；write 工具在该目录可写。同机被 SIGKILL 的 opencode 进程不留下僵尸或子进程。
+
+## 附三：节点可指定执行器 + 固定前缀（#流水线:#26，员工一号 06fde83b）
+
+- **解析**：`node.runtime.executor`（Flow）> AgentSpec `runtime.runner` > 平台默认 `opencode`；`runtime.model` 可随其一并给。不自动选；名字不在 `opencode | claude-code | codex`（加测试用的 `fake`）里 → `E_RUNTIME_UNAVAILABLE`，不回落。
+- **各执行器的非交互调用**（本机 2026-12-01 实测的写进来，没测到的写明）：
+  - `opencode` v2.2.7：`opencode run --archived --format json`（提示词 stdin；JSONL，`{type:"text", part:{text}}`）。
+  - `codex` 0.167.2：`codex exec --json --skip-git-repo-check --sandbox workspace-write --ephemeral -`（`-` = 提示词 stdin；JSONL，`{type:"item.completed", item:{type:"agent_message", text}}`）。本机实测 `--json` 的事件流与退出码；**但这台机器的 codex 沙箱起不来（`bwrap` 不可用）**，没有一次真实写盘调用成功——部署机上要复测。
+  - `claude-code`：`claude -p --output-format json`（单个 JSON 文档，`result` 是回复）。**本机没法实测**：`claude --version` 报 “native binary not installed”。部署使用时先装好并跑一次。
+- **失败码不新增**：起不来/非 0 → `E_RUNTIME_UNAVAILABLE`；超时 → `E_RUNTIME_TIMEOUT`；退出 0 但无产物或无可解析事件 → `E_RUNTIME_NO_ARTIFACT`；401/429 → `E_RUNTIME_AUTH` / `E_RUNTIME_QUOTA`。`submit.runtime.name` 记实际执行器，`model` 记钉住的模型。
+- **固定前缀**：`prompts/<executor>.md` 是每个执行器一份的提示词模板，第一个 `$SLOT`（`Stage:`）之前的部分逐字节固定（系统角色 + 流程规则 + 「只写 plan.md」），之后才是 run/节点目录/任务。编排器把整段提示词放进任务书的 `prompt` 字段，适配器原样写到 stdin；两次调用的 stdin 前缀相同，变量部分不同（`test/executors.test.js` 逐字节断言）。
+- **测试用**：`forge run … --runtime design --runtime-bin <path>` 钉住 `--runtime` 那个节点的二进制；`agents/architect.yaml` 现在写 `runner: opencode`（不再 `fake`），测试里改为 `fake` 并给 `--runtime-bin`。
