@@ -35,7 +35,13 @@ export function controlFor(field) {
     if (Number.isFinite(field.min)) c.min = field.min;
     if (Number.isFinite(field.max)) c.max = field.max;
   }
-  if (control === 'group') c.children = resolvedFields(field).map(controlFor);
+  // A builder may give the field's children already resolved: the value that
+  // shows up in a form (agent `runtime`, judge `test`, `ui`) must always match the
+  // schema's shape, never be flattened into one text box.
+  if (control === 'group') {
+    const kids = Array.isArray(field.children) ? field.children : resolvedFields(field);
+    c.children = kids.map(controlFor);
+  }
   if (control === 'map') c.doc = field.doc ?? '';
   if (field.doc) c.doc = field.doc;
   return c;

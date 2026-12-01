@@ -5,6 +5,8 @@
 import { emptyFlow, parseFlow, exportFlow, semantics } from './flow-yaml.js';
 // Pure progress rules (no DOM): tested by node --test in test/canvas-live.test.js.
 import { pickRun, cellForNode, statusClass, endLine, failureNote, mergeEvents, roundLines } from './canvas-live.js';
+// #32 step 2: the node panel is built from the catalog's form model.
+import { panelSpec } from './canvas-panel.js';
 
 const NODE_W = 190;
 const NODE_H = 60;
@@ -490,8 +492,61 @@ function textAreaFor(obj, onChange) {
   return ta;
 }
 
+// The DOM side of canvas-panel.js: every builder call becomes one control, and the
+// model decides which control, in which order.
+function panelMakers(node) {
+  return {
+    field: (label, opts) => {
+      let input;
+      if (opts.type === 'textarea') { input = textAreaFor({}); } else {
+        input = document.createElement('input');
+        input.type = opts.type;
+      }
+      if (opts.value !== undefined) input.value = String(opts.value);
+      return field(label, input);
+    },
+    number: (label, value, opts) => {
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.step = opts.integer ? '1' : 'any';
+      if (opts.min !== undefined) input.min = String(opts.min);
+      if (value !== undefined) input.value = String(value);
+      return field(label, input);
+    },
+    toggle: (label, value) => {
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = value === true;
+      return field(label, input);
+    },
+    select: (label, options, value) => {
+      const sel = document.createElement('select');
+      for (const o of options) sel.append(new Option(o, o));
+      sel.value = value ?? '';
+      return field(label, sel);
+    },
+    group: (label, children) => {
+      const wrap = elt('fieldset', 'group');
+      wrap.append(elt('legend', '', label));
+      for (const c of children) wrap.append(c);
+      return wrap;
+    },
+    mapText: (label, value) => field(label, textAreaFor(value && typeof value === 'object' ? value : {}, (v) => setNodeField(node, label, v))),
+    readonly: (label, value) => field(label, elt('span', 'muted readonly', `${JSON.stringify(value) ?? String(value)}（未声明，只读）`)),
+  };
+}
+
+function setNodeField(node, name, value) {
+  if (value === undefined) delete node[name];
+  else node[name] = value;
+  render();
+}
+
 function renderNodeInspector(box, n) {
   if (!n) return;
+  // #32 step 2: the node's fields come from the catalog (canvas-panel.js), one
+  // control per `kind`; fields the catalog does not know stay visible, read-only.
+  // The id input keeps the rename logic (edges and entry follow the id).
   const nid = document.createElement('input');
   nid.type = 'text';
   nid.value = n.id;
@@ -525,33 +580,9 @@ function renderNodeInspector(box, n) {
       box.append(elt('p', 'muted', `这次运行（${state.runId}）里这个节点的各轮：`), ul);
     }
   }
-  const uses = document.createElement('select');
-  uses.append(new Option('（未选块）', ''));
-  for (const b of state.blocks) uses.append(new Option(b.ref, b.ref));
-  if (n.uses && !state.blocks.some((b) => b.ref === n.uses)) uses.append(new Option(`${n.uses}（块库未找到）`, n.uses));
-  uses.value = n.uses ?? '';
-  uses.addEventListener('change', () => {
-    n.uses = uses.value;
-    render();
-  });
-  box.append(field('uses（块）', uses));
-  const blk = state.blocks.find((b) => b.ref === n.uses);
-  if (blk) box.append(elt('p', 'muted', `输入：${Object.entries(blk.inputs ?? {}).map(([k, v]) => `${k}:${v?.type ?? '?'}`).join('，') || '无'}；输出：${Object.keys(blk.outputs ?? {}).join('，') || '无'}`));
-  box.append(field('with（参数）', textAreaFor(n.with, (v) => ((n.with = v), render()))));
-  for (const [k, v] of Object.entries(n.extra ?? {})) {
-    if (v !== null && typeof v === 'object') {
-      box.append(field(`${k}（结构）`, textAreaFor(v, (nv) => ((n.extra[k] = nv), render()))));
-    } else {
-      const inp = document.createElement('input');
-      inp.type = 'text';
-      inp.value = String(v);
-      inp.addEventListener('change', () => {
-        n.extra[k] = inp.value;
-        render();
-      });
-      box.append(field(k, inp));
-    }
-  }
+  const form = panelSpec(n, panelMakers(n));
+  // (some builders return their own wrapper — textareas — so no instanceof gate)
+  for (const c of [...form.fields, ...form.extra]) box.append(c);
   const row = elt('div', 'row');
   const setEntry = elt('button', '', '设为 entry');
   setEntry.addEventListener('click', () => {
