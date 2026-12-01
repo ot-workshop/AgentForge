@@ -136,3 +136,28 @@ test('#25 the role mission/criteria are shown by the validator but are not accep
   const text = fs.readFileSync(path.join(root, 'roles', 'reviewer.yaml'), 'utf8');
   assert.match(text, /criteria:/);
 });
+
+test('#25 with a role, tools.allow cannot add a tool the role does not list (员工一号 d827cdc6)', () => {
+  // A one-node flow on a block that needs `network` (needs-network is run by
+  // reviewer@1). The role lists run_check only; tools.allow names network —
+  // pre-#25 that alone allowed it, with a role it must not.
+  const root = project({
+    roles: { strict: role('strict', 'may: [run_check]\nmay_not: [modify_checks]\n') },
+    agents: { reviewer: agentYaml('reviewer', 'responsibility: strict\ntools:\n  allow: [run_check, network]\n') },
+  });
+  fs.writeFileSync(path.join(root, 'flows/net.yaml'), 'id: net\nversion: 1\nentry: only\nnodes:\n  - id: only\n    uses: block:needs-network@1\nedges: []\n');
+  const r = spawnSync(process.execPath, [FORGE, 'validate', 'flows/net.yaml', '--json'], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
+  const errs = JSON.parse(r.stdout).errors;
+  const gap = errs.find((e) => e.code === 'E_PERMISSION_GAP' && e.fix.tool === 'network');
+  assert.ok(gap, `expected E_PERMISSION_GAP on network, got ${JSON.stringify(errs)}`);
+  assert.equal(gap.fix.by, 'role', 'the refusal names the role, not the tool list');
+  assert.match(gap.fix.suggestAddTo, /role does not list/);
+});
+
+test('#25 no role: the pre-#25 rule still holds (tools.allow alone allows)', () => {
+  const root = project({
+    roles: {},
+    agents: { coder: agentYaml('coder', 'tools:\n  allow: [read_file, write_file, run_check]\n') },
+  });
+  assert.deepEqual(errorsOf(root), []);
+});

@@ -517,12 +517,14 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
       if (role && !(role.may ?? []).includes(tool)) return { by: 'role', role: role.id, suggestAddTo: 'the role does not list it; an agent cannot add what the role does not allow' };
       return { suggestAddTo: 'tools.allow' };
     };
-    // `tools.allow` allows a required tool regardless of the lists (the existing
-    // rule); the role layer only narrows: a role's may_not removes it, and a tool
-    // that has to come from the role must be listed by the role's may.
+    // The role layer narrows: a role's may_not removes a tool, and with a role a
+    // tool the role does not list is not reachable (tools.allow cannot add it back,
+    // 员工一号 d827cdc6). Without a role the rule is the pre-#25 one: tools.allow or
+    // the spec's may, minus the deny lists.
     const gapFor = (tool) => {
       if (denied.has(tool)) return gapReason(tool);
       if (role && !(role.may ?? []).includes(tool)) return gapReason(tool);
+      if (!role && !allowed.has(tool)) return gapReason(tool);
       return null;
     };
     for (const tool of bf.requires?.tools ?? []) {

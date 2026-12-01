@@ -69,7 +69,11 @@ export function mergePermissions(agent, role) {
   for (const x of Array.isArray(agent?.responsibilities?.may_not) ? agent.responsibilities.may_not : []) ownNot.add(x);
   const roleMay = new Set(role?.may ?? []);
   const roleNot = new Set(role?.may_not ?? []);
-  const may = new Set([...ownMay].filter((x) => roleMay.has(x)));
+  // With a role, `may` is exactly the role's `may` narrowed by the agent's own
+  // lists: a tool the role does not list is not allowed, and `tools.allow` cannot
+  // add it back (员工一号 d827cdc6: the role layer is stricter than the pre-#25
+  // rule, where tools.allow alone allowed; there `mergePermissions(agent, null)`).
+  const may = role ? new Set([...ownMay].filter((x) => roleMay.has(x))) : new Set(ownMay);
   const may_not = new Set([...ownNot, ...roleNot]);
   const fromRole = [];
   for (const t of may) if (roleNot.has(t)) fromRole.push({ tool: t, rule: 'role may_not is a hard limit' });
