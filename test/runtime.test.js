@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { verifyChain, readEvents } from '../src/eventlog.js';
-import { runDesign, checkSubmit, buildPrompt, timeoutForSpec, DEFAULT_TIMEOUT_S } from '../src/runtime/design.js';
+import { runDesign, checkSubmit, buildPrompt, timeoutForSpec, DEFAULT_TIMEOUT_S, opencodeArgs, opencodeEnv, parseEvents } from '../src/runtime/design.js';
 
 const FORGE = new URL('../bin/forge.js', import.meta.url).pathname;
 
@@ -42,9 +42,8 @@ const okRuntime = (plan = 'plan: do the thing') => [
   "let input = '';",
   "process.stdin.on('data', (c) => (input += c));",
   "process.stdin.on('end', () => {",
-  "  const task = JSON.parse(input);",
   "  fs.writeFileSync('plan.md', '# Plan\\n\\n' + " + JSON.stringify(plan) + " + '\\n');",
-  "  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'wrote plan.md for ' + task.run_id } }) + String.fromCharCode(10));",
+  "  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'wrote plan.md for ' + input.match(/run_id ([\\w-]+)/)[1] } }) + String.fromCharCode(10));",
   "});",
 ].join('\n');
 
@@ -72,15 +71,15 @@ test('design runs on the real runtime, build/verify on the fake runner, chain ve
   assert.equal(verifyChain(path.join(root, '.forge', 'runs', 'rt1', 'events.jsonl')).ok, true);
 });
 
-test('the task book handed to the runtime carries the flow doc and the request', () => {
+test('the runtime gets the design prompt (with its own directory) on stdin, not the task book', () => {
   const body = [
     "process.argv[2] === '--version' && (console.log('fake-runtime 1.0'), process.exit(0));",
     "const fs = require('fs');",
     "let input = '';",
     "process.stdin.on('data', (c) => (input += c));",
     "process.stdin.on('end', () => {",
-    "  const task = JSON.parse(input);",
-    "  fs.writeFileSync('plan.md', JSON.stringify({ stage: task.stage, flow_id: task.flow_id, nodes: (task.doc.nodes || []).map((n) => n.id), timeout_s: task.timeout_s }));",
+    "  const inNodeDir = input.includes('create the file') && input.includes(process.cwd());",
+    "  fs.writeFileSync('plan.md', JSON.stringify({ getsPromptOnStdin: inNodeDir, firstLine: input.split(String.fromCharCode(10))[0] }));",
     "  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'ok' } }) + String.fromCharCode(10));",
     "});",
   ].join('\n');
@@ -88,7 +87,8 @@ test('the task book handed to the runtime carries the flow doc and the request',
   const res = run(root, bin);
   assert.equal(res.status, 0, res.stderr + (fs.existsSync(path.join(root, '.forge', 'runs', 'rt1', 'events.jsonl')) ? fs.readFileSync(path.join(root, '.forge', 'runs', 'rt1', 'events.jsonl'), 'utf8').slice(-900) : ''));
   const book = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', 'rt1', 'node', 'design@1', 'plan.md'), 'utf8'));
-  assert.deepEqual(book, { stage: 'design', flow_id: 'main', nodes: ['design', 'build', 'verify'], timeout_s: 30 });
+  assert.equal(book.getsPromptOnStdin, true);
+  assert.match(book.firstLine, /You are the "design" stage of an AgentForge run/);
 });
 
 test('no --flow with --runtime design fails before any event is written', () => {
@@ -110,14 +110,34 @@ test('an unknown --runtime is E_INVALID_ARGS (exit 1); positional paths stay PR 
   assert.match(c.stderr, /E_INVALID_ARGS/);
 });
 
-test('runtime that writes no plan fails the stage with E_STAGE_FAILED and stops the run', () => {
+test('a runtime that talks but writes no plan.md fails with E_RUNTIME_NO_ARTIFACT (not "ok") and stops the run', () => {
   const { root, bin } = workspace({ runtimeBody: "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"nothing\"}}\\n'));" });
   const res = run(root, bin);
   assert.equal(res.status, 1);
   const end = events(root).find((e) => e.type === 'stage.end' && e.stage === 'design');
   assert.equal(end.payload.status, 'failed');
-  assert.equal(end.payload.error.code, 'E_STAGE_FAILED');
+  assert.equal(end.payload.error.code, 'E_RUNTIME_NO_ARTIFACT');
+  assert.equal(end.payload.submit, null);
+  assert.equal(end.payload.error.fix.artifact, '.forge/runs/rt1/node/design@1/plan.md');
   assert.ok(!events(root).some((e) => e.type === 'stage.start' && e.stage === 'build'));
+});
+
+test('exit 0, plan.md written, but stdout is not the JSON event stream: E_RUNTIME_NO_ARTIFACT with bad_lines', () => {
+  const { root, bin } = workspace({ runtimeBody: "process.stdin.resume(); process.stdin.on('end', () => { require('fs').writeFileSync('plan.md', '# plan\\n'); process.stdout.write('I wrote the plan!\\n'); });" });
+  const res = run(root, bin);
+  assert.equal(res.status, 1);
+  const end = events(root).find((e) => e.type === 'stage.end' && e.stage === 'design');
+  assert.equal(end.payload.error.code, 'E_RUNTIME_NO_ARTIFACT');
+  assert.equal(end.payload.error.fix.events, 0);
+  assert.equal(end.payload.error.fix.bad_lines, 1);
+});
+
+test('no --auto on the opencode command line; the node dir is the workspace opencode sees', () => {
+  const args = opencodeArgs();
+  assert.deepEqual(args, ['run', '--archived', '--format', 'json']);
+  assert.ok(!args.includes('--auto'));
+  const env = opencodeEnv({ PATH: '/bin', FORGE_EVENTS: '/x', FORGE_INJECTED_VALUES: 'v', SHELL: '/bin/bash', OPENAI_API_KEY: 'k', HOME: '/h' });
+  assert.deepEqual(env, { PATH: '/bin', OPENAI_API_KEY: 'k', HOME: '/h' });
 });
 
 test('runtime exit 401 is E_RUNTIME_AUTH, exit 429 is E_RUNTIME_QUOTA, other failures E_RUNTIME_UNAVAILABLE', () => {
@@ -197,4 +217,49 @@ test('prompt and timeout come from the flow and the AgentSpec', () => {
   const p = buildPrompt({ run_id: 'r', request: 'write a plan', flow_id: 'main', doc: { nodes: [{ id: 'design', uses: 'block:design@1' }] } });
   assert.match(p, /write a plan/);
   assert.match(p, /design \(block:design@1\)/);
+});
+
+test('a credential value the runtime sees never reaches stage.end: the error detail is masked, not just the Submit', () => {
+  const secret = 'sk-runtime-secret-0123456789abcdef';
+  const body = [
+    "process.argv[2] === '--version' && (console.log('fake-runtime 1.0'), process.exit(0));",
+    "process.stdin.resume();",
+    "process.stdin.on('end', () => {",
+    "  process.stderr.write('auth failed with ' + process.env.DEMO_KEY + ' and sk-otherkey1234567890ab\\n');",
+    "  process.exit(1);",
+    "});",
+  ].join('\n');
+  const { root, bin } = workspace({ runtimeBody: body });
+  fs.writeFileSync(path.join(root, 'flows', 'main.yaml').replace('main.yaml', 'credfail.yaml'), fs.readFileSync(path.join(root, 'flows', 'main.yaml'), 'utf8').replace('    uses: block:design@1\n', '    uses: block:design@1\n    env:\n      DEMO_KEY: "cred://demo"\n'));
+  const store = path.join(root, 'creds.json');
+  fs.writeFileSync(store, JSON.stringify({ v: 1, credentials: { demo: { secret, created_at: '', note: '' } } }));
+  const res = spawnSync(process.execPath, [FORGE, 'run', '--run', 'rt-mask', '--flow', 'flows/credfail.yaml', '--runtime', 'design'], {
+    cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_RUNTIME_BIN: bin, FORGE_CREDENTIALS: store }, encoding: 'utf8',
+  });
+  assert.equal(res.status, 1, res.stderr);
+  const end = events(root, 'rt-mask').find((e) => e.type === 'stage.end' && e.stage === 'design');
+  assert.equal(end.payload.error.code, 'E_RUNTIME_UNAVAILABLE');
+  const all = fs.readFileSync(path.join(root, '.forge', 'runs', 'rt-mask', 'events.jsonl'), 'utf8') + res.stdout + res.stderr;
+  assert.ok(!all.includes(secret), 'the node credential is not in the events or output');
+  assert.ok(!all.includes('sk-otherkey1234567890ab'), 'a key-shaped piece of stderr is masked too');
+  assert.match(end.payload.error.fix.detail, /\[masked\]/);
+});
+
+test('a runtime that ignores its deadline and returns with no plan.md is E_RUNTIME_TIMEOUT, not NO_ARTIFACT', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-late-'));
+  const bin = path.join(dir, 'late-runtime.cjs');
+  // Ignores SIGTERM and the deadline; exits 0 after 2 s with no plan.md.
+  const lines = [
+    "process.on('SIGTERM', () => {});",
+    "process.argv[2] === '--version' && (console.log('late-runtime 1.0'), process.exit(0));",
+    "process.stdin.resume();",
+    "setTimeout(() => process.exit(0), 2000);",
+  ].join(String.fromCharCode(10));
+  fs.writeFileSync(bin, '#!/usr/bin/env node' + String.fromCharCode(10) + lines + String.fromCharCode(10), { mode: 0o755 });
+  const pending = runDesign({ binary: bin, task: { v: 1, run_id: 'r10', stage: 'design', iteration: 1, doc: null, request: 'x', node_dir: dir }, runDir: dir, timeoutS: 1 });
+  await assert.rejects(() => pending, (e) => {
+    assert.equal(e.code, 'E_RUNTIME_TIMEOUT', JSON.stringify(e));
+    assert.match(e.fix.detail, /stage timer \(1s\)/);
+    return true;
+  });
 });
