@@ -161,3 +161,16 @@ test('#32 a canvas-started run is rerunnable with `forge rerun` (no special casi
   const start = readEvents(path.join(runsDir(root), 'rr1', 'events.jsonl')).events.find((e) => e.type === 'run.start');
   assert.deepEqual(start.payload.params, { target: 'rerun-me', retries: 2, dry: false }, 'the rerun continues with the same parameters');
 });
+
+test('#32 /run: a param value holding a template is refused (400, no run)', async () => {
+  const root = workspace();
+  await withRunServer(root, async (port) => {
+    for (const v of ['{{params.x}}', 'a }} b', '{{ params.x }}']) {
+      const r = await post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: v } });
+      assert.equal(r.status, 400, v);
+      assert.equal(r.body.errors[0].code, 'E_INVALID_ARGS');
+      assert.match(r.body.errors[0].fix.action, /literal/);
+      assert.deepEqual(runIds(root), []);
+    }
+  });
+});
