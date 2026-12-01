@@ -61,12 +61,14 @@ test('design runs on the real runtime, build/verify on the fake runner, chain ve
   assert.deepEqual(starts, ['design', 'build', 'verify']);
   const designEnd = ev.find((e) => e.type === 'stage.end' && e.stage === 'design');
   assert.equal(designEnd.payload.status, 'ok');
-  assert.equal(designEnd.payload.submit.artifacts[0].path, '.forge/runs/rt1/plan.md');
+  // §5: plan.md now sits in the node's own directory, named from the root.
+  assert.equal(designEnd.payload.submit.artifacts[0].path, '.forge/runs/rt1/node/design@1/plan.md');
   assert.match(designEnd.payload.submit.summary, /wrote plan.md for rt1/);
   assert.equal(designEnd.payload.submit.runtime.name, 'opencode');
   const buildEnd = ev.find((e) => e.type === 'stage.end' && e.stage === 'build');
   assert.equal(buildEnd.payload.submit.summary, 'build done'); // fake runner's wording
-  assert.ok(fs.existsSync(path.join(root, '.forge', 'runs', 'rt1', 'plan.md')));
+  assert.ok(fs.existsSync(path.join(root, '.forge', 'runs', 'rt1', 'node', 'design@1', 'plan.md')));
+  assert.ok(!fs.existsSync(path.join(root, '.forge', 'runs', 'rt1', 'plan.md')), 'no plan.md left in the run dir');
   assert.equal(verifyChain(path.join(root, '.forge', 'runs', 'rt1', 'events.jsonl')).ok, true);
 });
 
@@ -85,7 +87,7 @@ test('the task book handed to the runtime carries the flow doc and the request',
   const { root, bin } = workspace({ runtimeBody: body });
   const res = run(root, bin);
   assert.equal(res.status, 0, res.stderr + (fs.existsSync(path.join(root, '.forge', 'runs', 'rt1', 'events.jsonl')) ? fs.readFileSync(path.join(root, '.forge', 'runs', 'rt1', 'events.jsonl'), 'utf8').slice(-900) : ''));
-  const book = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', 'rt1', 'plan.md'), 'utf8'));
+  const book = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', 'rt1', 'node', 'design@1', 'plan.md'), 'utf8'));
   assert.deepEqual(book, { stage: 'design', flow_id: 'main', nodes: ['design', 'build', 'verify'], timeout_s: 30 });
 });
 

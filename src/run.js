@@ -634,6 +634,9 @@ function checkResultIdOf(submit) {
 const PROC_GRACE = { graceMs: 500, stepMs: 25 };
 const DEFAULT_STAGE_TIMEOUT_S = 120;
 const DEFAULT_RUNTIME_TIMEOUT_S = 120;
+// Loads fixtures/design-runtime.js in the current pid (argv: adapter path, stage),
+// so the orchestrator's group kill reaches the runtime the adapter starts.
+const EXEC_ADAPTER = `const [adapter, stage] = process.argv.slice(1); process.argv = [process.argv[0], adapter, stage]; await import(adapter).catch((e) => { process.stderr.write(String((e && e.stack) || e) + "\\n"); process.exit(1); });`;
 const RUNTIME_EVIDENCE_URL = /\b(?:https?|ftp|wss?):\/\//i;
 
 // M2-B (#流水线:#9): run one stage on the real runtime through
@@ -655,6 +658,10 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
   // The run id is also the run directory name and names the artifact path.
   if (path.basename(runId) !== runId) return { submitError: unavailable('run id must be a plain directory name', 'pass a run id without path separators'), submit: null };
   const node = doc?.nodes?.find((n) => n.id === stage) ?? {};
+  // Node lifecycle §5 (input wall), real-runtime path: same shape as the fake
+  // runner — the node's cwd is its own directory, plan.md lands there, and the
+  // task book points it at that directory, never at the live event log.
+  const nodeDir = nodeWorkdir({ runDir, stage, iteration });
   const task = {
     v: 1,
     run_id: runId,
@@ -663,15 +670,21 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
     flow_id: doc?.id ?? null,
     request: String(node.with?.request ?? '').replace(/\{\{input\.request\}\}/g, 'the request in this task'),
     doc,
-    run_dir: runDir,
+    node_dir: nodeDir,
     timeout_s: timeoutS,
     prev_seq: prevSeqs,
   };
   const started = Date.now();
   return new Promise((resolve) => {
-    const child = spawnRuntime(process.execPath, [adapter, stage], {
-      cwd: runDir,
-      env: { ...process.env, FORGE_RUNTIME_BIN: runtime.bin, FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId },
+    // Run the adapter IN this pid instead of as its child: a Node child spawned
+    // with `detached` goes back to the parent's group at exec (measured), so the
+    // adapter — and the runtime it starts — would escape the group kill below.
+    // Started this way the adapter is the detached group's leader; the runtime
+    // stays in that session (design.js spawns it non-detached under the leader
+    // marker), so one group kill reaches both.
+    const child = spawnRuntime(process.execPath, ['-e', EXEC_ADAPTER, adapter, stage], {
+      cwd: nodeDir,
+      env: { ...process.env, FORGE_RUNTIME_BIN: runtime.bin, FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId, FORGE_NODE_LEADER: '1' },
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });

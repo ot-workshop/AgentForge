@@ -8,6 +8,7 @@ import os from 'node:os';
 import http from 'node:http';
 import { EventWriter, readEvents } from '../src/eventlog.js';
 import { createServer, recordList, recordRun, deployVersion } from '../src/serve.js';
+import { toolList, submitForEvent } from '../src/tools.js';
 
 function root() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'forge-records-'));
@@ -334,7 +335,7 @@ test('#流水线:#18 记录页列表的 resumedFrom 就是 run.start.payload.res
 });
 
 // ---- #流水线:#22 ④ 页面四色（ui/records-live.js 纯规则） --------------------------------
-import { stepBadge, runBadge } from '../ui/records-live.js';
+import { stepBadge, runBadge, toolSummary } from '../ui/records-live.js';
 
 test('#22 四色：每步徽标只看 stage.end.payload.status + error.code；超时/中止都是 failed，靠 error.code 分', () => {
   assert.deepEqual(stepBadge({ status: 'pending' }), { label: '等待', cls: 'pending', code: null, detail: 'stage.start 还没有出现' });
@@ -393,9 +394,86 @@ test('#22 四色：/records-live.js 与 records.js 都是 ESM，records.js 从 r
     const page = await get(port, '/records');
     assert.match(page.body, /<script type="module" src="\/records\.js"><\/script>/);
     const js = await get(port, '/records.js');
-    assert.match(js.body, /import \{ stepBadge, runBadge \} from '\.\/records-live\.js';/);
+    assert.match(js.body, /import \{ stepBadge, runBadge, toolSummary \} from '\.\/records-live\.js';/);
     assert.ok(!/window\.RecordsLive/.test(js.body));
   } finally {
     server.close();
+  }
+});
+
+test('#22 §7：记录页工具清单只显示事件里已有的值 —— 缺字段不画、空数组说空、有掩码就原样显示', () => {
+  assert.equal(toolSummary(null), null);
+  assert.equal(toolSummary({ payload: { status: 'ok' } }), null, '§7 之前的 run 没有 tools 字段：不画，也不假装空');
+  assert.deepEqual(toolSummary({ payload: { tools: [] } }), { count: 0, items: [] });
+  const one = toolSummary({ payload: { tools: [{ name: 'read_file', args: 'src/run.js', result: '[masked]', duration_ms: 12, ok: true }] } });
+  assert.deepEqual(one, { count: 1, items: [{ name: 'read_file', args: 'src/run.js', result: '[masked]', duration_ms: 12, ok: true }] });
+  // A malformed entry never throws the page: the missing fields come out empty, not invented.
+  assert.deepEqual(toolSummary({ payload: { tools: [{ name: 'x', duration_ms: 'fast', ok: 'yes' }] } }).items[0],
+    { name: 'x', args: '', result: '', duration_ms: null, ok: null });
+});
+
+test('#22 §7：端到端 —— run 写的 stage.end.payload.tools 原样到 /records/run/<id>，含 token 原文的不进事件', async () => {
+  const base = root();
+  const dir = path.join(base, '.forge', 'runs', 'tools-run');
+  fs.mkdirSync(dir, { recursive: true });
+  const w = new EventWriter(dir, []).open();
+  w.append({ run_id: 'tools-run', stage: null, actor: { kind: 'orchestrator', name: 't' }, type: 'run.start', payload: {} });
+  w.append({ run_id: 'tools-run', stage: 'build', iteration: 1, actor: { kind: 'orchestrator', name: 't' }, type: 'stage.start', payload: {} });
+  const submit = { v: 1, status: 'ok', artifacts: [], summary: 's', evidence: [], tools: [{ name: 'curl', args: 'Authorization: Bearer abcdefghijkl', result: 'ok', duration_ms: 3, ok: true }] };
+  const tools = toolList(submit);
+  w.append({ run_id: 'tools-run', stage: 'build', iteration: 1, actor: { kind: 'orchestrator', name: 't' }, type: 'stage.end', payload: { status: 'ok', submit: submitForEvent(submit), tools } });
+  w.append({ run_id: 'tools-run', stage: null, actor: { kind: 'orchestrator', name: 't' }, type: 'run.end', payload: { status: 'ok' } });
+  w.close();
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ run_id: 'tools-run', run_started_at: '2026-12-01T00:00:00.000Z' }) + '\n');
+
+  const detail = recordRun(base, 'tools-run');
+  const end = detail.events.find((e) => e.type === 'stage.end');
+  const s = toolSummary(end);
+  assert.equal(s.count, 1);
+  assert.match(s.items[0].args, /\[masked\]/);
+  assert.ok(!/abcdefghijkl/.test(JSON.stringify(detail)), 'token 原文不出现在详情响应里（页面拿到的就是遮过的）');
+  const raw = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8');
+  assert.ok(!/abcdefghijkl/.test(raw), 'events.jsonl 里也没有 token 原文');
+});
+
+// A minimal stand-in for the pieces of the DOM `toolRow` and its caller touch: just
+// enough to run the served page script's render path and read what it painted. Not
+// a browser: no layout, no CSS — only that the HTML comes from event fields.
+function fakeEl(tag = 'div') {
+  const el = {
+    tag, children: [], innerHTML: '', textContent: '', hidden: false, className: '', title: '',
+    appendChild(c) { this.children.push(c); return c; },
+    insertAdjacentHTML(_pos, html) { this.children.push(html); },
+    querySelector(sel) {
+      if (!this._tb) this._tb = fakeEl(sel);
+      return this._tb;
+    },
+  };
+  return el;
+}
+
+test('#22 §7：页面脚本渲染一行 —— 有清单画表、空数组写"无"、旧 run 不画', async () => {
+  const els = new Map();
+  const $ = (id) => { if (!els.has(id)) els.set(id, fakeEl(id)); return els.get(id); };
+  globalThis.document = { getElementById: $, createElement: (t) => fakeEl(t) };
+  try {
+    const { renderCellsForTest } = await import('../ui/records.js');
+    assert.equal(typeof renderCellsForTest, 'function', 'records.js 必须导出 renderCells 供测试（页面本身仍从 DOM 起）');
+    const cell = { stage: 'build', iteration: 1, status: 'ok', lastSeq: 3 };
+    const end = (payload) => ({ seq: 3, stage: 'build', iteration: 1, type: 'stage.end', payload });
+    const paint = (events) => {
+      const tbody = fakeEl('tbody');
+      $('steps').querySelector = () => tbody;
+      renderCellsForTest([cell], events);
+      return tbody.children.map((x) => (typeof x === 'string' ? x : x.innerHTML)).join('');
+    };
+    const html = paint([end({ status: 'ok', tools: [{ name: 'read_file', args: 'a.txt', result: '[masked]', duration_ms: 5, ok: true }] })]);
+    assert.match(html, /class="tools"/, `painted: ${html}`);
+    assert.match(html, /read_file/);
+    assert.match(html, /\[masked\]/);
+    assert.match(paint([end({ status: 'ok', tools: [] })]), /无（空数组）/);
+    assert.ok(!/class="tools"/.test(paint([end({ status: 'ok' })])), '§7 之前的 run 没有 tools 字段：不画');
+  } finally {
+    delete globalThis.document;
   }
 });

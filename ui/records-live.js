@@ -5,6 +5,7 @@
 // Every word below comes from an event payload, never from inferred state:
 //   step:   stage.end.payload.status + payload.error.code
 //   run:    run.end.payload.status / code / reason / stoppedBy
+//   tools:  stage.end.payload.tools (already cut to 256 and masked by src/tools.js)
 
 // Four step endings, four words. Timeout and abort are both `failed` at the
 // payload level; they are told apart ONLY by `payload.error.code` (§2), and a
@@ -42,4 +43,25 @@ export function runBadge(endEvent, events = []) {
   if (p.status === 'failed') return { label: '失败', cls: 'failed', code, detail: code ? null : 'run.end.payload.status=failed（无 code）' };
   if (p.status === 'ok') return { label: '成功', cls: 'ok', code: null, detail: null };
   return { label: p.status ?? '已结束', cls: '', code, detail: null };
+}
+
+// Node lifecycle §7 on the records page: the stage's tool-call list, as the event
+// carries it. Nothing is re-masked or re-cut here — `src/tools.js` already did that
+// before the event was written, and a page that re-derived it could disagree with
+// the log. A `stage.end` without the field (any run written before §7) shows
+// nothing rather than an invented empty list; `[]` (abort, or a Submit with no
+// tools) shows "无（空数组）".
+export function toolSummary(endEvent) {
+  const tools = endEvent?.payload?.tools;
+  if (!Array.isArray(tools)) return null;
+  return {
+    count: tools.length,
+    items: tools.map((t) => ({
+      name: t?.name ?? '',
+      args: t?.args ?? '',
+      result: t?.result ?? '',
+      duration_ms: typeof t?.duration_ms === 'number' ? t.duration_ms : null,
+      ok: typeof t?.ok === 'boolean' ? t.ok : null,
+    })),
+  };
 }
