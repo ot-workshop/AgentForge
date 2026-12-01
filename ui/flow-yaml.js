@@ -29,7 +29,11 @@ export function parseFlow(text) {
     id: String(n?.id ?? ''),
     uses: n?.uses == null ? '' : String(n.uses),
     with: n?.with ?? {},
-    extra: extraKeys(n, ['id', 'uses', 'with']),
+    // `type: script | judge` (#29): the node's own kind. It is a field the panel
+    // edits, so it must not ride in `extra` — an earlier version dropped `type`
+    // from every node on open → export.
+    ...(n?.type == null ? {} : { type: String(n.type) }),
+    extra: extraKeys(n, ['id', 'uses', 'with', 'type']),
     ui: pickUi(n),
   }));
   flow.edges = edges.map((e) => ({
@@ -70,6 +74,7 @@ export function exportFlow(flow) {
   for (const n of flow.nodes) {
     const first = [];
     if (n.id) first.push(`id: ${scalar(n.id)}`);
+    if (n.type) first.push(`type: ${scalar(n.type)}`);
     if (n.uses) first.push(`uses: ${scalar(n.uses)}`);
     out.push(`  - ${first.length ? first.join('\n    ') : '{}'}`);
     if (isMapping(n.with) && Object.keys(n.with).length) out.push(...blockField('    with', n.with));
@@ -396,7 +401,7 @@ export function semantics(flow) {
   for (const k of Object.keys(flow.extra)) head[k] = flow.extra[k];
   return canon({
     head,
-    nodes: flow.nodes.map((n) => ({ id: n.id, uses: n.uses ?? '', with: n.with ?? {}, ...n.extra })),
+    nodes: flow.nodes.map((n) => ({ id: n.id, ...(n.type ? { type: n.type } : {}), uses: n.uses ?? '', with: n.with ?? {}, ...n.extra })),
     edges: flow.edges.map((e) => {
       const { ui, ...rest } = e;
       return Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null && v !== undefined));

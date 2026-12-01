@@ -167,3 +167,14 @@ shangxinha ab775a7f：「这些简单的任务没必要再让 agent 去处理」
 - **`type: judge`**：**不执行任何进程、不调模型**，只把**一个值**（`test.from`：上游普通节点的输出 `<节点>.<输出>`，或 `stage.iteration`）按字面规则比较：`equals`、`len`、`includes`、`count: {gt/gte/lt/lte/eq}`（看列表长度）、`number: {…}`（看数值），或对 `stage.iteration` 用 `gt/gte/lt/lte/eq/ne`。规则成立 → `stage.end(ok)`；不成立 → `stage.end(failed)` + `E_JUDGE_FALSE`，**于是现有的 `on: {from: check.result, status: fail}` 边就是它的分支**，不新增控制流。
 - 回边、循环上限（`max_iterations` / `on_exhausted`）、`flow.goto`、`stage.start.iteration`、重跑、记录页都按原规则作用于普通节点——普通节点只是"不起 agent"的 stage。
 - 校验期（`forge validate`，`run` 建 run 之前同样拒）：未知 `type`、script 用了 shell 形态或没有 `run`、judge 规则为空/未知键/`equals` 与其它检查混用、输出名不合规、输出类型不在 `text|json|file|tree|number|boolean` 内。
+
+---
+
+## 附：类型目录（`src/flow-schema.js`，#流水线:#31）
+
+shangxinha bc3af050：「根据 yaml … 确定 flow 流程图，保证一致性的同时也能确定暴露了哪些参数」。
+
+- `src/flow-schema.js` 是**纯数据**：Flow 顶层字段、三种节点（`agent` / `script` / `judge`）各自的字段、边的字段、以及记录页要显示的三个事件 payload（`run.start` / `stage.start` / `stage.end`）的字段。每个字段有 `kind`（表单控件：text / multiline / number / integer / boolean / enum / map / list / ref / json / object / readonly）、`required`、`options`、`min`、`doc`。
+- **validator 与界面都从它读**：画布按 `nodeFields(type)` 画表单，记录页按 `FLOW_SCHEMA.events` 显示；以后加 `call` 节点或连接器，是加一条目录 + 运行时，不是每处手写一份表单。
+- **一致性**：`ui/flow-yaml.js` 的模型现在保留 `type`（此前会丢），`semantics()` 也包含它；`test/flow-schema.test.js` 断言「YAML → 画布模型 → YAML 语义相等、二次往返是不动点」，新类型必须加一条。
+- `flow.params` 的声明形状（`type/default/required`）也在目录里：画布的参数表与运行填值面板都按它生成，`{{params.x}}` 未声明由校验器报 `E_UNKNOWN_REF`。
