@@ -2,7 +2,8 @@
 //
 // Scope: only `design` runs here; every other stage keeps the fake runner.
 // The adapter answers the same contract as fixtures/fake-runner.js: it starts
-// in the run dir, reads the task from stdin, writes ONE Submit JSON object to
+// in the node's own directory (node lifecycle §5; src/run.js passes its path
+// as `node_dir`), reads the task from stdin, writes ONE Submit JSON object to
 // stdout and exits 0. It never writes the event stream (A5.8): the
 // orchestrator alone appends events.
 //
@@ -15,6 +16,28 @@ import path from 'node:path';
 import { structuredError } from '../errors.js';
 
 export const DEFAULT_TIMEOUT_S = 120;
+
+// The FORGE_* variables that name the run's live files, plus the adapter's private
+// "I am the group leader" marker. The fake runner reads the former (its
+// FORGE_EVENTS is a read-only snapshot); a real runtime must not inherit either.
+export const FORGE_ENV_KEYS = ['FORGE_EVENTS', 'FORGE_CHECKS_FILE', 'FORGE_PREV_SEQ', 'FORGE_NODE_DIR', 'FORGE_ROOT', 'FORGE_NODE_LEADER'];
+export function cleanEnv(env) {
+  const out = { ...env };
+  for (const k of FORGE_ENV_KEYS) delete out[k];
+  return out;
+}
+
+// `.forge/runs/<id>/plan.md` is where the artifact has always been named; §5 moved
+// the file itself under the node directory, so the path is now the node's own.
+export function planPathOf(task, abs) {
+  const id = String(task.run_id);
+  const stage = String(task.stage);
+  const iteration = Number.isInteger(task.iteration) ? task.iteration : 1;
+  const base = path.basename(path.dirname(abs)) === path.basename(`${stage}@${iteration}`)
+    ? path.posix.join('.forge', 'runs', id, 'node', `${stage}@${iteration}`)
+    : path.posix.join('.forge', 'runs', id);
+  return path.posix.join(base, 'plan.md');
+}
 export const MAX_TASK_BYTES = 64 * 1024;
 const URL_RE = /\b(?:https?|ftp|wss?):\/\//i;
 
@@ -27,7 +50,8 @@ export function buildPrompt(task) {
   const stages = (task.doc?.nodes ?? []).map((n) => `- ${n.id} (${n.uses})`).join('\n') || '(none)';
   // opencode resolves tool commands against the directory it was started in,
   // so the stage dir is named explicitly rather than as "the current directory".
-  const dir = task.run_dir ?? 'the current directory';
+  // §5: that directory is the node's own (`node_dir`), never the live run dir.
+  const dir = task.node_dir ?? task.run_dir ?? 'the current directory';
   return [
     `You are the "design" stage of an AgentForge run (run_id ${task.run_id}).`,
     `Task: ${task.request}`,
@@ -95,7 +119,10 @@ function parseReply(stdout) {
 
 function readRuntimeVersion(binary, cwd) {
   return new Promise((resolve) => {
+    // detached so the probe can be killed as its own group; it must not keep the
+    // orchestrator's loop alive if a caller exits before it answers.
     const p = spawn(binary, ['--version'], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    p.unref?.();
     let out = '';
     let settled = false;
     const done = (v) => {
@@ -131,10 +158,17 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
   const version = await readRuntimeVersion(binary, runDir);
   const prompt = buildPrompt(task);
   return new Promise((resolve, reject) => {
+    // The adapter itself is the node's group leader (spawned `detached` by
+    // src/run.js). The runtime stays in THAT group's session: `detached: false`
+    // (detaching would make it a new session that a group kill of the leader
+    // misses, measured 2026-12-01). Not a leader -> keep our old own-group start.
     const child = spawn(binary, ['run', '--archived', '--format', 'json'], {
       cwd: runDir,
-      env: { ...process.env },
-      detached: true, // its own process group: a timeout kills the whole tree
+      // §5: the orchestrator's own file handles do not follow the node. FORGE_*
+      // names the live run files (the fake path gets a read-only snapshot instead);
+      // the real runtime is handed its directory above, not these.
+      env: cleanEnv(process.env),
+      detached: process.env.FORGE_NODE_LEADER !== '1',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -179,12 +213,11 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
         return reject(structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'retry-stage', exit: code, detail: blob } }));
       }
       // The artifact path is relative to the project root, as the Submit contract
-      // expects. plan.md is created in the run dir (the stage's cwd), so the
-      // Submit names it from the root.
-      const planPath = path.posix.join('.forge', 'runs', task.run_id, 'plan.md');
+      // expects. §5: plan.md is in the node's own directory; it is named from the
+      // root as `.forge/runs/<id>/node/<stage>@<iter>/plan.md`.
       const abs = path.join(runDir, 'plan.md');
       const planText = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-      const submit = buildSubmit({ reply: parseReply(stdout), planPath, planText, runtime: { name: 'opencode', version }, startedAt });
+      const submit = buildSubmit({ reply: parseReply(stdout), planPath: planPathOf(task, abs), planText, runtime: { name: 'opencode', version }, startedAt });
       if (!planText) submit.status = 'failed';
       resolve(submit);
     });

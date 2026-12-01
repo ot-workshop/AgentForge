@@ -22,6 +22,9 @@ async function main() {
     process.stderr.write('design-runtime: task book is larger than 64 KiB\n');
     return 3;
   }
+  // Node lifecycle §5: this process runs in the node's own directory (its cwd);
+  // §3: an abort kills this whole group, so the runtime can never outlive the
+  // stage.
   const submit = await runDesign({
     binary: process.env.FORGE_RUNTIME_BIN || 'opencode',
     task,

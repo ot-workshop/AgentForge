@@ -75,14 +75,17 @@ a7840ff0（加第 7 条：工具调用清单）。
 
 ### 5. 输入墙（第二层）：读不到本次运行的事件文件、改不了检查文件
 
-现状（2026-12-01 落地后，#22 ①）：假执行器节点在**自己的工作目录** `.forge/runs/<id>/node/<stage>@<iter>/` 里跑，不再在 run 目录里；`FORGE_EVENTS` 指向该目录里的**只读快照** `events.snapshot.jsonl`（0444，内容 = 该阶段启动时已封印的日志前缀，逐字节相同）；`checks.lock` 不在节点目录里，阶段前后比 sha 的判定（A4.4）不变。节点往快照写 → `EACCES`；往自己 cwd 写 → 随快照目录一起丢弃。
-**没做到的，记未验**：同机同用户下，节点通过 `..` 仍能摸到实时 `events.jsonl`，而且**能往里写整行**——实测（`test/input-wall.test.js` 反例）伪造行真的进了日志，`forge run` 当时 rc=0、事件流里无 warn，只有事后 `forge verify-chain` 报 `E_EVENT_SEQ_GAP`。原因：`EventWriter.append` 不校验上一条 seq，只有 `verify-chain` 校验。真运行时（`invokeRuntime`）这一轮没动，仍在 run 目录里跑。
+现状（2026-12-01，#22 ①②，两条执行器路径都落地）：
+- **假执行器**：节点在**自己的工作目录** `.forge/runs/<id>/node/<stage>@<iter>/` 里跑，不在 run 目录里；`FORGE_EVENTS` 指向该目录里的**只读快照** `events.snapshot.jsonl`（0444，内容 = 该阶段启动时已封印的日志前缀，逐字节相同）；`checks.lock` 不在节点目录里，阶段前后比 sha 的判定（A4.4）不变。节点往快照写 → `EACCES`；往自己 cwd 写 → 随快照目录一起丢弃。
+- **真运行时**（`--runtime <stage>`）：节点（适配器 `fixtures/design-runtime.js`）同样在 `.forge/runs/<id>/node/<stage>@<iter>/` 里跑，`plan.md` 也写在那里（Submit 里的产物路径随之变成 `.forge/runs/<id>/node/<stage>@<iter>/plan.md`）；任务书里给的是这个目录（`node_dir`），不再给 run 目录；节点环境里**不继承** `FORGE_EVENTS` / `FORGE_CHECKS_FILE` / `FORGE_PREV_SEQ` / `FORGE_NODE_DIR` / `FORGE_ROOT`（`src/runtime/design.js` 的 `cleanEnv`，测试 `test/input-wall.test.js` 里有一条把 `FORGE_EVENTS` 塞进环境、并断言运行时只看到它自己的三个 `FORGE_RUNTIME_*`/`FORGE_RUN_ID`）；运行时和适配器在**同一个进程组**里（适配器以 `-e` 加载、成为 `detached` 组的组长，运行时不再另起会话），所以 §1/§3/§4 的按组杀能到运行时。
+- **没做到的，记未验**：同机同用户下，节点通过 `..` 仍能摸到实时 `events.jsonl`，而且**能往里写整行**——实测（`test/input-wall.test.js` 反例）伪造行真的进了日志，`forge run` 当时 rc=0、事件流里无 warn，只有事后 `forge verify-chain` 报 `E_EVENT_SEQ_GAP`。原因：`EventWriter.append` 不校验上一条 seq，只有 `verify-chain` 校验。真运行时这条也一样（它的 cwd 是 node 目录，`../../..` 一样能到）；§5 没有声称堵住。
+
 目标：节点只能拿到这次交给它的任务书与上一步产物；读不到自己这次运行的事件文件；检查文件对它不可写。真正的墙需要只读挂载或独立用户（M3 真隔离），不是改环境变量。
 判定：
-- 能读：`stage.end(submit)` 正常，事件流里没有与读事件文件相关的异常；快照内容 = 实时日志在节点启动时的前缀（逐字节）；
-- 读不到：节点 cwd 里没有 `events.jsonl`、没有 `checks.lock`；节点往 `FORGE_EVENTS` 写 → `EACCES`（记录在 Submit 的 summary/evidence 里），编排器照常收 Submit；
+- 能读：`stage.end(submit)` 正常，事件流里没有与读事件文件相关的异常；假执行器路径下快照内容 = 实时日志在节点启动时的前缀（逐字节）；
+- 读不到：节点 cwd 里没有 `events.jsonl`、没有 `checks.lock`（两条路径各判一次：真运行时路径见 `test/input-wall.test.js` 的 `§5 real runtime` 两条）；
 - 改不了：`stage.end` **不出现** `E_PERMISSION_GAP`，且 `checks.lock` 的 sha 在阶段前后相等；
-- **未验（判红不算通过）**：节点通过 `..` 往实时日志写整行 → 当前**能写进去**，run 当场不发现；只允许事后 `verify-chain` 报 `E_EVENT_SEQ_GAP`。这条从「未验」转「已验」的条件：节点经 `..` 的写被拒绝（挂载/独立用户），或 `EventWriter.append` 在追加前校验上一条 seq 并当场报 `E_EVENT_SEQ_GAP`。
+- **未验（判红不算通过）**：节点通过 `..` 往实时日志写整行 → 当前**能写进去**，run 当场不发现；只允许事后 `verify-chain` 报 `E_EVENT_SEQ_GAP`。2026-12-01 复核：真运行时路径落地后**仍不可堵**——`..` 是文件系统路径，跟 cwd 换到哪没有关系，换目录、删环境变量都改变不了同一用户对 run 目录的写权限。这条从「未验」转「已验」的条件（任一即可）：(a) 节点所在的 run 目录树对它只读（只读挂载 / 独立用户 / 容器边界，属 M3 真隔离）；或 (b) `EventWriter.append` 在追加前校验上一条 seq，节点写进来的整行当场被拒并落 `E_EVENT_SEQ_GAP`（这样写不进去的是**有效**事件；字节仍进得了文件，但那只是"垃圾行"，`verify-chain` 一样会报）。只做 (b) 时，本行改写成「经 `..` 的整行写当场被拒」而不是「读不到」。
 反例：把 `FORGE_EVENTS` 从环境里删掉、改名为只读副本，但节点 cwd 仍是 run 目录 → 节点仍能通过 cwd 找到 `events.jsonl` → 判红（"删一个变量"不算隔离，必须独立 cwd 或只读挂载，或显式记为未验）。
 码：不改码；`E_PERMISSION_GAP` 的判定与现状相同，它应当**永远不出现**（出现了说明墙没生效）。
 
