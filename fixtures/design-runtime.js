@@ -33,7 +33,12 @@ async function main() {
   // would then only see "timeout" and no reason. Leave a margin for the group kill.
   const limit = task.timeout_s ?? 120;
   const submit = await runDesign({
-    binary: task.runtime_bin || process.env[`FORGE_RUNTIME_BIN_${String(task.executor ?? 'opencode').toUpperCase().replace(/-/g, '_')}`] || process.env.FORGE_RUNTIME_BIN || task.executor || 'opencode',
+    // Precedence: the orchestrator's pin (FORGE_RUNTIME_BIN / --runtime-bin), else
+    // the node's executor by name. task.runtime_bin is always FORGE_RUNTIME_BIN here
+    // (run.js sets it from the --runtime spec), so it must NOT outrank the others.
+    // (The adapter only falls back to the executor's name when neither FORGE_RUNTIME_BIN
+    // nor a harness pin is set: a real --runtime run always sets FORGE_RUNTIME_BIN.)
+    binary: process.env[`FORGE_RUNTIME_BIN_${String(task.executor ?? 'opencode').toUpperCase().replace(/-/g, '_')}`] || process.env.FORGE_RUNTIME_BIN || task.executor || 'opencode',
     task,
     runDir: process.cwd(),
     timeoutS: Math.max(1, limit - 2),

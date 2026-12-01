@@ -98,7 +98,10 @@ test('#26 each executor has one fixed prefix file; the prefix is identical acros
 
 test('#26 argv per executor (measured on this machine; claude not measurable here)', () => {
   assert.deepEqual(executorArgs('opencode', {}), ['run', '--archived', '--format', 'json']);
-  assert.deepEqual(executorArgs('codex', {}), ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '--ephemeral', '-']);
+  // danger-full-access is the default because codex's own sandbox (bwrap) does not
+  // start on this host (measured 2026-12-01); the node is confined by its cwd + env.
+  assert.deepEqual(executorArgs('codex', {}), ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'danger-full-access', '-']);
+  assert.deepEqual(executorArgs('codex', { sandbox: 'read-only' }), ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '-']);
   assert.deepEqual(executorArgs('claude-code', {}), ['-p', '--output-format', 'json']);
 });
 
@@ -147,6 +150,20 @@ test('#26 a codex- and a claude-code-dialect reply both end in a normal design r
     const call = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', runId, 'node', 'design@1', 'calls', '0.json'), 'utf8'));
     assert.deepEqual(call.argv, executorArgs(executor, {}), 'the recorded argv is the executor\'s');
   }
+});
+
+test("#26 the real adapter passes the resolved executor and routes a non-opencode node to its binary (regression: the pin used to be opencode)", () => {
+  const { root: raw, bin } = workspace();
+  const root = withRunner(raw, 'codex');
+  // The fake records argv[2]; for codex, argv is `exec --json … -`, and the fake
+  // reports $2='--json' if the node's binary was the wrong one (opencode's args).
+  const r = spawnSync(process.execPath, [FORGE, 'run', '--run', 'route1', '--flow', 'flows/main.yaml', '--runtime', 'design', '--runtime-bin', bin], {
+    cwd: root, env: { ...process.env, FORGE_ROOT: root, FAKE_DIALECT: 'codex' }, encoding: 'utf8', timeout: 120000,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const call = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', 'route1', 'node', 'design@1', 'calls', '0.json'), 'utf8'));
+  assert.deepEqual(call.argv, ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'danger-full-access', '-']);
+  assert.equal(designEnd(root, 'route1').payload.submit.runtime.name, 'codex');
 });
 
 test('#26 an unknown executor name is refused, never replaced by the default', () => {

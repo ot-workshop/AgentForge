@@ -788,7 +788,10 @@ async function invokeRuntime({ runtime, rootDir, doc, runDir, stage, iteration, 
       // Credential objects: this node's own resolved values, and nothing else new.
       // FORGE_INJECTED_VALUES lets the adapter's own error detail mask these
       // values; the adapter strips it before the runtime sees its env.
-      env: { ...process.env, ...credentialEnv, FORGE_TASK_BOOK: JSON.stringify(task), FORGE_INJECTED_VALUES: Object.values(credentialEnv).join('\n'), FORGE_RUNTIME_BIN: runtime.bin, FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId, FORGE_NODE_LEADER: '1' },
+      // FORGE_RUNTIME_BIN is a pin (--runtime-bin / $FORGE_RUNTIME_BIN) or, when no
+      // pin exists, the node's executor name; the adapter gives it to the runtime
+      // (cleanEnv strips it from what the runtime itself sees).
+      env: { ...process.env, ...credentialEnv, FORGE_TASK_BOOK: JSON.stringify(task), FORGE_INJECTED_VALUES: Object.values(credentialEnv).join('\n'), FORGE_RUNTIME_BIN: runtime.bin || exec.executor, FORGE_RUNTIME_STAGE: stage, FORGE_RUN_ID: runId, FORGE_NODE_LEADER: '1' },
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
