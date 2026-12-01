@@ -307,3 +307,19 @@ function emptyFlowWith(id) {
   f.nodes.push({ id, uses: 'block:build@1', with: {}, extra: {}, ui: null });
   return f;
 }
+
+test('#32 the canvas page imports the schema-generated panels and the server serves both modules', async () => {
+  await withServer(async (port) => {
+    const page = await request(port, { p: '/ui' });
+    assert.equal(page.status, 200);
+    for (const f of ['/ui/canvas-form.js', '/ui/canvas-panel.js']) {
+      const r = await request(port, { p: f });
+      assert.equal(r.status, 200, f);
+      assert.match(r.headers['content-type'], /javascript/, f);
+    }
+    const js = await request(port, { p: '/ui/canvas.js' });
+    assert.match(js.body, /from '\.\/canvas-panel\.js'/, 'canvas.js builds the inspector from the panel module');
+    const panel = await request(port, { p: '/ui/canvas-panel.js' });
+    assert.match(panel.body, /from '\.\/canvas-form\.js'/, 'the panel module takes its form model from canvas-form.js');
+  });
+});
