@@ -1,10 +1,12 @@
 # #36 test flow: script → sub-pipeline (blocking) → script.
 id: sub-parent
 version: 1
-entry: before
-params:
-  topic: { type: string, default: news }
+entry: start
 nodes:
+  - id: start
+    type: start
+    params:
+      topic: { type: string, default: news }
   - id: before
     type: script
     run: node $PROJECT/tools/test-scripts/note.mjs
@@ -21,6 +23,8 @@ nodes:
     outputs:
       note: { type: json }
 edges:
+  - from: start
+    to: before
   - from: before
     to: sub
   - from: sub

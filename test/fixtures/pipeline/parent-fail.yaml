@@ -1,8 +1,10 @@
 # #36 test flow: the sub-pipeline fails; `on: fail` takes the recovery edge.
 id: sub-parent-fail
 version: 1
-entry: sub
+entry: start
 nodes:
+  - id: start
+    type: start
   - id: sub
     type: pipeline
     pipeline: flows/child-fail.yaml
@@ -12,6 +14,8 @@ nodes:
     outputs:
       note: { type: json }
 edges:
+  - from: start
+    to: sub
   - from: sub
     to: recover
     on: { status: fail }

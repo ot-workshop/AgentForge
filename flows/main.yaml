@@ -1,8 +1,10 @@
 # Linear P0 sample: design -> build -> verify
 id: main
 version: 1
-entry: design
+entry: start
 nodes:
+  - id: start
+    type: start
   - id: design
     uses: block:design@1
     with:
@@ -12,6 +14,8 @@ nodes:
   - id: verify
     uses: block:verify@1
 edges:
+  - from: start
+    to: design
   - from: design
     to: build
   - from: build

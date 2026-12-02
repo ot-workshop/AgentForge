@@ -7,6 +7,7 @@ import { parseYaml } from './yamlish.js';
 import { loadRole, responsibilityOf, mergePermissions } from './roles.js';
 import { isPlainNode, checkPlainNode } from './plain.js';
 import { checkPipelineNode } from './pipeline.js';
+import { START_FIELDS, START_ID, START_TYPE, MAX_CONCURRENCY, flowConfigOf } from './flow-start.js';
 import { checkNodeRetry } from './plain.js';
 import { parseCron, TRIGGER_TYPES } from './triggers.js';
 import { checkConnector, checkCallNode, connectorFile, connectorNames } from './connectors.js';
@@ -255,6 +256,44 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
   }
   if (flow.entry && !ids.has(flow.entry)) errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#entry`, fix: { ref: flow.entry, refKind: 'node', available: [...ids.keys()] } }));
   const entry = flow.entry ?? nodes[0].id;
+  // #43 ②: the start node — the flow's configuration, not a stage. Rules, in one
+  // place: at most one `type: start`, always `id: start`, nothing executable on it,
+  // no incoming edge, exactly one outgoing edge, the entry is it (or, without an
+  // `entry:`, it is the only source). `params`/`triggers` live on it; a flow still
+  // carrying them at the top level (with or without a start) is told so.
+  const starts = nodes.filter((n) => n?.type === START_TYPE);
+  const startNode = starts[0] ?? null;
+  if (starts.length > 1) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#${starts[1].id}`, ids: starts.map((n) => n.id), fix: { action: 'duplicate-start', field: 'start' } }));
+  if (nodes.some((n) => n?.id === START_ID && n?.type !== START_TYPE)) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#${START_ID}`, ids: [START_ID], fix: { action: 'the node id `start` is the start node; give another node another id', field: 'start' } }));
+  if (startNode) {
+    if (startNode.id !== START_ID) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#${startNode.id}`, ids: [startNode.id], fix: { action: 'the start node has id `start`', field: 'start' } }));
+    // `extra` is the canvas's own carrier for keys it did not model (#32); it is
+    // presentation bookkeeping, not a field the node executes.
+    const executable = Object.keys(startNode).filter((k) => !START_FIELDS.includes(k) && k !== 'goal' && k !== 'extra');
+    if (executable.length) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#${startNode.id}`, ids: [startNode.id], fix: { action: 'start-not-executable: the start node carries only params/triggers/concurrency', field: 'start', fields: executable } }));
+    if ('goal' in startNode) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#${startNode.id}.goal`, ids: [startNode.id], fix: { action: 'a goal belongs to the person opening the run (--goal), not to the flow', field: 'start.goal' } }));
+    if (startNode.concurrency !== undefined && (!Number.isInteger(startNode.concurrency) || startNode.concurrency < 1 || startNode.concurrency > MAX_CONCURRENCY)) {
+      errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#${startNode.id}.concurrency`, ids: [startNode.id], fix: { action: `concurrency is an integer 1..${MAX_CONCURRENCY}`, field: 'start.concurrency', got: startNode.concurrency } }));
+    }
+    const ins = edges.filter((e) => e.to === startNode.id);
+    const outs = out.get(startNode.id) ?? [];
+    if (ins.length) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#${startNode.id}`, ids: [startNode.id], fix: { action: 'start-in-degree: nothing leads into the start node', field: 'start' } }));
+    if (outs.length !== 1) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#${startNode.id}`, ids: [startNode.id], fix: { action: 'start-out-degree: the start node has exactly one outgoing edge', field: 'start', out: outs } }));
+    if (flow.entry && flow.entry !== startNode.id) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#entry`, fix: { action: 'entry names the start node', field: 'start', expected: startNode.id, got: flow.entry } }));
+    if (!flow.entry) {
+      const sources = nodes.filter((n) => !edges.some((e) => e.to === n.id));
+      if (startNode && (sources.length !== 1 || sources[0].id !== startNode.id)) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#${startNode.id}`, ids: sources.map((n) => n.id), fix: { action: 'the start node is the flow\'s only source', field: 'start' } }));
+    }
+    if (flow.params !== undefined) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#params`, fix: { action: 'params-moved: the flow\'s params are declared on the start node now', field: 'params' } }));
+    if (flow.triggers !== undefined) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#triggers`, fix: { action: 'triggers-moved: the flow\'s triggers are declared on the start node now', field: 'triggers' } }));
+  } else if (flow.params !== undefined || flow.triggers !== undefined || flow.entry === START_ID) {
+    // Transition (员工一号 8eb0da43): a flow from before #43 keeps running — but it
+    // is a warning, on `validate` and on `run`'s stderr, never hidden.
+    errors.push(code('E_START_REQUIRED', { severity: 'warn', locatable: false, path: file, fix: { action: 'add a start node: `- id: start, type: start` carrying params/triggers/concurrency', field: 'start' } }));
+  }
+  // A stale `{{params.x}}` override on a start node is not a stage: its inputs are
+  // the configuration, so a `with:` there is already refused as executable above.
+
   const forwardClosure = (from, skip) => {
     const seen = new Set();
     const stack = [from];
@@ -504,13 +543,16 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
 
   // Flow-level params (#流水线:#28): declarations are typed, a default must match
   // its type, and a template may only name a declared param.
-  const declaredParams = flow.params;
+  // #43 ②: the declarations live on the start node (or still at the top level in
+  // the transition period); `flowConfigOf` is the one reader.
+  const declaredParams = flowConfigOf(flow).params;
   if (declaredParams !== undefined && declaredParams !== null) {
     if (typeof declaredParams !== 'object' || Array.isArray(declaredParams)) {
       errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#params`, fix: { field: 'params', action: 'params is a map: name -> {type, default?, required?}' } }));
     } else {
       for (const [name, spec] of Object.entries(declaredParams)) {
-        const where = `${file}#params.${name}`;
+        // #43 ②: the declarations sit on the start node; the path names where they are.
+        const where = `${file}#${flowConfigOf(flow).start ? `${flowConfigOf(flow).start.id}.` : ''}params.${name}`;
         if (!PARAM_NAME_RE.test(name)) {
           errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: where, fix: { field: 'params', action: 'a param name is 1-64 chars: a-z 0-9 _ - , starting with a letter', got: name } }));
         }
@@ -661,11 +703,12 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
   // #39: flow-level `triggers` — the server may start this flow on its own. The
   // cron is read by src/triggers.js (5 fields, no names, no macros); params must be
   // declared by the flow, typed, and free of templates and cred:// references.
-  if (flow.triggers !== undefined) {
-    if (!Array.isArray(flow.triggers)) {
+  const flowTriggers = flowConfigOf(flow).triggers;
+  if (flowTriggers !== undefined) {
+    if (!Array.isArray(flowTriggers)) {
       errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#triggers`, fix: { field: 'triggers', action: 'triggers is a list of {type, cron?, params?}' } }));
     } else {
-      flow.triggers.forEach((t, i) => {
+      flowTriggers.forEach((t, i) => {
         const where = `${file}#triggers.${i}`;
         if (!t || typeof t !== 'object' || Array.isArray(t)) {
           errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: where, fix: { field: 'triggers', action: 'each trigger is {type, cron?, params?}' } }));
@@ -681,7 +724,7 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
           errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.cron`, fix: { field: 'cron', action: `only a schedule trigger has cron (type is ${t.type})` } }));
         }
         if (t.params !== undefined) {
-          const decl = flow.params && typeof flow.params === 'object' && !Array.isArray(flow.params) ? flow.params : {};
+          const decl = declaredParams && typeof declaredParams === 'object' && !Array.isArray(declaredParams) ? declaredParams : {};
           if (!t.params || typeof t.params !== 'object' || Array.isArray(t.params)) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${where}.params`, fix: { field: 'params', action: 'trigger params is a map name -> value' } }));
           else for (const [k, v] of Object.entries(t.params)) {
             if (!Object.hasOwn(decl, k)) errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${where}.params.${k}`, ids: [], fix: { ref: k, refKind: 'param', available: Object.keys(decl) } }));
@@ -723,6 +766,7 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
       }
       continue;
     }
+    if (n?.type === START_TYPE) continue; // #43 ②: configuration, checked above
     if (isPlainNode(n) || n.type !== undefined) {
       for (const p of checkPlainNode(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
       continue;

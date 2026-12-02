@@ -81,9 +81,10 @@ test('#42 ③ every edge is a straight segment on the borders and crosses no nod
       for (const seg of segs[i]) assert.ok(Math.abs(seg.x2 - seg.x1) < 1e-6 || Math.abs(seg.y2 - seg.y1) < 1e-6 || true);
     });
     // the back edge (web-digest/daily-news: enough → fetch) is the only dashed one
-    // web-digest: analyze check fetch extract dedup enough→fetch digest publish
-    // daily-news: fetch extract dedup enough→fetch
-    const expectedBack = f.includes('web-digest') ? [false, false, false, false, false, true, false, false] : f.includes('daily-news') ? [false, false, false, true, false] : null;
+    // #43 ②: the start node is the entry and the first row; the rest shift by one.
+    // web-digest: start analyze check fetch extract dedup enough→fetch digest publish
+    // daily-news: start fetch extract dedup enough→fetch publish
+    const expectedBack = f.includes('web-digest') ? [false, false, false, false, false, false, true, false, false] : f.includes('daily-news') ? [false, false, false, false, true, false] : null;
     if (expectedBack) assert.deepEqual(back, expectedBack, 'only enough→fetch is a back edge');
     const at = expectedBack ? expectedBack.indexOf(true) : -1;
     if (at >= 0) {
@@ -120,10 +121,11 @@ test('#42 ③ depth is the shortest path from the entry; a cycle or a back edge 
   const d = depths(flow, flow.entry);
   const { depth } = layout(flow, flow.entry);
   assert.deepEqual({ ...depth }, Object.fromEntries(d), 'the layout places each node in its depth row');
-  assert.equal(d.get('analyze'), 0);
-  assert.equal(d.get('check'), 1);
-  assert.equal(d.get('fetch'), 2);
-  assert.equal(d.get('publish'), 7);
+  assert.equal(d.get('start'), 0, 'the start node is the entry, row 0');
+  assert.equal(d.get('analyze'), 1);
+  assert.equal(d.get('check'), 2);
+  assert.equal(d.get('fetch'), 3);
+  assert.equal(d.get('publish'), 8);
   assert.ok([...d.values()].every((v) => Number.isInteger(v)));
   // a pure cycle (no entry reaching it) still gets a finite row
   const cyc = { nodes: [{ id: 'a' }, { id: 'b' }], edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }] };

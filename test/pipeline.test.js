@@ -161,8 +161,8 @@ test('#36 版本钉 sha256:<hex> 对不上 → E_FLOW_VERSION_MISMATCH，不建�
 test('#36 版本钉 sha256:<真实 sha> 能对上：照常调用', () => {
   const root = project();
   const sha = `sha256:${pipelineSha('flows/child.yaml', root).replace(/^sha256:/, '')}`;
-  // 只换节点自己那一行 `version:`（flow 顶层也有 `version: 1`，不能碰）。
-  const flow = fs.readFileSync(path.join(root, 'flows', 'parent-version.yaml'), 'utf8').replace(/^    version: sha256:[0-9a-f]{64}$/m, `    version: ${sha}`);
+  // 只换节点自己那一行 `version:`（flow 顶层和 start 节点也可能有 `version:`，不能碰）。
+  const flow = fs.readFileSync(path.join(root, 'flows', 'parent-version.yaml'), 'utf8').replace(/^(    pipeline: flows\/child\.yaml\n    version: )sha256:[0-9a-f]{64}$/m, `$1${sha}`);
   fs.writeFileSync(path.join(root, 'flows', 'parent-version-ok.yaml'), flow);
   const r = forge(root, ['run', '--run', 'pvok', '--flow', 'flows/parent-version-ok.yaml']);
   assert.equal(r.status, 0, r.stdout + r.stderr);

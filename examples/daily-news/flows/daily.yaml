@@ -6,13 +6,15 @@ id: daily-news
 version: 1
 # source = 一个 RSS/JSON feed 的地址（本机文件路径或本机 127.0.0.1 的 HTTP）；
 # site_title / digest_limit / out_dir 都有默认值，`--param` 可覆盖。
-params:
-  source: { type: string, required: true }
-  site_title: { type: string, default: 每日新闻 }
-  digest_limit: { type: number, default: 3 }
-  out_dir: { type: string, default: site }
-entry: fetch
+entry: start
 nodes:
+  - id: start
+    type: start
+    params:
+      source: { type: string, required: true }
+      site_title: { type: string, default: 每日新闻 }
+      digest_limit: { type: number, default: 3 }
+      out_dir: { type: string, default: site }
   - id: fetch
     type: script
     run: node $PROJECT/examples/daily-news/scripts/fetch.mjs
@@ -52,6 +54,8 @@ nodes:
     outputs:
       page: { type: json }
 edges:
+  - from: start
+    to: fetch
   - from: fetch
     to: dedup
   - from: dedup
