@@ -101,10 +101,19 @@ test('no --flow with --runtime design fails before any event is written', () => 
 });
 
 test('an unknown --runtime is E_INVALID_ARGS (exit 1); positional paths stay PR #10\'s tests', () => {
+  // #37: `--runtime` may name any agent node of the flow; an unknown name is still
+  // refused before anything is written.
   const { root, bin } = workspace();
-  const b = spawnSync(process.execPath, [FORGE, 'run', '--flow', 'flows/main.yaml', '--runtime', 'build'], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_RUNTIME_BIN: bin }, encoding: 'utf8' });
+  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+  const b = spawnSync(process.execPath, [FORGE, 'run', '--flow', 'flows/main.yaml', '--runtime', 'nowhere'], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_RUNTIME_BIN: bin }, encoding: 'utf8' });
   assert.equal(b.status, 1);
   assert.match(b.stderr, /E_INVALID_ARGS/);
+  // A script node is not an agent node: `--runtime` cannot name it either.
+  fs.writeFileSync(path.join(root, 'scripts', 'noop.mjs'), "import fs from 'node:fs';\nfs.writeFileSync('out.json', '[]');\n");
+  fs.writeFileSync(path.join(root, 'flows', 'plain.yaml'), 'id: plain\nversion: 1\nentry: one\nnodes:\n  - id: one\n    type: script\n    run: node $PROJECT/scripts/noop.mjs\n    outputs: { out: { type: json } }\nedges: []\n');
+  const p = spawnSync(process.execPath, [FORGE, 'run', '--flow', 'flows/plain.yaml', '--runtime', 'one'], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_RUNTIME_BIN: bin }, encoding: 'utf8' });
+  assert.equal(p.status, 1);
+  assert.match(p.stderr, /E_INVALID_ARGS/);
   const c = spawnSync(process.execPath, [FORGE, 'run', '--flow', 'flows/main.yaml', '--runtime'], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_RUNTIME_BIN: bin }, encoding: 'utf8' });
   assert.equal(c.status, 1);
   assert.match(c.stderr, /E_INVALID_ARGS/);

@@ -88,24 +88,27 @@ function resolveValueTemplate(value, { produced, stage }) {
 }
 
 // #37: the `with:` one agent node gets — a whole `{{node.output}}` is bound to the
-// value, a reference inside a longer string is spliced in as text, everything else
-// is left for the runtime's prompt. `{ error }` when a reference names no output.
-export function bindAgentWith(doc, stage, produced = new Map()) {
+// value (a value of any type), a reference inside a longer string is spliced in as
+// text, `{{params.k}}` is expanded first, and `{{input.request}}` is left for the
+// adapter. `{ error }` when a reference names an output nobody produced.
+export function bindAgentWith(doc, stage, produced = new Map(), params = {}) {
   const nodeDef = (doc?.nodes ?? []).find((n) => n.id === stage) ?? {};
+  const latest = (node) => produced.get([...produced.keys()].filter((x) => x.startsWith(`${node}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0]);
   const out = {};
-  for (const [k, v] of Object.entries(nodeDef.with && typeof nodeDef.with === 'object' ? nodeDef.with : {})) {
-    if (typeof v !== 'string') { out[k] = v; continue; }
+  for (const [k, raw] of Object.entries(nodeDef.with && typeof nodeDef.with === 'object' ? nodeDef.with : {})) {
+    if (typeof raw !== 'string') { out[k] = raw; continue; }
+    const v = expandParams(raw, params);
     const whole = /^\{\{\s*([A-Za-z0-9_-]+)\.([a-z][a-z0-9_-]*)\s*\}\}$/.exec(v);
     if (whole && whole[1] !== 'input') {
-      const ref = produced.get([...produced.keys()].filter((x) => x.startsWith(`${whole[1]}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0]);
+      const ref = latest(whole[1]);
       if (!ref || !ref.has(whole[2])) return { error: structuredError({ code: 'E_UNBOUND_INPUT', severity: 'block', locatable: false, path: `${stage}#with`, ids: [stage], fix: { input: whole[2], from: whole[1], reason: 'that node has not produced this output earlier in this run' } }) };
       out[k] = ref.get(whole[2]);
       continue;
     }
-    out[k] = v.replace(/\{\{\s*([A-Za-z0-9_-]+)\.([a-z][a-z0-9_-]*)\s*\}\}/g, (m, node, name) => {
-      if (node === 'input') return m;
-      const ref = produced.get([...produced.keys()].filter((x) => x.startsWith(`${node}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0]);
-      if (!ref || !ref.has(name)) return m;
+    out[k] = v.replace(/\{\{\s*([A-Za-z0-9_-]+)\.([a-z][a-z0-9_-]*)\s*\}\}/g, (m0, node, name) => {
+      if (node === 'input') return m0;
+      const ref = latest(node);
+      if (!ref || !ref.has(name)) return m0;
       const val = ref.get(name);
       return typeof val === 'string' ? val : JSON.stringify(val);
     });
@@ -113,7 +116,8 @@ export function bindAgentWith(doc, stage, produced = new Map()) {
   return { with: out };
 }
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null }) {
+
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, agentBins = {}, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -199,14 +203,23 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     const found = relaxed ? filterRerunErrors(all) : all;
     if (found.length) return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: found[0] };
   }
-  // M2-B: the real runtime may only replace a stage the flow actually has.
+  // The real runtime may only replace an AGENT node of the flow (#37: any one of
+  // them; a plain script/judge node cannot run on it).
   if (runtime && !stages.includes(runtime.stage)) {
     return {
       exitCode: 1,
       runId: runId ?? null,
       beforeWrite: true,
-      error: structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: flowRecord ?? flowPath, ids: [], fix: { action: `--runtime ${runtime.stage} needs a node with that id in the flow`, stages } }),
+      error: structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: flowRecord ?? flowPath, ids: [], fix: { action: `--runtime ${runtime.stage} needs an agent node with that id in the flow`, stages } }),
     };
+  }
+  if (runtime) {
+    // A flow the walk itself is about to refuse (an invalid edge, a broken seam)
+    // keeps its own error: only a node that exists is judged for being an agent.
+    const rtNode = (doc?.nodes ?? []).find((n) => n.id === runtime.stage);
+    if (rtNode && stages.includes(runtime.stage) && (isPlainNode(rtNode) || (rtNode.type && rtNode.type !== 'call' && rtNode.type !== 'pipeline'))) {
+      return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: flowRecord ?? flowPath, ids: [runtime.stage], fix: { action: `--runtime ${runtime.stage} names an agent node (uses: block:…); a script/judge/call/pipeline node has its own executor`, stage: runtime.stage } }) };
+    }
   }
   // Hard cap on real-runtime invocations in one run (#9 b7d37ffa): the default
   // equals the number of stages; a run never auto-resumes past it.
@@ -412,24 +425,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const isCall = nodeDef.type === 'call';
       // #29: a plain node's `with:` values reference earlier outputs by value. A
       // reference to something never produced stops the run before this stage starts.
-      let withValues = {};
-      if (plain || isCall) {
-        try {
-          // `{{params.x}}` in a plain node's `with:` is a literal (a feed address, a
-          // mode, a title), expanded first; only a whole `{{node.output}}` reference
-          // is then looked up among the outputs this run already produced (#34).
-          const expandedWith = JSON.parse(JSON.stringify(nodeDef.with ?? {}), (k, v) => (typeof v === 'string' ? expandParams(v, runParams) : v));
-          for (const [k, v] of Object.entries(expandedWith)) withValues[k] = resolveValueTemplate(v, { produced: ctxValues, stage, callValues });
-        } catch (e) {
-          if (!e || !e.plainInputError) throw e;
-          const error = e.plainInputError;
-          writeWarnIfHalf(writer, runDir, id, null);
-          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: error.code, stage } });
-          writer.sync();
-          writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
-          return { exitCode: 1, runId: id, error };
-        }
-      }
+
       // #28: `{{params.k}}` expands in the node's inputs (`with`, `request`, …);
       // `env` is not touched — it only takes `cred://` references (#23).
       // #37: an agent node's `with:` is bound like a script's: a whole
@@ -437,7 +433,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       let agentBindError = null;
       let nodeWith;
       if (!isPlainNode(nodeDef) && nodeDef.type !== 'call' && nodeDef.type !== 'pipeline') {
-        const b = bindAgentWith(doc, stage, ctxValues);
+        const b = bindAgentWith(doc, stage, ctxValues, runParams);
         agentBindError = b.error ?? null;
         nodeWith = b.with ?? (nodeDef.with ?? {});
       } else {
@@ -451,6 +447,31 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         writer.sync();
         writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
         return { exitCode: 1, runId: id, error: agentBindError };
+      }
+      let withValues = {};
+      // `withValues` is what a plain/call/judge node — and now an agent node whose
+      // block declares outputs — hands to its downstream lookups (`{{node.output}}`
+      // by value).
+      if (plain || isCall || (nodeDef.type === 'judge') || (!plain && !isCall && nodeDef.type === undefined)) {
+        try {
+          // `{{params.x}}` in a plain node's `with:` is a literal (a feed address, a
+          // mode, a title), expanded first; only a whole `{{node.output}}` reference
+          // is then looked up among the outputs this run already produced (#34).
+          const expandedWith = JSON.parse(JSON.stringify(nodeWith ?? {}), (k, v) => (typeof v === 'string' ? expandParams(v, runParams) : v));
+          // `{{input.request}}` is the stage's own request, never a node reference.
+          // An agent node's `with:` is already bound by `bindAgentWith` above; the
+          // others bind here. `{{input.request}}` is the stage's own request.
+          const alreadyBound = !plain && !isCall && nodeDef.type !== 'judge' && nodeDef.type === undefined;
+          for (const [k, v] of Object.entries(expandedWith)) withValues[k] = /^\{\{\s*input\./.test(String(v)) ? v : alreadyBound ? v : resolveValueTemplate(v, { produced: ctxValues, stage, callValues });
+        } catch (e) {
+          if (!e || !e.plainInputError) throw e;
+          const error = e.plainInputError;
+          writeWarnIfHalf(writer, runDir, id, null);
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: error.code, stage } });
+          writer.sync();
+          writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
+          return { exitCode: 1, runId: id, error };
+        }
       }
       // #35: the notes this stage may read (its own L1, its group's L2, the
       // project's L2), scored against what this stage is about, top few. Their
@@ -648,12 +669,18 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       }
       let agentTurn;
       try {
-        agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith });
+        agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin: agentBins && Object.hasOwn(agentBins, stage) ? String(agentBins[stage]) : null, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith });
       } catch (e) {
         if (e && e.interrupted) { lock.release(); process.exit(130); }
         throw e;
       }
       const res = agentTurn.res;
+      // #37: an agent node's structured outputs (`{"outputs":{"plan":…}}`) are
+      // published to the run like a script's outputs, so the next judge/script can
+      // read `analyze.plan.kind` and `{{analyze.plan}}`.
+      if (res.submit && res.submit.outputs && typeof res.submit.outputs === 'object') {
+        ctxValues.set(`${stage}@${iteration}`, new Map(Object.entries(res.submit.outputs)));
+      }
       const checksWritten = agentTurn.checksWritten;
       const credentialValues = agentTurn.credentialValues;
       const procLeft = agentTurn.procLeft;
@@ -868,7 +895,25 @@ export function buildGraph(doc, stages) {
 // the result without touching cursor, goto counters or the credential scrubber.
 // startStageStart: the walk writes the stage.start itself (inputs/context/pipeline);
 // a finally turn asks this wrapper to write it (one run, one turn, no edges).
-async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, quota, stageCount, runtimeCalls, runParams, runId, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, startStageStart = false, recalled = [], nodeWith = null }) {
+// #37: an agent node's block may name its executor (`runtime.runner: opencode`).
+// Such a node runs the runtime path by default — the template's `digest` agent has
+// its own executor — and `--runtime <stage>` can still name one node of a flow that
+// names none (the design-stage flow in fixtures).
+function nodeRunsRuntime(nodeDef, doc, rootDir, stage) {
+  if (!nodeDef || isPlainNode(nodeDef) || nodeDef.type) return false;
+  const fromNode = nodeDef.runtime && (nodeDef.runtime.executor !== undefined || typeof nodeDef.runtime.runner === 'string');
+  if (fromNode) return true;
+  const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(nodeDef.uses ?? ''));
+  if (!m) return false;
+  try {
+    const block = parseYaml(fs.readFileSync(path.join(rootDir, 'blocks', m[1], `v${m[2]}.yaml`), 'utf8'));
+    return Boolean(block?.runtime && (block.runtime.executor !== undefined || typeof block.runtime.runner === 'string'));
+  } catch {
+    return false;
+  }
+}
+
+async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin = null, quota, stageCount, runtimeCalls, runParams, runId, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, startStageStart = false, recalled = [], nodeWith = null }) {
       if (startStageStart) {
         writer.append({ run_id: runId, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.start', payload: { inputs: [], contextSha256: writeContext(runDir, stage, iteration, { runId, stage, iteration, prevArtifacts: [], finally: true }), timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), finally: true } });
       }
@@ -887,9 +932,14 @@ async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime,
         abortWatch.request = a;
         abortWatch.kill?.();
       });
-      if (runtime?.stage === stage && runtimeCalls + 1 <= quota) {
+      const runsRuntime = (runtime?.stage === stage) || (runtime?.stage !== stage && nodeRunsRuntime(nodeDef, doc, rootDir, stage));
+      if (runsRuntime && runtimeCalls + 1 <= quota) {
         runtimeCalls += 1;
-        res = await invokeRuntime({ runtime: runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, abortWatch, credentialEnv: creds.env, nodeWith });
+        const rt = runtime?.stage === stage
+          ? (runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime)
+          : agentBin ? { stage, bin: agentBin, pinned: true }
+          : { stage, bin: process.env.FORGE_RUNTIME_BIN || null, pinned: Boolean(process.env.FORGE_RUNTIME_BIN) };
+        res = await invokeRuntime({ runtime: rt, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, abortWatch, credentialEnv: creds.env, nodeWith });
       } else if (runtime?.stage === stage) {
         abortWatch.now();
         await abortSeen;
@@ -2063,8 +2113,10 @@ async function runPlainNode({ node, kind, rootDir, runDir, stage, iteration, wit
       const parts = String(ref).split('.');
       if (parts[0] === 'stage' && parts[1] === 'iteration') return { value: iteration };
       const key = [...values.keys()].filter((k) => k.startsWith(`${parts[0]}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0];
-      if (parts.length === 2 && key) {
-        const v = values.get(key).get(parts[1]);
+      // `<node>.<output>` or a path into it (`analyze.plan.kind`, #37).
+      if (parts.length >= 2 && key) {
+        let v = values.get(key).get(parts[1]);
+        for (const p of parts.slice(2)) v = v !== null && typeof v === 'object' ? v[p] : undefined;
         return v === undefined ? { missing: true } : { value: v };
       }
       return { missing: true };

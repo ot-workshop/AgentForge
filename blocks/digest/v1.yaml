@@ -1,0 +1,10 @@
+id: digest
+version: 1
+agent: news-editor@1
+inputs:
+  request:
+    type: text
+outputs:
+  digest:
+    type: json
+checks: []

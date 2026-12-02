@@ -1,0 +1,88 @@
+# 网站采集模板（#流水线:#37）：analyze → check → fetch → extract → dedup → enough →
+# digest → publish。agent 只在 analyze / digest 两处（docs/node-selection.md）；
+# 换站只改 params（goal / feed_url / list_url），节点与连线不动。
+id: web-digest
+version: 1
+entry: analyze
+params:
+  goal: { type: string, default: "采这个站每天的新闻标题与链接" }
+  feed_url: { type: string, default: "" }
+  list_url: { type: string, default: "" }
+  out_dir: { type: string, default: "site-web-digest" }
+nodes:
+  - id: analyze
+    uses: block:analyze@1
+    with:
+      request: "{{params.goal}}"
+  # 方案完整才带 ok（ok:feed / ok:list_page）；needs_login 与缺字段的方案在这里失败
+  - id: check
+    type: judge
+    test: { from: analyze.plan.kind, includes: ok }
+  - id: fetch
+    type: script
+    run: node $PROJECT/examples/web-digest/scripts/fetch.mjs
+    with:
+      plan: "{{analyze.plan}}"
+      feed_url: "{{params.feed_url}}"
+      list_url: "{{params.list_url}}"
+    outputs:
+      pages: { type: json }
+  - id: extract
+    type: script
+    run: node $PROJECT/examples/web-digest/scripts/extract.mjs
+    with:
+      pages: "{{fetch.pages}}"
+      plan: "{{analyze.plan}}"
+    outputs:
+      items: { type: json }
+  - id: dedup
+    type: script
+    run: node $PROJECT/examples/web-digest/scripts/dedup.mjs
+    with:
+      items: "{{extract.items}}"
+    outputs:
+      unique: { type: json }
+  - id: enough
+    type: judge
+    test: { from: dedup.unique, count: { gte: 1 } }
+  # #37: the digest's structured output is bound here into the agent's `with:` — the
+  # block declares only `request`, an extra key is an input the node is handed.
+  # Its executor is named on the node (see `runtime:` below) so it does not depend
+  # on --runtime naming it; a test points that binary at a fake.
+  - id: digest
+    uses: block:digest@1
+    runtime: { runner: opencode }
+    with:
+      request: "{{params.goal}}"
+      candidates: "{{dedup.unique}}"
+  - id: publish
+    type: script
+    run: node $PROJECT/examples/web-digest/scripts/publish.mjs
+    with:
+      digest: "{{digest.digest}}"
+      out_dir: "{{params.out_dir}}"
+    outputs:
+      page: { type: json }
+edges:
+  - from: analyze
+    to: check
+  - from: check
+    to: fetch
+    on: { status: pass }
+  - from: fetch
+    to: extract
+  - from: extract
+    to: dedup
+  - from: dedup
+    to: enough
+  # 条数不够：回边再抓一轮（有上限），到上限不发布
+  - from: enough
+    to: fetch
+    on: { status: fail }
+    max_iterations: 1
+    on_exhausted: fail
+  - from: enough
+    to: digest
+    on: { status: pass }
+  - from: digest
+    to: publish

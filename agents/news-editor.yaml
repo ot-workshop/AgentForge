@@ -1,0 +1,15 @@
+name: news-editor
+version: 1
+# #流水线:#37: picks which collected items are worth reading and writes the digest
+# (the `digest` agent node). Its product has a fixed shape; `publish` only reads it.
+identity:
+  role: 摘要编辑
+model: { provider: fake, model: fake }
+runtime:
+  runner: opencode
+responsibility: architect
+responsibilities:
+  may: [read_request]
+  may_not: [modify_checks]
+tools:
+  allow: [read_file]

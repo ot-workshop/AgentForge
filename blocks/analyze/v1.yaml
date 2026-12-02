@@ -1,0 +1,10 @@
+id: analyze
+version: 1
+agent: site-analyst@1
+inputs:
+  request:
+    type: text
+outputs:
+  plan:
+    type: json
+checks: []
