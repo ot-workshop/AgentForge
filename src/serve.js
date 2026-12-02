@@ -277,7 +277,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
 // Reads the run list in the order v2.4 §3.1 fixes (`manifest.run_started_at`, never
 // mtime), takes every cell from `snapshot()` and every step/seq from `project()`,
 // and adds nothing of its own to what an event says.
-const RECORDS_UI = { '/records': 'records.html', '/records.html': 'records.html', '/records.js': 'records.js', '/records-live.js': 'records-live.js', '/records.css': 'records.css' };
+const RECORDS_UI = { '/records': 'records.html', '/records.html': 'records.html', '/records.js': 'records.js', '/records-live.js': 'records-live.js', '/records-graph.js': 'records-graph.js', '/canvas-layout.js': 'canvas-layout.js', '/records.css': 'records.css' };
 const RECORDS_LIMIT = 50;
 
 function manifestStart(rootDir, id) {

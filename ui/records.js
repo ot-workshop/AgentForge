@@ -4,6 +4,7 @@
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
 import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine } from './records-live.js';
+import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 
 const page = (() => {
   const $ = (id) => document.getElementById(id);
@@ -97,6 +98,91 @@ const page = (() => {
     return [...events.values()].filter((e) => e.stage === c.stage && e.iteration === c.iteration).sort((a, b) => a.seq - b.seq);
   }
 
+  // #45: the picture of one run, from the cells + events the page already has. It
+  // is redrawn on every fold (live runs included) and a click on a square scrolls to
+  // that step's row below and flashes it for two seconds.
+  const REUSED_HINT = '这个步骤的结果来自之前的运行（cache: reuse），没有重新执行';
+  function renderGraph(cells, events = state.events) {
+    const svg = $('graph');
+    if (!svg || typeof svg.replaceChildren !== 'function') return null;
+    const g = runGraph(cells ?? [], [...events.values()]);
+    // the drawing has its own size; the sheet makes it fit the pane (a narrow window
+    // shrinks it instead of cutting it off)
+    svg.setAttribute('viewBox', `0 0 ${Math.max(200, g.size.w)} ${Math.max(120, g.size.h)}`);
+    svg.removeAttribute?.('width');
+    svg.removeAttribute?.('height');
+    const NS = 'http://www.w3.org/2000/svg';
+    const mk = (tag, attrs = {}) => {
+      const n = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+      return n;
+    };
+    svg.replaceChildren();
+    for (const e of g.edges) {
+      for (const s of e.segs ?? []) {
+        const cls = `edge${e.back ? ' back' : ''}`;
+        svg.appendChild(mk('line', { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, class: cls }));
+      }
+      // one arrow at the end of the last segment (the same marker the canvas uses);
+      // the dashed class is the canvas's own `back` flag for this edge
+
+      const last = (e.segs ?? []).at(-1);
+      if (last) svg.appendChild(mk('line', { x1: last.x2 - 0.01, y1: last.y2, x2: last.x2, y2: last.y2, class: 'edge', 'marker-end': 'url(#garrow)' }));
+    }
+    for (const n of g.nodes) {
+      const grp = mk('g', { class: `node ${n.status}`, 'data-step': n.id, tabindex: '0' });
+      const title = mk('title');
+      title.textContent = `${n.id} · ${n.badge?.label ?? n.status}${n.code ? ` · ${n.code}` : ''}${n.title ? ` — ${n.title}` : ''}`;
+      grp.appendChild(title);
+      grp.appendChild(mk('rect', { x: n.x, y: n.y, width: GRAPH_W, height: GRAPH_H }));
+      const label = n.label.length > 22 ? `${n.label.slice(0, 21)}…` : n.label;
+      const t = mk('text', { x: n.x + 10, y: n.y + 20, class: 'label' });
+      t.textContent = `${label}${n.sub}`;
+      grp.appendChild(t);
+      // the failure's code, written on the square (the badge decided it)
+      if (n.code) {
+        const c = mk('text', { x: n.x + 10, y: n.y + 38, class: 'code' });
+        c.textContent = n.code;
+        grp.appendChild(c);
+      }
+      if (n.reused) {
+        const r = mk('text', { x: n.x + 10, y: n.y + 54, class: 'sub' });
+        r.textContent = `复用 · ${n.reused.label}`;
+        const rt = mk('title');
+        rt.textContent = n.reused.detail ?? REUSED_HINT;
+        r.appendChild(rt);
+        grp.appendChild(r);
+      }
+      grp.addEventListener('click', () => flashRow(n.id));
+      grp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); flashRow(n.id); } });
+      svg.appendChild(grp);
+    }
+    // the arrow marker (once per paint)
+    const defs = mk('defs');
+    const marker = mk('marker', { id: 'garrow', viewBox: '0 0 10 10', refX: 10, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' });
+    marker.appendChild(mk('path', { d: 'M0,0 L10,5 L0,10 z', fill: '#8a929c' }));
+    defs.appendChild(marker);
+    svg.insertBefore(defs, svg.firstChild);
+    const legend = $('graph-legend');
+    if (legend) legend.innerHTML = ['ok:成功', 'failed:失败', 'timeout:超时', 'aborted:被中止', 'crashed:崩溃', 'running:运行中', 'pending:未开始']
+      .map((s) => { const [c, l] = s.split(':'); return `<span class="sw status-${c}"></span>${l}`; }).join('');
+    return g;
+  }
+
+  function flashRow(stepKey) {
+    const tbody = $('steps')?.querySelector?.('tbody');
+    const rows = tbody?.children ?? [];
+    for (const tr of rows) {
+      if (!tr || !tr.dataset || tr.dataset.step !== stepKey) continue;
+      tr.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      tr.classList.add('flash');
+      tr.style.background = '#fff7cc';
+      setTimeout(() => { tr.classList.remove('flash'); tr.style.background = ''; }, 2000);
+      return true;
+    }
+    return false;
+  }
+
   function renderCells(cells, events = state.events) {
     const tbody = $('steps').querySelector('tbody');
     tbody.innerHTML = '';
@@ -114,6 +200,8 @@ const page = (() => {
       const tools = toolRow(c, end);
       const facts = stageFacts(c, start, end);
       const tr = document.createElement('tr');
+      // #45: the graph's square and this row are the same step
+      if (tr.dataset) tr.dataset.step = `${c.stage}@${c.iteration ?? 1}`;
       tr.innerHTML = `<td>${esc(c.stage)}</td><td>@${esc(c.iteration)}</td>` +
         `<td class="status-${esc(badge.cls)}" title="${esc(badge.detail ?? '')}">${esc(badge.label)}${reused ? ` <small class="reused" title="${esc(reused.detail)}">· ${esc(reused.label)}</small>` : ''}</td>` +
         `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>` +
@@ -191,6 +279,7 @@ const page = (() => {
       cell.status = ev.type === 'stage.start' ? 'running' : (ev.payload?.status ?? 'ended');
       state.cells = cells;
       renderCells(cells);
+      renderGraph(cells);
       $('detail-state').textContent = `进行中，已收到 ${state.events.size} 条事件（最新 seq ${state.lastSeq}）`;
     }
     if (ev.type === 'run.end') {
@@ -236,6 +325,7 @@ const page = (() => {
     if (status !== 200) { scheduleTick(runId); return; }
     fold(body);
     renderCells(state.cells ?? []);
+    renderGraph(state.cells ?? []);
     renderTimeline();
     const end = [...state.events.values()].find((e) => e.type === 'run.end');
     if (end) { $('detail-state').textContent = endText(end).label; return; }
@@ -279,6 +369,7 @@ const page = (() => {
     if (status !== 200) {
       $('detail-state').textContent = `找不到这次运行（${(body.errors ?? [])[0]?.code ?? status}）`;
       renderCells([]);
+      renderGraph([], new Map());
       renderTimeline();
       return;
     }
@@ -286,6 +377,7 @@ const page = (() => {
     state.cells = body.cells ?? [];
     for (const ev of body.events ?? []) { state.events.set(ev.seq, ev); if (ev.seq > state.lastSeq) state.lastSeq = ev.seq; }
     renderCells(state.cells);
+    renderGraph(state.cells);
     renderTimeline();
     const end = [...state.events.values()].find((e) => e.type === 'run.end');
     const t = endText(end, [...state.events.values()]);
@@ -304,7 +396,7 @@ const page = (() => {
     window.addEventListener('hashchange', route);
     route();
   }
-  return { renderCells };
+  return { renderCells, renderGraph, flashRow };
 })();
 
 // `node --test` reaches the paint path through this: the same renderCells the page
@@ -313,4 +405,12 @@ export const renderCellsForTest = (cells, events) => {
   const map = new Map();
   for (const ev of events) map.set(ev.seq, ev);
   return page.renderCells(cells, map);
+};
+
+// #45: the same graph paint path, for a test: it hands `renderGraph` the cells and
+// the event map and returns the graph it painted (null without a DOM).
+export const renderGraphForTest = (cells, events) => {
+  const map = new Map();
+  for (const ev of events) map.set(ev.seq, ev);
+  return page.renderGraph(cells, map);
 };
