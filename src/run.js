@@ -927,9 +927,6 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'ok', ...(__.errors.length ? { finallyErrors: __.errors } : {}), ...reuseSummary(reuses) } });
     writer.sync();
     writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'ok', runStartedAt: runStart.ts, drift: driftAccepted });
-    // #43 ②: the flow hold is given back with the run (every end path through
-    // `finally` below does the same).
-    flowLock?.release?.();
 
     return { exitCode: 0, runId: id };
   } catch (e) {
@@ -952,6 +949,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       }
     }
     lock.release();
+    // #43 ②: the flow hold comes off on EVERY way out — ok, failed, aborted, a
+    // crash, an interrupt — not only the success path (员工一号 e7f35c67: a failed
+    // run left its file behind, so a directory listing showed a run that was over).
+    flowLock?.release?.();
   }
 }
 

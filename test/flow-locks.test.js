@@ -194,3 +194,31 @@ edges:
   assert.equal(t3.held.length, 0);
   assert.ok(readLastFired(root, 'flows/s.yaml#0') > 0, JSON.stringify(fs.existsSync(path.join(root, '.forge', 'schedule')) ? fs.readdirSync(path.join(root, '.forge', 'schedule')) : 'no dir'));
 });
+
+test('#43 ② every way out gives the hold back: a failed run, an aborted run, a success', async () => {
+  const repo = tmp();
+  for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) fs.cpSync(path.join(ROOT, d), path.join(repo, d), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'flows'), { recursive: true });
+  const flow = (id, run) => `id: ${id}\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n  - id: a\n    type: script\n    run: ${run}\nedges:\n  - from: start\n    to: a\n`;
+  const go = (name, runId) => spawnSync(process.execPath, [path.join(repo, 'bin', 'forge.js'), 'run', '--run', runId, '--flow', name], { cwd: repo, env: { ...process.env, FORGE_ROOT: repo, FORGE_FAKE: '1' }, encoding: 'utf8' });
+  fs.writeFileSync(path.join(repo, 'flows', 'fail.yaml'), flow('failflow', 'node $PROJECT/tools/test-scripts/fail.mjs'));
+  fs.writeFileSync(path.join(repo, 'flows', 'ok.yaml'), flow('okflow', 'node $PROJECT/tools/test-scripts/note.mjs\n    outputs:\n      note: { type: json }'));
+  const failed = go('flows/fail.yaml', 'f1');
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.deepEqual(flowLockHolders(repo, 'failflow'), [], 'a failed run gives its hold back');
+  assert.ok(!fs.existsSync(path.join(repo, '.forge', 'flow-locks', 'failflow')) || fs.readdirSync(path.join(repo, '.forge', 'flow-locks', 'failflow')).length === 0);
+  const ok = go('flows/ok.yaml', 'o1');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.deepEqual(flowLockHolders(repo, 'okflow'), []);
+  // an aborted run: the node waits, a person aborts it, the hold comes off too
+  fs.writeFileSync(path.join(repo, 'flows', 'slow.yaml'), flow('slowflow', 'node $PROJECT/tools/test-scripts/slow.mjs'));
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, [path.join(repo, 'bin', 'forge.js'), 'run', '--run', 'ab1', '--flow', 'flows/slow.yaml'], { cwd: repo, env: { ...process.env, FORGE_ROOT: repo, FORGE_FAKE: '1', FORGE_TEST_SLEEP_MS: '4000' }, stdio: 'ignore' });
+  for (let i = 0; i < 50 && flowLockHolders(repo, 'slowflow').length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(flowLockHolders(repo, 'slowflow').length, 1, 'the hold exists while the run is going');
+  const ab = spawnSync(process.execPath, [path.join(repo, 'bin', 'forge.js'), 'abort', '--run', 'ab1', '--by', 'tester', '--reason', 'test'], { cwd: repo, env: { ...process.env, FORGE_ROOT: repo }, encoding: 'utf8' });
+  assert.equal(ab.status, 0, ab.stdout + ab.stderr);
+  const code = await new Promise((r) => child.on('close', (c) => r(c)));
+  assert.equal(code, 1);
+  assert.deepEqual(flowLockHolders(repo, 'slowflow'), [], 'an aborted run gives its hold back');
+});
