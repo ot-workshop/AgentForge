@@ -20,3 +20,7 @@ $FLOW_NODES
 Run id: $RUN_ID
 Your working directory: $NODE_DIR
 Task: $TASK
+
+What this project remembers that bears on this stage (from earlier runs;
+nothing here was produced by this call):
+$MEMORY

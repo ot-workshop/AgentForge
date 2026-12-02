@@ -13,7 +13,7 @@ import path from 'node:path';
 
 export const EXECUTORS = ['opencode', 'claude-code', 'codex'];
 // slots are filled from the task; everything from the first slot on is variable
-export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID'];
+export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID', '$MEMORY'];
 
 export function promptFile(rootDir, executor) {
   return path.join(rootDir, 'prompts', `${executor}.md`);
@@ -31,7 +31,15 @@ export function fixedPrefix(rootDir, executor) {
 // Fill a template's slots; an unknown `$NAME` is left as written (a prompt is
 // text, not code — nothing here evaluates it).
 export function fillTemplate(text, vars) {
-  return String(text).replace(/\$(STAGE|FLOW_NODES|TASK|NODE_DIR|RUN_ID)\b/g, (m, k) => (vars[k] === undefined ? m : String(vars[k])));
+  return String(text).replace(/\$(STAGE|FLOW_NODES|TASK|NODE_DIR|RUN_ID|MEMORY)\b/g, (m, k) => (vars[k] === undefined ? m : String(vars[k])));
+}
+
+// #41: what the project remembers that bears on this node, for the prompt's last
+// part (never the fixed prefix). Only the notes recall chose, each masked at write
+// time, and each named by id so the agent can say which one it used.
+export function memoryBlock(notes = []) {
+  if (!Array.isArray(notes) || !notes.length) return '(none)';
+  return notes.map((n) => `- ${n.id} (${n.meta?.layer ?? n.layer ?? '?'} ${n.meta?.scope ?? n.scope ?? '?'}): ${String(n.body).replace(/\s+/g, ' ').slice(0, 400)}`).join('\n');
 }
 
 // The full prompt for one call: the executor's file (prefix + slots) filled in.
@@ -45,5 +53,6 @@ export function buildRuntimePrompt({ rootDir, executor, task }) {
     TASK: task?.request ?? '',
     NODE_DIR: task?.node_dir ?? 'the current directory',
     RUN_ID: task?.run_id ?? '',
+    MEMORY: memoryBlock(task?.memory ?? []),
   });
 }

@@ -155,10 +155,33 @@ function rewordedPredecessor(dir, layer, scope, owner, title, runId) {
   }
   return best;
 }
-// Frontmatter values: numbers and booleans bare, arrays as JSON, everything else
-// a JSON string (so a title with `:` or quotes still parses back exactly).
+// A note this run recorded that has been superseded (#41): its id and the run that
+// read it back move to `superseded_by` / `provenance`, so a reader can follow the
+// trail and a hit decision never picks an old version. Nothing else changes: `at`,
+// `use` and the text are the note's own.
+export function markSuperseded({ rootDir, id, by, provenance = null }) {
+  const file = path.join(memoryDir(rootDir), `${id}.md`);
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return false; }
+  const m = /^---\n([\s\S]*?)\n---/.exec(text);
+  if (!m) return false;
+  const head = m[1]
+    .split('\n')
+    .filter((line) => !/^superseded_by:/.test(line) && !(provenance && /^provenance:/.test(line)))
+    .join('\n');
+  const added = [`superseded_by: ${metaValue(by)}`, ...(provenance ? [`provenance: ${metaValue(provenance)}`] : [])];
+  const body = `---\n${head}\n${added.join('\n')}\n---${text.slice(m[0].length)}`;
+  fs.writeFileSync(file, body, { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch { /* best effort on odd filesystems */ }
+  return true;
+}
+
+// Frontmatter values: numbers and booleans bare, arrays and objects as JSON,
+// everything else a JSON string (so a title with `:` or quotes still parses back
+// exactly). A value is always on one line: JSON.stringify never emits a raw newline.
 function metaValue(v) {
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  if (v !== null && typeof v === 'object') return JSON.stringify(v);
   if (Array.isArray(v)) return JSON.stringify(v);
   return JSON.stringify(String(v));
 }
@@ -231,9 +254,13 @@ export function writeMemories({ rootDir, doc, stage, runId, iteration, writes, c
     // a reader can tell which text was replaced without the old text being kept:
     // every version recorded before, plus the one this write just superseded.
     const recorded = Array.isArray(prior?.supersedes) ? prior.supersedes : [];
+    // #41: a write may name the note it came from (`supersedes_note`, e.g. the hit it
+    // read back). It is recorded as one more superseded version.
+    const supersedesNote = typeof w.supersedes_note === 'string' && /^[A-Za-z0-9._-]+$/.test(w.supersedes_note) ? w.supersedes_note : null;
     const supersedes = [...new Set([
       ...recorded,
       ...(prior && !sameText && priorContentHash ? [`${priorId}@${priorContentHash}`] : []),
+      ...(supersedesNote && supersedesNote !== id ? [supersedesNote] : []),
     ])];
     const body = [
       '---',
@@ -249,6 +276,8 @@ export function writeMemories({ rootDir, doc, stage, runId, iteration, writes, c
       `title: ${metaValue(title)}`,
       `contentHash: ${hash}`,
       `subject: ${metaValue(id.slice(pref.length))}`,
+      ...(Number.isInteger(w.generation) && w.generation > 0 ? [`generation: ${w.generation}`] : []),
+      ...(w.provenance && typeof w.provenance === 'object' ? [`provenance: ${metaValue(w.provenance)}`] : []),
       ...(supersedes.length ? [`supersedes: ${metaValue(supersedes)}`] : []),
       ...(reason ? [`reason: ${metaValue(reason)}`] : []),
       '---',
@@ -385,11 +414,15 @@ function markConflicts(notes) {
   return notes;
 }
 
-// Frontmatter plus body of one note (`supersedes` is always an array).
+// Frontmatter plus body of one note (`supersedes` is always an array; a `provenance`
+// object, the run that read a superseded note back, is decoded once here).
 function parseNote(text) {
   const meta = parseMeta(text);
   if (!meta) return null;
   if (meta.supersedes !== undefined && !Array.isArray(meta.supersedes)) meta.supersedes = [String(meta.supersedes)];
+  if (typeof meta.provenance === 'string') {
+    try { meta.provenance = JSON.parse(meta.provenance); } catch { /* keep the raw text */ }
+  }
   return meta;
 }
 

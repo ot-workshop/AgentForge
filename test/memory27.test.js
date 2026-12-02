@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { writeMemories, loadNotes, loadNotesUncached, recall, memoryDir } from '../src/memory.js';
+import { writeMemories, loadNotes, loadNotesUncached, recall, memoryDir, markSuperseded } from '../src/memory.js';
 
 const fresh = () => fs.mkdtempSync(path.join(os.tmpdir(), 'forge-mem27-'));
 const write = (r, w) => writeMemories({ rootDir: r, doc: null, stage: 'build', runId: 'r', iteration: 1, writes: [w] });
@@ -132,4 +132,21 @@ test('#27 a thousand notes: recall stays under 200 ms, cached or not', () => {
   assert.ok(rawMs < 200, `a full re-read of 1000 notes took ${rawMs.toFixed(1)} ms`);
   assert.equal(raw.length, 1000);
   assert.deepEqual(view(loadNotes(r)), view(raw));
+});
+
+test('#41 a write that names the note it came from records it, and that note records who replaced it and who read it back', () => {
+  const r = fresh();
+  const [a] = write(r, { layer: 'L2', content: '{"kind":"ok:feed","allowed_host":"news.example"}' });
+  // a revised answer to the same question, as a later run writes it
+  const [b] = write(r, { layer: 'L2', content: '{"kind":"ok:feed","allowed_host":"news.example","feed_url":"https://news.example/f2.xml"}' });
+  markSuperseded({ rootDir: r, id: a.id, by: b.id, provenance: { run: 'r2', stage: 'analyze', iteration: 1, at: '2026-12-02T00:00:00Z' } });
+  const old = loadNotesUncached(r).find((n) => n.id === a.id);
+  assert.equal(old.meta.superseded_by, b.id);
+  assert.equal(old.meta.provenance.run, 'r2');
+  assert.equal(old.body, '{"kind":"ok:feed","allowed_host":"news.example"}', 'the note text is untouched');
+  // a later write that names the note it came from records it as a superseded version
+  const [c] = write(r, { layer: 'L2', title: 'feeds', content: '{"kind":"ok:feed","allowed_host":"news.example","fields":["title"]}', supersedes_note: a.id });
+  const named = loadNotesUncached(r).find((n) => n.id === c.id);
+  assert.deepEqual(named.meta.supersedes, [a.id]);
+  assert.equal(markSuperseded({ rootDir: r, id: 'nope', by: 'x' }), false);
 });
