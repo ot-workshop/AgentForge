@@ -1,7 +1,8 @@
 // Real design-stage runtime for M2-B: thin CLI over src/runtime/design.js so
 // the orchestrator can start it exactly like fixtures/fake-runner.js.
-//   node fixtures/design-runtime.js design      (task JSON in FORGE_TASK_BOOK, else on stdin)
-// env: FORGE_RUNTIME_BIN (default `opencode`), FORGE_RUNTIME_STAGE (must be `design`)
+//   node fixtures/design-runtime.js <stage>     (task JSON in FORGE_TASK_BOOK, else on stdin)
+// env: FORGE_RUNTIME_BIN (default `opencode`), FORGE_RUNTIME_STAGE (the stage the
+// orchestrator started; #37: any one agent node, not only `design`)
 import fs from 'node:fs';
 import { runDesign } from '../src/runtime/design.js';
 
@@ -16,8 +17,11 @@ async function main() {
     process.stderr.write('design-runtime: task book is not JSON\n');
     return 2;
   }
-  if (stage !== 'design' || task.stage !== 'design') {
-    process.stderr.write('design-runtime: only the design stage runs on a real runtime\n');
+  // #37: this adapter runs whichever ONE agent node the orchestrator started on
+  // the real runtime (the template runs `analyze`, a design-stage flow runs
+  // `design`); the task's own stage is what it must be.
+  if (task.stage !== stage) {
+    process.stderr.write(`design-runtime: task book names stage ${task.stage}, not ${stage}\n`);
     return 3;
   }
   if (task.doc && JSON.stringify(task).length > 64 * 1024) {

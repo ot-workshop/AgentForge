@@ -55,6 +55,25 @@ function effectiveTimeoutS(node, stageTimeoutS) {
 // `{{a.b}}` values in a plain node's `with:`: the reference's node must have
 // produced that output earlier in this run (an unproduced one is E_UNBOUND_INPUT).
 // Anything else is left as written; only a whole-string reference is substituted.
+// #37: the same reference in an AGENT node's `with:` (an agent may take an earlier
+// node's output by value, like a script does). Returns `{ value }`, or the
+// E_UNBOUND_INPUT error without throwing, so the caller decides.
+function bindOutputRef(value, { produced, stage }) {
+  if (typeof value !== 'string') return { value };
+  // Only a `<node>.<output>` reference; `{{input.request}}` is the task's own
+  // request and is filled by the adapter, and any other text is left for the
+  // runtime's prompt (it splices values in itself).
+  const whole = /^\{\{\s*([A-Za-z0-9_-]+)\.([a-z][a-z0-9_-]*)\s*\}\}$/.exec(value);
+  if (!whole || whole[1] === 'input') return { value };
+  const m = whole;
+  const [, node, out] = m;
+  const key = [...produced.keys()].filter((k) => k.startsWith(`${node}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0];
+  if (!key || !produced.get(key).has(out)) {
+    return { error: structuredError({ code: 'E_UNBOUND_INPUT', severity: 'block', locatable: false, path: `${stage}#with`, ids: [stage], fix: { input: out, from: node, reason: 'that node has not produced this output earlier in this run' } }) };
+  }
+  return { value: produced.get(key).get(out) };
+}
+
 function resolveValueTemplate(value, { produced, stage }) {
   if (typeof value !== 'string') return value;
   const m = /^\{\{\s*([A-Za-z0-9_-]+)\.([a-z][a-z0-9_-]*)\s*\}\}$/.exec(value);
@@ -66,6 +85,32 @@ function resolveValueTemplate(value, { produced, stage }) {
     throw { plainInputError: err };
   }
   return produced.get(key).get(out);
+}
+
+// #37: the `with:` one agent node gets — a whole `{{node.output}}` is bound to the
+// value, a reference inside a longer string is spliced in as text, everything else
+// is left for the runtime's prompt. `{ error }` when a reference names no output.
+export function bindAgentWith(doc, stage, produced = new Map()) {
+  const nodeDef = (doc?.nodes ?? []).find((n) => n.id === stage) ?? {};
+  const out = {};
+  for (const [k, v] of Object.entries(nodeDef.with && typeof nodeDef.with === 'object' ? nodeDef.with : {})) {
+    if (typeof v !== 'string') { out[k] = v; continue; }
+    const whole = /^\{\{\s*([A-Za-z0-9_-]+)\.([a-z][a-z0-9_-]*)\s*\}\}$/.exec(v);
+    if (whole && whole[1] !== 'input') {
+      const ref = produced.get([...produced.keys()].filter((x) => x.startsWith(`${whole[1]}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0]);
+      if (!ref || !ref.has(whole[2])) return { error: structuredError({ code: 'E_UNBOUND_INPUT', severity: 'block', locatable: false, path: `${stage}#with`, ids: [stage], fix: { input: whole[2], from: whole[1], reason: 'that node has not produced this output earlier in this run' } }) };
+      out[k] = ref.get(whole[2]);
+      continue;
+    }
+    out[k] = v.replace(/\{\{\s*([A-Za-z0-9_-]+)\.([a-z][a-z0-9_-]*)\s*\}\}/g, (m, node, name) => {
+      if (node === 'input') return m;
+      const ref = produced.get([...produced.keys()].filter((x) => x.startsWith(`${node}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0]);
+      if (!ref || !ref.has(name)) return m;
+      const val = ref.get(name);
+      return typeof val === 'string' ? val : JSON.stringify(val);
+    });
+  }
+  return { with: out };
 }
 
 export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null }) {
@@ -387,9 +432,26 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       }
       // #28: `{{params.k}}` expands in the node's inputs (`with`, `request`, …);
       // `env` is not touched — it only takes `cred://` references (#23).
-      const nodeWith = nodeDef.with && typeof nodeDef.with === 'object'
-        ? JSON.parse(JSON.stringify(nodeDef.with), (k, v) => (typeof v === 'string' ? expandParams(v, runParams) : v))
-        : (nodeDef.with ?? {});
+      // #37: an agent node's `with:` is bound like a script's: a whole
+      // `{{node.output}}` by value, a reference inside longer text spliced in.
+      let agentBindError = null;
+      let nodeWith;
+      if (!isPlainNode(nodeDef) && nodeDef.type !== 'call' && nodeDef.type !== 'pipeline') {
+        const b = bindAgentWith(doc, stage, ctxValues);
+        agentBindError = b.error ?? null;
+        nodeWith = b.with ?? (nodeDef.with ?? {});
+      } else {
+        nodeWith = nodeDef.with && typeof nodeDef.with === 'object'
+          ? JSON.parse(JSON.stringify(nodeDef.with), (k, v) => (typeof v === 'string' ? expandParams(v, runParams) : v))
+          : (nodeDef.with ?? {});
+      }
+      if (agentBindError) {
+        writeWarnIfHalf(writer, runDir, id, null);
+        writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: agentBindError.code, stage } });
+        writer.sync();
+        writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
+        return { exitCode: 1, runId: id, error: agentBindError };
+      }
       // #35: the notes this stage may read (its own L1, its group's L2, the
       // project's L2), scored against what this stage is about, top few. Their
       // ids ride the context file so the node can say which ones it used.
@@ -586,7 +648,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       }
       let agentTurn;
       try {
-        agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled });
+        agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith });
       } catch (e) {
         if (e && e.interrupted) { lock.release(); process.exit(130); }
         throw e;
@@ -806,7 +868,7 @@ export function buildGraph(doc, stages) {
 // the result without touching cursor, goto counters or the credential scrubber.
 // startStageStart: the walk writes the stage.start itself (inputs/context/pipeline);
 // a finally turn asks this wrapper to write it (one run, one turn, no edges).
-async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, quota, stageCount, runtimeCalls, runParams, runId, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, startStageStart = false, recalled = [] }) {
+async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, quota, stageCount, runtimeCalls, runParams, runId, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, startStageStart = false, recalled = [], nodeWith = null }) {
       if (startStageStart) {
         writer.append({ run_id: runId, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.start', payload: { inputs: [], contextSha256: writeContext(runDir, stage, iteration, { runId, stage, iteration, prevArtifacts: [], finally: true }), timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), finally: true } });
       }
@@ -827,7 +889,7 @@ async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime,
       });
       if (runtime?.stage === stage && runtimeCalls + 1 <= quota) {
         runtimeCalls += 1;
-        res = await invokeRuntime({ runtime: runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, abortWatch, credentialEnv: creds.env });
+        res = await invokeRuntime({ runtime: runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, abortWatch, credentialEnv: creds.env, nodeWith });
       } else if (runtime?.stage === stage) {
         abortWatch.now();
         await abortSeen;
@@ -1240,7 +1302,7 @@ export function resolveExecutor(doc, rootDir, stage) {
   return { executor: DEFAULT_EXECUTOR, model: null, from: 'platform default', nodeId: stage };
 }
 
-async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {} }) {
+async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {}, nodeWith = null }) {
   const unavailable = (detail, action = 'retry-stage') =>
     structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action, detail: String(detail).slice(-800) } });
   const adapter = path.join(rootDir, 'fixtures', 'design-runtime.js');
@@ -1254,6 +1316,10 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
   const timeoutS = Number.isInteger(nodeTimeout) && nodeTimeout > 0 ? nodeTimeout : (Number.isInteger(t) && t > 0 ? t : DEFAULT_RUNTIME_TIMEOUT_S);
   // The run id is also the run directory name and names the artifact path.
   if (path.basename(runId) !== runId) return { submitError: unavailable('run id must be a plain directory name', 'pass a run id without path separators'), submit: null };
+  // #37: the walk's binding of this node's `with:` (an upstream output by value)
+  // replaces the raw flow text inside the task book, so an agent is handed the
+  // value, not an unresolved `{{node.output}}`.
+  if (nodeWith && typeof nodeWith === 'object' && Array.isArray(doc?.nodes)) doc = { ...doc, nodes: doc.nodes.map((n) => (n.id === stage ? { ...n, with: nodeWith } : n)) };
   const node = doc?.nodes?.find((n) => n.id === stage) ?? {};
   // #26: the executor is resolved once (node > AgentSpec > platform default) and
   // travels to the adapter in the task book; `runtime.bin` (FORGE_RUNTIME_BIN)
