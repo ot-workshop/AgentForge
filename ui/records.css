@@ -2,6 +2,27 @@ body { font: 14px/1.5 system-ui, sans-serif; margin: 0; padding: 1.2rem 1.6rem; 
 header h1 { margin: 0 0 .3rem; font-size: 1.4rem; }
 .version { margin: 0; color: #555; }
 .hint { color: #666; font-size: .9rem; }
+#graph-wrap { margin: .4rem 0 1rem; }
+#graph { display: block; width: 100%; max-width: 1100px; height: auto; background: #f8f9fb; border: 1px solid #e3e6ea; border-radius: 6px; }
+#graph .edge { stroke: #8a929c; stroke-width: 1.6; fill: none; }
+#graph .edge.back { stroke-dasharray: 6 4; stroke: #6b7280; }
+#graph .node rect { stroke-width: 1.6; rx: 8; cursor: pointer; }
+#graph .node:hover rect { stroke-width: 3; }
+#graph .node text.label { font: 600 12px system-ui, sans-serif; pointer-events: none; }
+#graph .node text.sub { font: 11px ui-monospace, monospace; pointer-events: none; }
+#graph .node text.code { font: 10px ui-monospace, monospace; pointer-events: none; }
+#graph .node.ok rect { fill: #e7f6ec; stroke: #146c2e; }
+#graph .node.failed rect { fill: #fdecea; stroke: #b3261e; }
+#graph .node.timeout rect { fill: #fff4e0; stroke: #8a4b00; }
+#graph .node.aborted rect { fill: #efebf8; stroke: #5b3fa8; }
+#graph .node.crashed rect { fill: #f6dddd; stroke: #7a1f1f; }
+#graph .node.running rect { fill: #e8f0fe; stroke: #0b57d0; }
+#graph .node.pending rect { fill: #f4f5f7; stroke: #9aa1aa; }
+#graph .node.sel rect { stroke-width: 3; filter: drop-shadow(0 0 3px #0b57d0); }
+#graph .node.flash rect { animation: flash 2s ease-out; }
+@keyframes flash { from { filter: drop-shadow(0 0 8px #0b57d0); } to { filter: none; } }
+.legend { color: #555; font-size: .85rem; margin: .2rem 0 0; }
+.legend .sw { display: inline-block; width: .8rem; height: .8rem; border-radius: 3px; vertical-align: -1px; margin: 0 .2rem 0 .6rem; border: 1px solid #999; }
 table { border-collapse: collapse; width: 100%; margin: .6rem 0 1rem; }
 th, td { text-align: left; padding: .25rem .5rem; border-bottom: 1px solid #e3e6ea; vertical-align: top; }
 th { color: #555; font-weight: 600; font-size: .85rem; }
