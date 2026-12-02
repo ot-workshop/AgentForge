@@ -12,6 +12,8 @@ import { structuredError } from './errors.js';
 import { scanBlocks, validateText, readBody, MAX_VALIDATE_BYTES } from './canvas-api.js';
 import { runLinear } from './run.js';
 import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './triggers.js';
+import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
+import { parseYaml } from './yamlish.js';
 import { validateFlow } from './validate.js';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -129,8 +131,21 @@ export function startScheduler({ rootDir, now = () => Date.now(), startRun = run
     const { starts } = dueStarts({ flows, now: at, lastTick: lastMinute, firedThisMinute: new Set(), open: busy });
     lastMinute = Math.max(minute, lastMinute);
     const fired = [];
+    const held = [];
     for (const st of starts) {
       if (busy.has(st.id) || seen.has(`${st.id}@${minute}`)) continue;
+      // #43 ②: the flow's concurrency limit holds the schedule back too. A skipped
+      // minute is not recorded as fired: the next minute is tried afresh.
+      let doc = null;
+      try { doc = parseYaml(fs.readFileSync(path.join(rootDir, st.flow), 'utf8')); } catch { doc = null; }
+      const limit = doc && !Array.isArray(doc) ? flowConcurrency(doc) : 1;
+      const flowId = doc && !Array.isArray(doc) ? (doc.id ?? st.flow) : st.flow;
+      const holders = flowLockHolders(rootDir, flowId).filter((h) => !h.stale);
+      if (holders.length >= limit) {
+        held.push({ flow: st.flow, concurrency: limit, running: holders.map((h) => h.run_id) });
+        log(`schedule ${st.flow}: ${holders.length}/${limit} runs already going; this minute is skipped`);
+        continue;
+      }
       seen.add(`${st.id}@${minute}`);
       writeLastFired(rootDir, st.id, st.at);
       busy.add(st.id);
@@ -144,7 +159,7 @@ export function startScheduler({ rootDir, now = () => Date.now(), startRun = run
         .catch((e) => log(`schedule ${st.flow} failed: ${e?.message ?? e}`))
         .finally(() => busy.delete(st.id));
     }
-    return { minute, starts: fired };
+    return { minute, starts: fired, held };
   };
 }
 
@@ -526,6 +541,19 @@ function canvasRun(req, res, { rootDir, allowRun }) {
     // a malformed path/params is always the 400 that says so, never a 409.
     if (RUN_LOCK.busy) {
       return sendJson(res, 409, { errors: [structuredError({ code: 'E_RUN_IN_PROGRESS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'another canvas run is in progress; wait for it to finish' } })] });
+    }
+    // #43 ②: the flow's own concurrency limit (start node, default 1): a second run
+    // of the SAME flow answers 409 with the runs that hold it, never waits. Another
+    // flow is unaffected.
+    {
+      let doc = null;
+      try { doc = parseYaml(fs.readFileSync(flowAbs, 'utf8'), flowAbs); } catch { doc = null; }
+      const limit = doc && !Array.isArray(doc) ? flowConcurrency(doc) : 1;
+      const flowId = doc && !Array.isArray(doc) ? (doc.id ?? rel) : rel;
+      const holders = flowLockHolders(rootDir, flowId).filter((h) => !h.stale);
+      if (holders.length >= limit) {
+        return sendJson(res, 409, { errors: [structuredError({ code: 'E_FLOW_CONCURRENCY', severity: 'block', locatable: false, path: 'POST /run', ids: holders.map((h) => `run:${h.run_id}`), fix: { action: `this flow runs at most ${limit} at once (the start node's concurrency); wait for it to finish`, flow: flowId, concurrency: limit, running: holders.map((h) => h.run_id) } })] });
+      }
     }
     RUN_LOCK.busy = true;
     try {

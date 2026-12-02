@@ -198,6 +198,17 @@ The canvas run route (#32 step 3, **off by default**):
   outside `flows/*.yaml` and `examples/*/flows/*.yaml`, #42) is `400` with the same
   codes `forge run --param` emits, and no run directory is created.
 
+The flow's concurrency limit (#43 ②, the start node's `concurrency`, default 1):
+
+- `POST /run` answers `409` with `E_FLOW_CONCURRENCY` when this many runs of the same
+  flow are already going (`fix.running` names them); another flow is unaffected, and
+  a malformed request is still the `400` above.
+- The schedule tick skips a minute whose flow is at its limit and does not record it
+  as fired (`tick().held` names them) — the next minute is tried afresh.
+- `forge run` is never held back (a person's run is an explicit act); it registers
+  itself under the flow so the server sees it, and if it started past the limit its
+  `run.start.payload.flowConcurrency = {limit, running, bypassedBy: "cli"}` says so.
+
 A real runtime's Submit whose `evidence[].cmd` or `check` holds a URL is
 `E_SCHEMA_INVALID` with `path` at that evidence entry: the runtime goes to the
 network, the products may not depend on it.
