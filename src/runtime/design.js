@@ -16,6 +16,7 @@ import path from 'node:path';
 import { structuredError } from '../errors.js';
 import { buildRuntimePrompt } from './prefix.js';
 import { parseYaml } from '../yamlish.js';
+import { validate, missingRequired, problemsText } from './schema.js';
 
 export const DEFAULT_TIMEOUT_S = 120;
 
@@ -84,23 +85,88 @@ export function buildSubmit({ reply, planPath, planText, runtime, startedAt, ext
 }
 
 // An agent node whose block declares structured outputs (#37: a plan, a digest) is
-// told so in its own turn: the last line of the reply must be one JSON object with
-// an `outputs` map (and may carry `memory_writes`). Executor dialect, so this lives
-// next to the prompt wiring rather than in the flow validator.
+// told so in its own turn, field by field (#46): the block's `outputs` become one
+// JSON schema — `{"outputs": {/* one property per declared output */}}`, closed with
+// `additionalProperties: false` — and a `json` output's own shape is read from the
+// block's `schema.json` (beside its `v<n>.yaml`), else the agent spec's optional
+// `output_schema`, else it stays an unconstrained object (never a made-up shape).
+// The block's `x-contract` strings and the natural-language rule for a
+// discriminator (a field that decides which other fields are required, as `plan.kind`
+// does) travel with the schema as plain text. Executor dialect, so this lives next to
+// the prompt wiring rather than in the flow validator.
+const SCHEMA_TYPES = { text: 'string', string: 'string', number: 'number', boolean: 'boolean', json: 'object' };
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
 export function structuredOutputContract(task) {
   const stage = task?.stage;
   const node = (task?.doc?.nodes ?? []).find((n) => n.id === stage);
   const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(node?.uses ?? ''));
   if (!m) return null;
-  const blockFile = path.join(task.project_dir ?? process.cwd(), 'blocks', m[1], `v${m[2]}.yaml`);
-  const out = {};
+  const projectDir = task.project_dir ?? process.cwd();
+  const blockFile = path.join(projectDir, 'blocks', m[1], `v${m[2]}.yaml`);
+  let block;
   try {
-    const block = parseYaml(fs.readFileSync(blockFile, 'utf8'), blockFile);
-    for (const [k, v] of Object.entries(block?.outputs ?? {})) if (v?.type === 'json') out[k] = 'json';
+    block = parseYaml(fs.readFileSync(blockFile, 'utf8'), blockFile);
   } catch {
     return null;
   }
-  return Object.keys(out).length ? out : null;
+  const declared = Object.entries(block?.outputs ?? {});
+  if (!declared.length) return null;
+  // #46: only a declared structured output (typed `json`) is asked for and checked.
+  // A `tree` output is the design stage's own artifact (plan.md), never a line; an
+  // output a block does not type is not constrained. Nothing structured -> no
+  // contract line, exactly as before #46.
+  const structured = declared.filter(([, v]) => v?.type === 'json');
+  if (!structured.length) return null;
+  // the block's own extension file: per-output shapes, the contract text, the rule
+  const ext = readJson(path.join(projectDir, 'blocks', m[1], 'schema.json')) ?? {};
+  // the agent's optional spec-level shapes, for outputs the block did not extend
+  const am = /^([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(block?.agent ?? ''));
+  let specSchema = null;
+  if (am) {
+    try {
+      const spec = parseYaml(fs.readFileSync(path.join(projectDir, 'agents', `${am[1]}.yaml`), 'utf8'));
+      specSchema = spec?.output_schema && typeof spec.output_schema === 'object' ? spec.output_schema : null;
+    } catch { specSchema = null; }
+  }
+  const properties = {};
+  const required = [];
+  for (const [name, decl] of structured) {
+    const type = SCHEMA_TYPES[String(decl?.type ?? '')] ?? (decl?.type ?? 'object');
+    const fromExt = ext?.outputs?.[name];
+    const fromSpec = specSchema?.[name];
+    if (fromExt && typeof fromExt === 'object') properties[name] = fromExt;
+    else if (fromSpec && typeof fromSpec === 'object') properties[name] = fromSpec;
+    else properties[name] = type === 'object' ? { type: 'object' } : { type };
+    if (decl?.required !== false) required.push(name);
+  }
+  const schema = { type: 'object', additionalProperties: false, required, properties };
+  const contract = Array.isArray(ext?.['x-contract']) ? ext['x-contract'].map(String) : [];
+  const discriminator = ext?.discriminator && typeof ext.discriminator === 'object' ? ext.discriminator : null;
+  // A `json` output is a whole value on its own (the plan), not a required schema —
+  // only a declared `required: false` says a Submit may leave one out.
+  const requiredOut = structured.filter(([, v]) => v?.required !== false).map(([k]) => k);
+  return { schema, required: requiredOut, outputs: Object.fromEntries(structured.map(([k, v]) => [k, v?.type ?? 'object'])), contract, discriminator };
+}
+
+// The piece of the prompt's variable part: the exact schema (compact JSON) plus the
+// natural-language rules, so a reply can be written to fit on the first try.
+export function schemaPrompt(contract) {
+  if (!contract) return null;
+  const lines = [
+    'Reply with your normal prose, then as the LAST line exactly one JSON object with this shape (no prose on that line):',
+    '{"outputs": <an object that fits the schema below>}',
+    `outputs schema: ${JSON.stringify(contract.schema)}`,
+  ];
+  if (contract.discriminator) {
+    const d = contract.discriminator;
+    lines.push(`rules: the field "${d.field}" decides the others — ${String(d.rule ?? '')}`);
+  }
+  for (const c of contract.contract) lines.push(`rules: ${c}`);
+  return lines.join('\n');
 }
 
 // The runtime's structured product (if any): the LAST line of its reply that is one
@@ -123,7 +189,7 @@ export function productLine(reply) {
 
 // Validate a Submit that came from a real runtime against the same rules the
 // fake runner's output meets. Returns a structured error or null.
-export function checkSubmit(submit, { stage }) {
+export function checkSubmit(submit, { stage, contract = null }) {
   const bad = (fix, where = 'submit') =>
     structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: where, ids: [`stage:${stage}`], fix });
   if (!submit || typeof submit !== 'object') return bad({ action: 'emit a Submit JSON object' });
@@ -139,6 +205,13 @@ export function checkSubmit(submit, { stage }) {
     const e = submit.evidence[i];
     if (!e || typeof e.check !== 'string' || typeof e.cmd !== 'string' || !Number.isInteger(e.exit)) return bad({ action: 'evidence entries need check/cmd/exit', field: `evidence[${i}]` }, `submit.evidence[${i}]`);
     if (URL_RE.test(e.cmd) || URL_RE.test(e.check)) return bad({ action: 'evidence must name a command or a file path, not a URL', field: `evidence[${i}].cmd` }, `submit.evidence[${i}]`);
+  }
+  // #46: a Submit's `outputs` must fit the node's declared schema too — the same
+  // check the product line gets, so a hand-assembled Submit cannot skip it.
+  if (contract) {
+    const outputs = submit.outputs ?? {};
+    const problems = [...missingRequired(contract, outputs), ...validate(contract.schema, outputs, 'outputs')];
+    if (problems.length) return bad({ action: `outputs do not fit this node's schema — ${problemsText(problems)}`, problems, outputs: contract.schema }, 'submit.outputs');
   }
   return null;
 }
@@ -465,16 +538,17 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
         }));
       }
       const extras = productLine(reply) ?? {};
-      if (structuredOutputContract(task)) {
-        // The block declares structured outputs: a reply without the product line
-        // is not a deliverable, however good the plan.md is.
+      const contract = structuredOutputContract(task);
+      if (contract) {
+        // The block declares structured outputs (#46): a reply without the product
+        // line, or with one that does not fit the schema, is not a deliverable —
+        // however good plan.md is — and the refusal names every wrong field.
         if (!extras.outputs) {
-          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: 'end the reply with one JSON line {"outputs": {...}} carrying this node\'s declared outputs', outputs: structuredOutputContract(task), detail }));
+          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: 'end the reply with one JSON line {"outputs": {...}} carrying this node\'s declared outputs', outputs: contract.schema, detail }));
         }
-        const want = structuredOutputContract(task);
-        const missing = Object.keys(want).filter((k) => extras.outputs[k] === undefined);
-        if (missing.length) {
-          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: 'the product line names every declared output', missing, outputs: want, detail }));
+        const problems = [...missingRequired(contract, extras.outputs), ...validate(contract.schema, extras.outputs, 'outputs')];
+        if (problems.length) {
+          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the output line does not fit this node\'s schema — ${problemsText(problems)}`, problems, outputs: contract.schema, detail }));
         }
       }
       const submit = buildSubmit({ reply, planPath, planText, runtime: { name: 'opencode', version }, startedAt, extras });

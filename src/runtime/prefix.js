@@ -10,10 +10,11 @@
 // only the part before the first slot is fixed (see FIXED_PREFIX below).
 import fs from 'node:fs';
 import path from 'node:path';
+import { structuredOutputContract, schemaPrompt } from './design.js';
 
 export const EXECUTORS = ['opencode', 'claude-code', 'codex'];
 // slots are filled from the task; everything from the first slot on is variable
-export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID', '$MEMORY'];
+export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID', '$MEMORY', '$OUTPUT_SCHEMA'];
 
 export function promptFile(rootDir, executor) {
   return path.join(rootDir, 'prompts', `${executor}.md`);
@@ -31,7 +32,7 @@ export function fixedPrefix(rootDir, executor) {
 // Fill a template's slots; an unknown `$NAME` is left as written (a prompt is
 // text, not code — nothing here evaluates it).
 export function fillTemplate(text, vars) {
-  return String(text).replace(/\$(STAGE|FLOW_NODES|TASK|NODE_DIR|RUN_ID|MEMORY)\b/g, (m, k) => (vars[k] === undefined ? m : String(vars[k])));
+  return String(text).replace(/\$(STAGE|FLOW_NODES|TASK|NODE_DIR|RUN_ID|MEMORY|OUTPUT_SCHEMA)\b/g, (m, k) => (vars[k] === undefined ? m : String(vars[k])));
 }
 
 // #41: what the project remembers that bears on this node, for the prompt's last
@@ -54,5 +55,8 @@ export function buildRuntimePrompt({ rootDir, executor, task }) {
     NODE_DIR: task?.node_dir ?? 'the current directory',
     RUN_ID: task?.run_id ?? '',
     MEMORY: memoryBlock(task?.memory ?? []),
+    // #46: the node's declared output schema, field by field; empty when the block
+    // declares none (a prompt template's slot then renders as "(none)")
+    OUTPUT_SCHEMA: schemaPrompt(structuredOutputContract(task ?? null)) ?? '(none)',
   });
 }

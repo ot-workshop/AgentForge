@@ -1,0 +1,33 @@
+{
+  "outputs": {
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "allowed_host", "fields"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["feed", "list_page", "needs_login", "ok:feed", "ok:list_page"], "description": "feed or list_page when the plan is complete enough to fetch (marked ok: when you are sure); needs_login when a person has to give the list" },
+        "allowed_host": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$", "description": "the exact host the fetch may touch: no scheme, no port, no path" },
+        "feed_url": { "type": "string", "description": "kind=feed: the absolute http(s) feed address" },
+        "list_url": { "type": "string", "description": "kind=list_page: the absolute http(s) list page address" },
+        "item_selector": { "type": "string", "description": "kind=list_page: the selector for one item on the list page" },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "enum": ["title", "url", "heat", "time"] },
+          "description": "the item fields to extract, a subset of title, url, heat, time"
+        }
+      }
+    }
+  },
+  "discriminator": {
+    "field": "kind",
+    "rule": "fill the fields kind asks for: feed needs feed_url; list_page needs list_url and item_selector; needs_login needs only allowed_host and fields (a person will give the list). The host of feed_url / list_url must equal allowed_host."
+  },
+  "x-contract": [
+    "allowed_host is one exact host name (letters, digits, dots and dashes; no scheme, no port, no path).",
+    "kind=feed: feed_url is an absolute http(s) URL whose host is allowed_host.",
+    "kind=list_page: list_url is an absolute http(s) URL whose host is allowed_host, and item_selector selects one item on that page.",
+    "kind=needs_login: do not guess any URL or selector; say what a person has to give.",
+    "Mark kind with the ok: prefix only when every field the kind needs is filled."
+  ]
+}

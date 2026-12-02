@@ -24,6 +24,8 @@ import { writeMemories, recall, readableBy, groupOf, loadNotes, markSuperseded }
 import { memoryHit, hitSubmit, PLAN_OUTPUT, targetHosts } from './memory-hit.js';
 import { isStartNode, startNodeOf, flowConfigOf, startSummary } from './flow-start.js';
 import { acquireFlowLock } from './flow-locks.js';
+import { structuredOutputContract } from './runtime/design.js';
+import { validate as validateSchema, missingRequired, problemsText as schemaProblemsText } from './runtime/schema.js';
 import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
@@ -1605,7 +1607,10 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
         if (code !== 0) return finish({ crash: true, stderr: stderr.trim().split('\n')[0] || `runtime exited ${code}`, procLeft });
         return finish({ submitError: structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: 'submit', ids: [`stage:${stage}`], fix: { action: 'emit a Submit JSON object with status/artifacts/summary/evidence', detail: String(stderr).slice(-400) } }), submit: null, procLeft });
       }
-      const bad = checkRuntimeSubmit(submit, stage, { executor: exec.executor, bin: runtime.bin });
+      // #46: the node's declared output schema, the same one its prompt carried; a
+      // Submit whose `outputs` do not fit it is refused naming every wrong field.
+      const submitContract = structuredOutputContract({ stage, doc: task.doc, project_dir: task.project_dir });
+      const bad = checkRuntimeSubmit(submit, stage, { executor: exec.executor, bin: runtime.bin, contract: submitContract });
       if (bad) return finish({ submitError: bad, submit: null, procLeft });
       submit.runtime = { ...(submit.runtime ?? {}), ...(exec.executor !== 'opencode' ? { name: exec.executor } : {}), ...(exec.model ? { model: exec.model } : {}), duration_ms: Date.now() - started };
       finish({ submit, procLeft });
@@ -1615,7 +1620,7 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
 
 // The rules the fake runner's Submit already meets, plus the one rule for real
 // runtimes (#9 b7d37ffa): evidence names a command or a path, never a URL.
-function checkRuntimeSubmit(submit, stage, exec = null) {
+function checkRuntimeSubmit(submit, stage, exec = null, contractOverride = undefined) {
   const bad = (fix, where = 'submit') =>
     structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: where, ids: [`stage:${stage}`], fix });
   if (!['ok', 'failed', 'blocked'].includes(submit.status)) return bad({ action: 'status must be ok | failed | blocked', field: 'status' });
@@ -1630,6 +1635,13 @@ function checkRuntimeSubmit(submit, stage, exec = null) {
     const e = submit.evidence[i];
     if (!e || typeof e.check !== 'string' || typeof e.cmd !== 'string' || !Number.isInteger(e.exit) || (e.log !== undefined && typeof e.log !== 'string')) return bad({ action: 'evidence entries need check/cmd/exit (and a string log when present)', field: `evidence[${i}]` }, `submit.evidence[${i}]`);
     if (RUNTIME_EVIDENCE_URL.test(e.cmd) || RUNTIME_EVIDENCE_URL.test(e.check)) return bad({ action: 'evidence must name a command or a file path, not a URL', field: `evidence[${i}].cmd` }, `submit.evidence[${i}]`);
+  }
+  // #46: the same schema the prompt carried, checked again on the assembled Submit.
+  const contract = contractOverride !== undefined ? contractOverride : exec?.contract ?? null;
+  if (contract) {
+    const outputs = submit.outputs ?? {};
+    const problems = [...missingRequired(contract, outputs), ...validateSchema(contract.schema, outputs, 'outputs')];
+    if (problems.length) return bad({ action: `outputs do not fit this node's schema — ${schemaProblemsText(problems)}`, problems, outputs: contract.schema }, 'submit.outputs');
   }
   return null;
 }
