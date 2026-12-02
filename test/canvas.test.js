@@ -9,6 +9,7 @@ import { parseYaml } from '../src/yamlish.js';
 import { createServer } from '../src/serve.js';
 import { scanBlocks, MAX_VALIDATE_BYTES } from '../src/canvas-api.js';
 import { parseFlow, exportFlow, semantics, emptyFlow, parseSubset } from '../ui/flow-yaml.js';
+import { sampleFlows } from '../src/serve.js';
 import { buildSamples, buildBlocks, buildSchemaModule } from '../tools/canvas-sync.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
@@ -412,4 +413,14 @@ test('#32 every module the canvas page imports is served under /ui (no ../ impor
 
 test('#32 ui/flow-schema.js is the generated copy of src/flow-schema.js', () => {
   assert.equal(read('ui/flow-schema.js'), buildSchemaModule(), 'regenerate with node tools/canvas-sync.mjs');
+});
+
+test('#42 the served /samples list is the same list as the generated ui/samples.json', () => {
+  // The canvas reads `/samples` when it is served and `ui/samples.json` when it is
+  // opened as a file; #62 changed the generator only, so the server kept offering
+  // `flows/` alone. Both lists must name the same files, in the same order.
+  const served = sampleFlows(ROOT).map((x) => x.file);
+  const shipped = JSON.parse(read('ui/samples.json')).samples.map((x) => x.file);
+  assert.deepEqual(served, shipped);
+  assert.ok(served.some((f) => f.startsWith('examples/')), 'the examples are offered too');
 });

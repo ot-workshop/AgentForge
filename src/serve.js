@@ -368,6 +368,24 @@ function recordsRoute(req, res, url, { rootDir, uiDir }) {
 // canvas page imports (#流水线:#17).
 const uiPaths = new Set(['/', '/index.html', '/canvas.html', '/canvas.js', '/canvas.css', '/canvas-live.js', '/canvas-layout.js', '/flow-yaml.js', '/canvas-form.js', '/canvas-panel.js', '/flow-schema.js', '/blocks.json', '/samples.json']);
 
+// Every flow the canvas offers as a sample (#42): `flows/*.yaml` first, then each
+// `examples/<name>/flows/*.yaml`; `file` is the path from the project root.
+export function sampleFlows(rootDir) {
+  const out = [];
+  const add = (dir, rel) => {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
+    for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x)).sort()) {
+      out.push({ name: `${rel}/${f}`, file: `${rel}/${f}`, yaml: fs.readFileSync(path.join(dir, f), 'utf8') });
+    }
+  };
+  add(path.join(rootDir, 'flows'), 'flows');
+  const examples = path.join(rootDir, 'examples');
+  if (fs.existsSync(examples)) {
+    for (const ex of fs.readdirSync(examples).sort()) add(path.join(examples, ex, 'flows'), `examples/${ex}/flows`);
+  }
+  return out;
+}
+
 function canvasRoute(req, res, url, { rootDir, uiDir }) {
   if (url.pathname === '/ui' || url.pathname.startsWith('/ui/')) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -385,15 +403,10 @@ function canvasRoute(req, res, url, { rootDir, uiDir }) {
   }
   if (url.pathname === '/samples') {
     if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
-    const flowsDir = path.join(rootDir, 'flows');
-    const samples = [];
-    if (fs.existsSync(flowsDir)) {
-      for (const f of fs.readdirSync(flowsDir).filter((x) => /\.ya?ml$/.test(x)).sort()) {
-        const yaml = fs.readFileSync(path.join(flowsDir, f), 'utf8');
-        samples.push({ name: `flows/${f}`, file: `flows/${f}`, yaml });
-      }
-    }
-    return sendJson(res, 200, { samples });
+    // #42: the same list the generated `ui/samples.json` holds — the project's own
+    // `flows/` plus each example's `examples/<name>/flows/`. The served canvas reads
+    // this route (not the JSON file), so the two must agree.
+    return sendJson(res, 200, { samples: sampleFlows(rootDir) });
   }
   if (url.pathname === '/blocks') {
     if (req.method !== 'GET') {
