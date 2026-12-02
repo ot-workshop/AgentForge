@@ -13,7 +13,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { readEvents } from '../src/eventlog.js';
 import { resolveExecutor, EXECUTORS, DEFAULT_EXECUTOR } from '../src/run.js';
-import { fixedPrefix, promptFile } from '../src/runtime/prefix.js';
+import { fixedPrefix, promptFile, buildRuntimePrompt } from '../src/runtime/prefix.js';
 import { executorArgs, parseExecutorEvents } from '../src/runtime/design.js';
 
 const FORGE = new URL('../bin/forge.js', import.meta.url).pathname;
@@ -103,6 +103,20 @@ test('#26 each executor has one fixed prefix file; the prefix is identical acros
   const p1 = fixedPrefix(REPO, 'codex');
   const p2 = fixedPrefix(REPO, 'codex');
   assert.equal(p1, p2);
+});
+
+test('#41 the prompt names what the project remembers, last, and leaves the fixed prefix untouched', () => {
+  const task = { stage: 'analyze', request: '采新闻', doc: { nodes: [{ id: 'analyze', uses: 'block:analyze@1' }] }, node_dir: '/n', run_id: 'r1', executor: 'opencode',
+    memory: [{ id: 'l2-project-project-feed-aaaaaaaaaa', meta: { layer: 'L2', scope: 'project' }, body: '{"kind":"ok:feed","allowed_host":"news.example"}' }] };
+  const prompt = buildRuntimePrompt({ rootDir: REPO, executor: 'opencode', task });
+  const prefix = fixedPrefix(REPO, 'opencode');
+  assert.ok(prompt.startsWith(prefix), 'the fixed prefix is byte-identical');
+  assert.ok(prompt.indexOf('l2-project-project-feed-aaaaaaaaaa') > prompt.indexOf('Task: 采新闻'), 'the remembered notes come after the task');
+  assert.match(prompt, /allowed_host/);
+  const none = buildRuntimePrompt({ rootDir: REPO, executor: 'opencode', task: { ...task, memory: [] } });
+  assert.match(none, /What this project remembers[^]*\(none\)/);
+  // a note's text is what is shown: a credential-shaped value was masked at write time
+  // (memory.js), so nothing here unmasks it.
 });
 
 test('#26 argv per executor (measured on this machine; claude not measurable here)', () => {

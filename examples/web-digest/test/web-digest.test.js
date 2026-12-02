@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { verifyChain } from '../../../src/eventlog.js';
 import { project, run, runAsync, eventsOf, starts, endOf, site, rss, listHtml, feedPlan, listPlan, digest } from '../../../test/fixtures/web-digest/run.mjs';
+import { planNote } from '../../../test/fixtures/web-digest/plan-note.mjs';
 
 test('#37 feed：分析 → 校验 → 抓取 → 抽取 → 去重 → 判断 → 摘要 → 发布；分析写进 L2 记忆', async () => {
   const root = project();
@@ -105,27 +106,79 @@ test('#37 条数不够：回边有上界，到上限不发布', async () => {
   }
 });
 
-test('#37 第二次运行读回 L2：同站的分析结果从记忆里来，不再调用分析执行器', async () => {
+test('#41 第二次运行：同站点的方案从记忆里读回，分析执行器一次都不启动；换站才调用', async () => {
   const root = project();
   const s = await site({ '/feed.xml': [200, rss(['a', 'b', 'c']), 'application/rss+xml'] });
+  const other = await site({ '/feed.xml': [200, rss(['x', 'y']), 'application/rss+xml'] });
   const log = path.join(root, 'agent-calls.log');
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : []);
   try {
-    const plan = feedPlan(s.url('/feed.xml'), { memory: { layer: 'L2', content: '{"site":"127.0.0.1","kind":"feed"}', reason: 'feed' } });
-    const r1 = await runAsync(root, { runId: 'm1', products: { analyze: plan, digest: digest() }, params: { feed_url: s.url('/feed.xml'), out_dir: 'site-m1' }, env: { FAKE_PRODUCT_LOG: log } });
+    // the note a real analyze writes: the plan itself, for this site
+    const plan = feedPlan(s.url('/feed.xml'), { memory: planNote(s) });
+    const r1 = await runAsync(root, { runId: 'h1', products: { analyze: plan, digest: digest() }, params: { feed_url: s.url('/feed.xml'), out_dir: 'site-h1' }, env: { FAKE_PRODUCT_LOG: log } });
     assert.equal(r1.status, 0, r1.stdout + r1.stderr);
-    const first = fs.readFileSync(log, 'utf8').trim().split('\n');
-    assert.deepEqual(first, ['analyze', 'digest'], 'first run: both agent nodes ran');
-    // The next stage's context carries the note; the node `check` (and the rest)
-    // read it without calling the runtime again.
-    const ctx = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', 'm1', 'context', 'check@1.json'), 'utf8'));
-    assert.ok(ctx.memory.some((m) => m.layer === 'L2'), 'the L2 note reaches the next stage');
-    const r2 = await runAsync(root, { runId: 'm2', agents: ['digest'], products: { digest: digest() }, params: { feed_url: s.url('/feed.xml'), out_dir: 'site-m2' }, env: { FAKE_PRODUCT_LOG: log } });
-    // m2 has no `--runtime`: analyze runs on its own executor (none configured here),
-    // so the run stops before analyze — nothing was called, and the L2 note is still there.
-    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
-    assert.deepEqual(calls, first, 'no new analyze call');
-    const l2 = fs.readdirSync(path.join(root, '.forge', 'memory')).filter((f) => f.startsWith('l2-'));
-    assert.equal(l2.length, 1, 'one L2 note, not two');
+    assert.deepEqual(calls(), ['analyze', 'digest'], 'first run: both agent nodes ran');
+    const a1 = endOf(eventsOf(root, 'h1'), 'analyze');
+    assert.equal(a1.payload.memory.hit, undefined, 'nothing to hit on the first run');
+
+    // Second run, same site, different goal and output dir: the plan comes from
+    // memory, the analyze executor is NOT started, and the plan is field-for-field
+    // the one the first run produced; the rest of the flow runs normally.
+    const r2 = await runAsync(root, { runId: 'h2', products: { analyze: plan, digest: digest() }, params: { goal: '再看一遍这个站的新闻标题', feed_url: s.url('/feed.xml'), out_dir: 'site-h2' }, env: { FAKE_PRODUCT_LOG: log } });
+    assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+    assert.deepEqual(calls(), ['analyze', 'digest', 'digest'], 'second run: no new analyze call');
+    const evs2 = eventsOf(root, 'h2');
+    assert.deepEqual(starts(evs2), ['analyze@1', 'check@1', 'fetch@1', 'extract@1', 'dedup@1', 'enough@1', 'digest@1', 'publish@1']);
+    const ctx = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', 'h2', 'context', 'analyze@1.json'), 'utf8'));
+    assert.ok(ctx.memory.some((m) => (m.body || '').includes('allowed_host')), 'the analyze context carries the remembered plan');
+    const a2 = endOf(evs2, 'analyze');
+    assert.deepEqual(a2.payload.submit.outputs.plan, a1.payload.submit.outputs.plan, 'same plan, field for field');
+    assert.equal(a2.payload.submit.runtime.name, 'memory', 'no executor is named');
+    assert.equal(a2.payload.submit.runtime.id, a2.payload.memory.hit.id);
+    const hitEvidence = a2.payload.submit.evidence.find((e) => e.check === 'memory-hit');
+    assert.ok(hitEvidence, 'evidence names the memory hit');
+    assert.match(hitEvidence.cmd, /^memory:/);
+    assert.match(hitEvidence.log, /from_run=h1 stage=analyze/);
+    assert.equal(a2.payload.status, 'ok');
+    assert.equal(a2.payload.memory.hit.from_run, 'h1');
+    assert.equal(a2.payload.memory.hit.from_stage, 'analyze');
+    assert.equal(a2.payload.memory.hit.allowed_host, '127.0.0.1');
+    assert.equal(fs.readdirSync(path.join(root, '.forge', 'memory')).filter((f) => f.startsWith('l2-')).length, 1, 'the remembered plan is one L2 note, not a pile');
+    assert.equal(verifyChain(path.join(root, '.forge', 'runs', 'h2', 'events.jsonl')).ok, true);
+
+    // The site in the second server is `127.0.0.1` too, but its plan names a
+    // different host (`example.com`): a hit is by exact host, so the analyze
+    // executor runs once and the run stops before any fetch.
+    const otherHost = { outputs: { plan: { kind: 'ok:feed', allowed_host: 'example.com', feed_url: other.url('/feed.xml'), fields: ['title', 'url'] } } };
+    const r3 = await runAsync(root, { runId: 'h3', products: { analyze: otherHost, digest: digest() }, params: { feed_url: other.url('/feed.xml'), out_dir: 'site-h3' }, env: { FAKE_PRODUCT_LOG: log } });
+    assert.notEqual(r3.status, 0);
+    assert.deepEqual(calls(), ['analyze', 'digest', 'digest', 'analyze'], 'another site calls the executor');
+    assert.equal(endOf(eventsOf(root, 'h3'), 'analyze').payload.memory.hit, undefined);
+    assert.equal(other.hits.length, 0, 'and its fetch never ran');
+  } finally {
+    await s.close();
+    await other.close();
+  }
+});
+
+test('#41 一次真实重跑也不吞掉新方案的版本：读回的旧笔记记为被取代，旧的版本链不丢', async () => {
+  const root = project();
+  const s = await site({ '/feed.xml': [200, rss(['a']), 'application/rss+xml'] });
+  try {
+    const plan = feedPlan(s.url('/feed.xml'), { memory: planNote(s) });
+    assert.equal((await runAsync(root, { runId: 'v1', products: { analyze: plan, digest: digest() }, params: { feed_url: s.url('/feed.xml'), out_dir: 'site-v1' } })).status, 0);
+    assert.equal((await runAsync(root, { runId: 'v2', products: { analyze: plan, digest: digest() }, params: { feed_url: s.url('/feed.xml'), out_dir: 'site-v2' } })).status, 0);
+    const hitId = endOf(eventsOf(root, 'v2'), 'analyze').payload.memory.hit.id;
+    const note = fs.readFileSync(path.join(root, '.forge', 'memory', `${hitId}.md`), 'utf8');
+    // the fixed subject per site: one chain, whatever port or reason the first run had
+    assert.match(note, /superseded_by: "l2-project-project-collect-plan-127-0-0-1-[0-9a-f]{10}"/, 'the note read back names the note that replaced it');
+    assert.match(note, /title: "collect plan 127\.0\.0\.1"/, 'the old note keeps its own title');
+    assert.match(note, /provenance: /, 'and the run that read it');
+    // v2's own stage.end carries the note ids only: memory text never reaches events
+    // #35 does not change here: the Submit is on stage.end (the plan in `outputs`); the
+    // note ids are the only memory that rides `payload.memory`.
+    const memPayload = JSON.stringify(eventsOf(root, 'v2').map((e) => e.payload?.memory));
+    assert.ok(!memPayload.includes('feed_url') && !memPayload.includes('allowed_host:'), 'the note text stays on disk; only ids and the hit ride `payload.memory`');
   } finally {
     await s.close();
   }

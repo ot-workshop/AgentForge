@@ -195,7 +195,8 @@ v2.4 §3.3.3 的四层里，L0 一直是事件流；这一节补 L1/L2 真正落
 
 - **写**：节点 Submit 里的 `memory_writes: [{layer: L1|L2, content, reason?}]` 由编排器写成 `.forge/memory/<id>.md`（Markdown + frontmatter，**文件 0600、目录 0700**）。**L1** 归这个 stage（scope `agent`）；**L2** 落在 stage 所在 AgentSpec 的 `group`（scope `group`），没有组就是项目（scope `project`）。同一个 stage 一次最多写 5 条；内容先过本 run 的凭据遮罩再落盘；同内容重写是同一个文件。
 - **不进事件**：`stage.end.payload.memory = {read: [id…], written: [{id, layer, scope}…]}` 只有 id，正文只在磁盘上。
-- **读**：`stage.start` 之前按「stage + 本步 request」检索，只取这个 stage 能看的（自己的 L1、自己组的 L2、项目 L2），前 5 条放进 `context/<stage>@<iter>.json` 的 `memory[]`。
+- **读**：`stage.start` 之前按「stage + 本步 request + 本次运行的参数」检索（参数里常写着站点，如 `feed_url`），只取这个 stage 能看的（自己的 L1、自己组的 L2、项目 L2），前 5 条放进 `context/<stage>@<iter>.json` 的 `memory[]`；agent 节点的任务书提示词末尾一段「本项目记得的结论」列同这几条（id + 遮罩后的正文），是提示词的可变尾部，固定前缀不变。
+- **复用（#41）**：节点块声明了 `plan: json` 输出时，执行器启动**之前**先看记忆里有没有同站点的 L2 方案（站点 = 参数里的 `feed_url`/`list_url` 或任何 http(s) 参数的主机名；匹配记忆里 plan 的 `allowed_host`，精确主机名，不看 goal 文字是否相同）。命中就不起任何执行器：`stage.end.submit` 直接是这条 plan（`runtime: {name: "memory", id}`、`evidence: [{check: "memory-hit", cmd: "memory:<id>", log: "from_run=… stage=…"}]`），下一次写入以同一主题替换它并记 `supersedes`，旧笔记加 `superseded_by` 与 `provenance`（谁读回的）。未命中/参数里没有站点时 `payload.memory.no_hit` 写明原因。
 - **检索**：现场扫描（不建索引、无数据库），分数 0.7×BM25 + 0.2×新旧（30 天半衰期）+ 0.1×使用次数（被注入时 +1）。实测 300 条约 6.6 ms、5000 条约 91 ms。
 - **边界**：`group` 在 Flow 校验里仍是 P0.5（`E_P0_UNSUPPORTED`），所以今天 L2 一律落在项目级；代码已经处理「spec 有 group」的情况，等 `group` 放开即可用。L3 规则仍只由人改，不由节点写。
 

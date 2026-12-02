@@ -20,7 +20,8 @@ import { toolList, submitForEvent } from './tools.js';
 import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 import { resolveParams, expandParams } from './params.js';
 import { buildRuntimePrompt } from './runtime/prefix.js';
-import { writeMemories, recall, readableBy, groupOf } from './memory.js';
+import { writeMemories, recall, readableBy, groupOf, loadNotes, markSuperseded } from './memory.js';
+import { memoryHit, hitSubmit, PLAN_OUTPUT, targetHosts } from './memory-hit.js';
 import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
@@ -479,8 +480,11 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       // #35: the notes this stage may read (its own L1, its group's L2, the
       // project's L2), scored against what this stage is about, top few. Their
       // ids ride the context file so the node can say which ones it used.
+      // #41: the question is the run's, not only the request's — a site named by a
+      // parameter (`feed_url`) is what an agent must see to reuse a remembered plan.
       const stageGroup = groupOf(rootDir, doc, stage);
-      const recalled = recall({ rootDir, stage, query: `${stage} ${String(nodeDef.with?.request ?? '')}`, readable: (n, st) => readableBy(n, st, stageGroup) });
+      const memoryQuery = [stage, String(nodeDef.with?.request ?? ''), ...Object.entries(runParams).map(([k, v]) => `${k} ${String(v)}`)].join(' ');
+      const recalled = recall({ rootDir, stage, query: memoryQuery, readable: (n, st) => readableBy(n, st, stageGroup) });
       // #40: a `cache: reuse` step's context names what it is about rather than which
       // run it is in, so two identical runs hash the same; every other step keeps the
       // run id as before.
@@ -700,9 +704,29 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         cursor = taken.edge.to;
         continue;
       }
-      let agentTurn;
+      // #41: before an executor is started, may this agent node's answer be read back
+      // from L2 memory? The node states which outputs an answer carries (its block's
+      // outputs, e.g. `plan: json`) and how to find the site (`params`, or the bound
+      // `with:` that named it); a hit is decided by SITE (exact host), never by two
+      // goals reading the same. On a hit no executor process is started at all.
+      let memHit = null;
+      let memHitWhy = null;
+      const memCfg = nodeDef.type === undefined && !isCall && !isPipeline
+        ? memoryHitConfig(nodeDef, blockOutputs(rootDir, doc, stage))
+        : null;
+      if (memCfg && memCfg.outputs.includes(PLAN_OUTPUT)) {
+        const memParams = { ...memCfg.params, ...runParams };
+        const hosts = targetHosts(memParams);
+        if (!hosts.length) memHitWhy = 'the parameters name no site yet';
+        else {
+          memHit = memoryHit({ notes: readNotesFor(rootDir, doc, stage), params: memParams });
+          if (!memHit) memHitWhy = `no L2 plan for ${hosts[0]}`;
+        }
+      }
+      const fromMemory = memHit ? { res: { submit: hitSubmit(memHit, { goal: String(nodeWith?.request ?? ''), outDir: String(runParams.out_dir ?? '') }), submitError: null }, checksWritten: false, credentialValues: Object.values(creds.env), procLeft: null, aborted: null, memoryHit: memHit } : null;
+      let agentTurn = fromMemory;
       try {
-        agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin: agentBins && Object.hasOwn(agentBins, stage) ? String(agentBins[stage]) : null, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith });
+        if (!agentTurn) agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin: agentBins && Object.hasOwn(agentBins, stage) ? String(agentBins[stage]) : null, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith });
       } catch (e) {
         if (e && e.interrupted) { lock.release(); process.exit(130); }
         throw e;
@@ -755,7 +779,13 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       let reuseFp = null;
       if (reuseEnabled(nodeDef)) reuseFp = fingerprint(stepParts({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: creds.env, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) }));
       // #35: a node's Submit may carry `memory_writes` (L1/L2). They become notes
-      const memWritten = res.submit ? writeMemories({ rootDir, doc, stage, runId: id, iteration, writes: res.submit.memory_writes, clean: scrubSubmit }) : [];
+      const memWrites = Array.isArray(res.submit?.memory_writes) ? res.submit.memory_writes.filter((w) => w && typeof w === 'object' && !Array.isArray(w)) : [];
+      const memWritten = writeMemories({ rootDir, doc, stage, runId: id, iteration, writes: memWrites, clean: scrubSubmit });
+      // #41: a write that names the note it came from (`supersedes_note`) replaces it:
+      // the new note records the version it superseded, the old one records who read
+      // it back. An id from another run is refused (only this run's own notes).
+      const supersededNote = memWrites.find((w) => typeof w.supersedes_note === 'string' && w.supersedes_note)?.supersedes_note ?? null;
+      if (supersededNote && supersededNote === memHit?.id) markSuperseded({ rootDir, id: supersededNote, by: memWritten[0]?.id ?? id, provenance: { run: id, stage, iteration, at: new Date().toISOString() } });
       if (res && typeof res === 'object' && res.submit && typeof res.submit === 'object') res.submit = scrubSubmit(res.submit);
       // Node lifecycle §7: the stage's tool-call list rides on `stage.end` as
       // `payload.tools` — always present, `[]` when the Submit named none, cut and
@@ -766,7 +796,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         iteration,
         actor: { kind: 'orchestrator', name: 'forge' },
         type: 'stage.end',
-        payload: { status: judged.status, submit: submitForEvent(res.submit), tools: toolList(res.submit), ...(reuseFp ? { fingerprint: reuseFp } : {}), memory: { read: recalled.map((m) => m.id), written: memWritten.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope })) }, ...(judged.error ? { error: judged.error } : {}) },
+        payload: { status: judged.status, submit: submitForEvent(res.submit), tools: toolList(res.submit), ...(reuseFp ? { fingerprint: reuseFp } : {}), memory: { read: recalled.map((m) => m.id), written: memWritten.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope })), ...(memHit ? { hit: { id: memHit.id, from_run: memHit.from_run, from_stage: memHit.from_stage, allowed_host: memHit.plan.allowed_host } } : memHitWhy && memCfg && memCfg.outputs.includes(PLAN_OUTPUT) ? { no_hit: memHitWhy } : {}) }, ...(judged.error ? { error: judged.error } : {}) },
       });
       // Node lifecycle §4: a node that returned but left live processes in its
       // group did not exit cleanly. Warn only; rc and the stage result stand.
@@ -975,7 +1005,7 @@ async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime,
           ? (runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime)
           : agentBin ? { stage, bin: agentBin, pinned: true }
           : { stage, bin: process.env.FORGE_RUNTIME_BIN || null, pinned: Boolean(process.env.FORGE_RUNTIME_BIN) };
-        res = await invokeRuntime({ runtime: rt, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, abortWatch, credentialEnv: creds.env, nodeWith });
+        res = await invokeRuntime({ runtime: rt, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, abortWatch, credentialEnv: creds.env, nodeWith, recalled });
       } else if (runtime?.stage === stage) {
         abortWatch.now();
         await abortSeen;
@@ -1388,7 +1418,7 @@ export function resolveExecutor(doc, rootDir, stage) {
   return { executor: DEFAULT_EXECUTOR, model: null, from: 'platform default', nodeId: stage };
 }
 
-async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {}, nodeWith = null }) {
+async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {}, nodeWith = null, recalled = [] }) {
   const unavailable = (detail, action = 'retry-stage') =>
     structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action, detail: String(detail).slice(-800) } });
   const adapter = path.join(rootDir, 'fixtures', 'design-runtime.js');
@@ -1424,6 +1454,9 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     stage,
     iteration,
     flow_id: doc?.id ?? null,
+    // #41: what recall found for this node (ids, layer, scope, masked text) — the
+    // prompt's last part names them so the agent knows what the project remembers.
+    memory: recalled.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope, body: m.body })),
     request: String((doc?.nodes?.find((n) => n.id === stage)?.with?.request) ?? '')
       .replace(/\{\{input\.request\}\}/g, 'the request in this task')
       // `params` is this function's own argument (runLinear passes runParams in);
@@ -2000,6 +2033,39 @@ function watchAbort(runDir, stop) {
     };
     tick();
   });
+}
+
+// #41: every note a stage may read (its own L1, its group's L2, every project note),
+// the same set `recall` scores above.
+function readNotesFor(rootDir, doc, stage) {
+  const g = groupOf(rootDir, doc, stage);
+  return loadNotes(rootDir).filter((n) => readableBy(n, stage, g));
+}
+// #41: a node reuses a remembered answer when its block declares the plan output and
+// its parameters (its `with:`, and the flow parameters over them) can name a site.
+// The URL a node names in `with:` (`feed_url: "{{params.feed_url}}"`) is read from
+// the resolved parameter; a literal URL is read as itself.
+function memoryHitConfig(nodeDef, outputs) {
+  const w = nodeDef?.with && typeof nodeDef.with === 'object' ? nodeDef.with : {};
+  const params = {};
+  for (const k of Object.keys(w)) {
+    const v = w[k];
+    // a `{{params.x}}` names the flow parameter; anything else is the value itself
+    const m = typeof v === 'string' ? /^\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}$/.exec(v.trim()) : null;
+    params[k] = m ? `{{params.${m[1]}}}` : v;
+  }
+  return { outputs: Object.keys(outputs ?? {}), params };
+}
+// The outputs a block declares for a node (`block:<id>@<v>`), or {}.
+function blockOutputs(rootDir, doc, stage) {
+  const node = doc?.nodes?.find((n) => n.id === stage);
+  const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(node?.uses ?? ''));
+  if (!m) return {};
+  try {
+    return parseYaml(fs.readFileSync(path.join(rootDir, 'blocks', m[1], `v${m[2]}.yaml`), 'utf8'))?.outputs ?? {};
+  } catch {
+    return {};
+  }
 }
 
 function writeContext(runDir, stage, iteration, ctx) {

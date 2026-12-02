@@ -51,3 +51,13 @@ opencode；测试用 `--agent-bin digest=<假 CLI>` 换成离线假件。
 `node --test examples/web-digest/test/`：假 agent（analyze / digest）+ 本机 `127.0.0.1`
 假站点，不接模型、不出网。六条：feed 全链路（含 L2 写入）、list_page 抽取、needs_login /
 缺字段、白名单之外不发请求、条数不够回边有上界不发布、第二次运行不再调用分析执行器。
+
+## 记忆复用（#41）
+
+第二次对同一个站点运行时，`analyze` 的执行器不会被启动：编排器在 `stage.start` 之前先检索本项目记忆，找到同一站点（`plan.allowed_host` 与本次 `feed_url`/`list_url` 的主机名相同）的 L2 方案就把这条方案直接当作本步的 `outputs.plan`。`stage.end` 上能看到：
+
+- `submit.runtime = {name: "memory", id: "<记忆 id>"}`——不是任何执行器；
+- `submit.evidence` 里的 `{check: "memory-hit", cmd: "memory:<id>", log: "from_run=<run> stage=<stage>"}`；
+- `payload.memory.hit = {id, from_run, from_stage, allowed_host}`；未命中时是 `payload.memory.no_hit` 与原因。
+
+命中读回的旧笔记会被下一次写入替换（`superseded_by` + `provenance`），版本链不断。换站点（`allowed_host` 不同）才会重新调用分析执行器——这就是「换站只改参数」的另一半：旧站的结果从记忆里来，新站重新分析。
