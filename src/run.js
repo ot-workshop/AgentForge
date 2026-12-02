@@ -599,7 +599,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         if (!takenSub) {
           if (sub.status !== 'ok') {
             const __ = await maybeFinally();
-            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: endCode(sub.error), stage, ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
             writer.sync();
             writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
             return { exitCode: 1, runId: id, error: sub.error };
@@ -668,7 +668,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
           // A failed node with nowhere to go ends the run; an ok node stops the walk.
           if (pjudged.status !== 'ok') {
             const __ = await maybeFinally();
-            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: endCode(pjudged.error, pres.submit), stage, ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
             writer.sync();
             writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
             return { exitCode: 1, runId: id, error: pjudged.error };
@@ -724,7 +724,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         if (!taken) {
           if (cres.status !== 'ok') {
             const __ = await maybeFinally();
-            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: endCode(cres.error), stage, ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
             writer.sync();
             writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
             return { exitCode: 1, runId: id, error: cres.error };
@@ -846,7 +846,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         if (judged.status !== 'ok') {
           writeWarnIfHalf(writer, runDir, id, stage);
           const __ = await maybeFinally();
-          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: endCode(judged.error, res.submit), stage, ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
           writer.sync();
           writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
           return { exitCode: 1, runId: id, error: judged.error };
@@ -1341,6 +1341,14 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
 
 // The stage's Submit, judged once: which `status` the stage.end records and
 // which structured error goes with it (the order is the one `0957374` had).
+// The run.end of a failed stage carries the same code its own stage.end carries
+// (员工一号 d9dc326c): the judge's `E_JUDGE_FALSE`, a script's `E_SCRIPT_FAILED`, the
+// stub's error — so the records list and the detail can name it. `undefined` when
+// neither the judgment nor the Submit named a code (the field is then left out).
+function endCode(error, submit = null) {
+  return error?.code ?? submit?.error?.code ?? null;
+}
+
 function judgeSubmit({ res, checksWritten, id, stage, flowRecord }) {
   const ev = res.submit?.evidence;
   // A stage that reports `failed`/`blocked` is a failed stage for the walk
