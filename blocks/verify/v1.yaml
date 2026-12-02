@@ -1,5 +1,6 @@
 id: verify
 version: 1
+title: 检查验证
 agent: reviewer@1
 inputs:
   patch:

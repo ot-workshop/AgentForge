@@ -1,5 +1,6 @@
 id: needs-network
 version: 1
+title: 需联网（样例）
 agent: reviewer@1
 requires:
   network: true

@@ -1,5 +1,6 @@
 id: digest
 version: 1
+title: 写摘要
 agent: news-editor@1
 inputs:
   request:

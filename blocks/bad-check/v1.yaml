@@ -1,5 +1,6 @@
 id: bad-check
 version: 1
+title: 坏检查（样例）
 agent: reviewer@1
 inputs: {}
 outputs:

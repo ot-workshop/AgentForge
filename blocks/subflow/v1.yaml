@@ -1,5 +1,6 @@
 id: subflow
 version: 1
+title: 子流程
 agent: architect@1
 inputs: {}
 outputs:
