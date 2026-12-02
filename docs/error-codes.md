@@ -192,10 +192,11 @@ The canvas run route (#32 step 3, **off by default**):
 
 - `POST /run` returns `404` with `E_INVALID_ARGS` when the server was not started
   with `allowRun: true` / `FORGE_ALLOW_RUN=1`; `409` with `E_RUN_IN_PROGRESS` when
-  another canvas run is still running. A refused parameter set (unknown name,
-  missing required, wrong type, `cred://` in a value, a `flowPath` outside
-  `flows/*.yaml`) is `400` with the same codes `forge run --param` emits, and no run
-  directory is created.
+  another canvas run is still running (the request is first checked for shape, so
+  a refused request is the `400` below, never a `409`). A refused parameter set
+  (unknown name, missing required, wrong type, `cred://` in a value, a `flowPath`
+  outside `flows/*.yaml` and `examples/*/flows/*.yaml`, #42) is `400` with the same
+  codes `forge run --param` emits, and no run directory is created.
 
 A real runtime's Submit whose `evidence[].cmd` or `check` holds a URL is
 `E_SCHEMA_INVALID` with `path` at that evidence entry: the runtime goes to the

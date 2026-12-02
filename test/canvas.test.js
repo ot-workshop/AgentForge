@@ -110,7 +110,49 @@ test('C1 the sample copy shipped to the browser is the repository file', () => {
   const shipped = JSON.parse(read('ui/samples.json'));
   const fresh = buildSamples();
   assert.deepEqual(shipped, fresh);
-  assert.equal(shipped.samples.length, fs.readdirSync(path.join(ROOT, 'flows')).filter((f) => /\.ya?ml$/.test(f)).length);
+  // #42: every project flow and every example's flows, nothing else
+  const project = fs.readdirSync(path.join(ROOT, 'flows')).filter((f) => /\.ya?ml$/.test(f)).map((f) => `flows/${f}`);
+  const examplesDir = path.join(ROOT, 'examples');
+  const example = fs.existsSync(examplesDir)
+    ? fs.readdirSync(examplesDir).sort().flatMap((ex) => {
+      const dir = path.join(examplesDir, ex, 'flows');
+      return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort().map((f) => `examples/${ex}/flows/${f}`) : [];
+    })
+    : [];
+  assert.deepEqual(shipped.samples.map((x) => x.file).sort(), [...project, ...example].sort());
+  assert.equal(shipped.samples.length, project.length + example.length);
+  for (const s of shipped.samples) assert.equal(s.yaml, read(s.file), s.file);
+});
+
+test('#42 an example sample keeps its repository path for the run panel; anything else does not', () => {
+  // The page's own rule (ui/canvas.js isFlowPath) and the server's must agree.
+  const page = read('ui/canvas.js');
+  const from = page.indexOf('function isFlowPath(p)');
+  const body = page.slice(from, page.indexOf('\n}\n', from));
+  const fn = new Function('p', body.slice(body.indexOf('{') + 1));
+  for (const s of JSON.parse(read('ui/samples.json')).samples) assert.equal(fn(s.file), true, s.file);
+  for (const p of ['examples/demo/demo.yaml', 'examples/flows/demo.yaml', 'examples/demo/flows/sub/demo.yaml', 'examples/demo/flows/a.txt', 'other/demo.yaml', 'examples/../flows/main.yaml']) assert.equal(fn(p), false, p);
+});
+
+test('C1 every example flow opens and exports with the same semantics and validates', () => {
+  const dir = fs.mkdtempSync(path.join(ROOT, 'ui-export-'));
+  try {
+    const shipped = JSON.parse(read('ui/samples.json')).samples.filter((s) => s.file.startsWith('examples/'));
+    assert.ok(shipped.length >= 2, 'the examples are offered');
+    for (const s of shipped) {
+      const flow = parseFlow(s.yaml);
+      const out = exportFlow(flow);
+      assert.deepEqual(parseYaml(out), parseYaml(s.yaml), `${s.file}: exported YAML parses to the same document`);
+      assert.deepEqual(semantics(parseFlow(out)), semantics(flow), `${s.file}: same nodes/edges/params`);
+      // the path the canvas keeps is the sample's own repo-relative file
+      assert.equal(s.file, s.file.replace(/\\/g, '/'));
+      // and the exported text is a flow the validator accepts against this project
+      const result = cliValidate(out, path.join(dir, path.basename(s.file)), ROOT, null, ROOT);
+      assert.deepEqual(result.errors.map((e) => [e.code, e.fix?.field]), [], `${s.file}: export validates`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('C1 the block library copy shipped to the browser is the repository scan', () => {

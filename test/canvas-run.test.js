@@ -76,6 +76,22 @@ async function withRunServer(root, fn, opts = {}) {
 const runsDir = (root) => path.join(root, '.forge', 'runs');
 const runIds = (root) => (fs.existsSync(runsDir(root)) ? fs.readdirSync(runsDir(root)) : []);
 
+test('#42 /run accepts an example flow path (examples/<name>/flows/<name>.yaml) and refuses anything else', async () => {
+  const root = workspace();
+  fs.mkdirSync(path.join(root, 'examples', 'demo', 'flows'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'examples', 'demo', 'flows', 'demo.yaml'), FLOW);
+  await withRunServer(root, async (port) => {
+    // a path the shape rule refuses is a 400 even while another run holds the lock
+    // (only a shape-valid request waits on 409)
+    for (const bad of ['examples/demo/demo.yaml', 'examples/flows/demo.yaml', 'examples/demo/flows/sub/demo.yaml', '../outside.yaml', '/etc/passwd']) {
+      const r = await post(port, '/run', { flowPath: bad, params: { target: 'x' } });
+      assert.equal(r.status, 400, bad);
+    }
+    const ok = await post(port, '/run', { flowPath: 'examples/demo/flows/demo.yaml', params: { target: 'x' } });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  });
+});
+
 test('#32 /run is OFF by default: 404 and no run directory is created', async () => {
   const root = workspace();
   const server = createServer({ rootDir: root });

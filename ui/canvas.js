@@ -805,8 +805,14 @@ el('btn-open').addEventListener('click', () => el('open-file').click());
 // so the page asks once (default flows/main.yaml) instead of inventing a path.
 el('save-path').addEventListener('change', () => {
   const p = el('save-path').value.trim();
-  state.flowFile = /^flows\/.*\.ya?ml$/.test(p) ? p : null;
+  state.flowFile = isFlowPath(p) ? p : null;
 });
+// #42: the flow files a run may name — the project's own and the examples' — the
+// same set the samples offer and POST /run accepts (`src/serve.js` isFlowPath).
+function isFlowPath(p) {
+  if (String(p).split('/').some((seg) => seg === '..' || seg === '.')) return false;
+  return /^flows\/[^/]+\.ya?ml$/.test(p) || /^examples\/[^/]+\/flows\/[^/]+\.ya?ml$/.test(p);
+}
 function syncSavePath() {
   el('save-path').value = state.flowFile ?? `flows/${state.flow.id || 'flow'}.yaml`;
 }
@@ -830,7 +836,7 @@ function openText(text, name) {
     const flow = parseFlow(text);
     if (!flow.nodes.length) throw new Error('文件里没有 nodes');
     state.flow = flow;
-    state.flowFile = name && /^flows\/.*\.ya?ml$/.test(String(name)) ? String(name) : null;
+    state.flowFile = name && isFlowPath(String(name)) ? String(name) : null;
     state.runValues = {};
     state.sel = null;
     state.nextId = 1;
@@ -932,6 +938,8 @@ function highlightErrors(errs) {
     state,
     openText,
     exportText: () => exportFlow(state.flow),
+    // #42: the path a run will name for the opened flow (null when it is not one)
+    flowFilePath: () => state.flowFile,
     addBlocks: (refs) =>
       refs.map((ref) => addNode(state.blocks.find((b) => b.ref === ref), 40 + state.flow.nodes.length * 210, 60)).map((n) => n.id),
     link: (from, to) => {
