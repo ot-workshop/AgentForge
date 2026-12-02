@@ -59,6 +59,12 @@ test('#35 bad writes are skipped, the per-stage cap holds, and an empty list wri
 
 test('#35 recall: the stage sees its own L1, its group L2 and project L2 — never another stage\'s L1 or another group', () => {
   const r = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-mem3-'));
+  // the shared fixture is frozen by the earlier file-count test, so a real copy of
+  // the block + spec is what makes this project know `build` belongs to `crew-a`.
+  for (const rel of ['blocks/build/v1.yaml', 'agents/coder.yaml']) {
+    fs.mkdirSync(path.dirname(path.join(r, rel)), { recursive: true });
+    fs.copyFileSync(path.join(repo, rel), path.join(r, rel));
+  }
   writeMemories({ rootDir: r, doc, stage: 'build', runId: 'a', iteration: 1, writes: [
     { layer: 'L1', content: 'build private note about caching' },
     { layer: 'L2', content: 'the project decided to cache the tokens' },
@@ -72,7 +78,8 @@ test('#35 recall: the stage sees its own L1, its group L2 and project L2 — nev
   const forBuild = notes.filter((n) => readableBy(n, 'build', 'crew-a'));
   const forDesign = notes.filter((n) => readableBy(n, 'design', null));
   assert.equal(forBuild.length, 3, 'its own L1, the group L2, the project L2');
-  assert.equal(forDesign.length, 3, 'design gets the project L2 and its own L1, but not build\'s L1 or group L2');
+  // both L2 texts are the same decision, now two files by scope (project + crew-a)
+  assert.equal(forDesign.length, 2, 'design gets the project L2 and its own L1, but not build\'s L1 or group L2');
   assert.ok(!forDesign.some((n) => n.meta.owner === 'build' && n.meta.scope === 'agent'));
   const hit = recall({ rootDir: r, stage: 'build', query: 'caching tokens' });
   assert.ok(hit.length > 0);
