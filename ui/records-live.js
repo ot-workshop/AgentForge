@@ -101,3 +101,17 @@ export function submitFactsLine(submit) {
   }
   return '';
 }
+
+// #40: a step that was reused instead of run says so, and names the step it took
+// its products from; the run line counts them. Every word comes from the event.
+export function reusedBadge(endEvent) {
+  const r = endEvent?.payload?.reused;
+  if (!r || typeof r !== 'object') return null;
+  const from = [r.from_run, r.stage, r.iteration != null ? `@${r.iteration}` : ''].filter((x) => x !== undefined && x !== null && x !== '').join(' ');
+  return { label: '复用', from, detail: from ? `复用自 ${from}` : '复用' };
+}
+
+export function reusedLine(runEndEvent) {
+  const n = runEndEvent?.payload?.reusedSteps;
+  return typeof n === 'number' && n > 0 ? `复用 ${n} 步` : '';
+}

@@ -198,3 +198,15 @@ v2.4 §3.3.3 的四层里，L0 一直是事件流；这一节补 L1/L2 真正落
 - **读**：`stage.start` 之前按「stage + 本步 request」检索，只取这个 stage 能看的（自己的 L1、自己组的 L2、项目 L2），前 5 条放进 `context/<stage>@<iter>.json` 的 `memory[]`。
 - **检索**：现场扫描（不建索引、无数据库），分数 0.7×BM25 + 0.2×新旧（30 天半衰期）+ 0.1×使用次数（被注入时 +1）。实测 300 条约 6.6 ms、5000 条约 91 ms。
 - **边界**：`group` 在 Flow 校验里仍是 P0.5（`E_P0_UNSUPPORTED`），所以今天 L2 一律落在项目级；代码已经处理「spec 有 group」的情况，等 `group` 放开即可用。L3 规则仍只由人改，不由节点写。
+
+---
+
+## 附：跳过唤醒的复用（`cache: reuse`，#流水线:#40）
+
+shangxinha 1bc25a30：同样输入不唤醒，按同一版本的上次结果再走一遍。**默认关**，节点写 `cache: reuse` 才生效。
+
+- **命中的条件全同**（少一条就不命中）：节点类型与定义（块文件 sha256 / 脚本文件 sha256 与声明输出 / judge 规则 / 连接器文件 / 子流程 sha）、执行器与模型、提示词前缀版本（`prompts/<executor>.md` 的 sha256）、本步的输入（`with` 绑定后的值）、Flow 参数、凭据**名字与值的哈希**、时限。
+- **命中的写法**：不起执行器、不跑脚本，写一条 `stage.end`：`payload.reused = {from_run, stage, iteration, seq, at}`，`submit` 沿用上次产出，另带 `fingerprint`；下游节点照常拿到被复用步骤的输出。`run.end.payload.reusedSteps` 记本次复用了几步。
+- **永远不复用**：失败的步骤、本身是"复用来的"步骤（链条总是追到真正跑过的那次）、人开始/人验收（`gate.decision` 与 `--by/--goal/--acceptance` 永远现做）。
+- **凭据换了自动失效**：指纹里只有凭据值的哈希；人 `credential set --replace` 之后同样的 Step 不再命中。
+- **为让两次相同运行真的相同**：`cache: reuse` 步骤的上下文文件不带 `runId`（其余步骤不变）；这也是为什么脚本自己的内容/文件也算进指纹——脚本里写死的外部计数会让它每次都"不同"。
