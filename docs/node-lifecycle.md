@@ -195,6 +195,13 @@ shangxinha bc3af050：「根据 yaml … 确定 flow 流程图，保证一致性
 - `concurrency`（1..32，默认 1）是**服务器**的闸：`POST /run` 对同 flow 的第 N+1 个请求答 409 `E_FLOW_CONCURRENCY`（`fix.running` 给占用者）；调度器在这一分钟跳过、且**不记为已触发**。CLI `forge run` 不受限（人的明确意图），但会登记到 `.forge/flow-locks/<flow>/`，越限时 `run.start.payload.flowConcurrency.bypassedBy = "cli"`。死进程留下的登记按 pid 判为过时并清掉。**成功、失败、中止、崩溃的 run 退出时都释放占位**（和 run 自己的锁一起，在同一个 `finally` 里）。
 - 过渡期：没有 start 的旧 flow 仍可运行，`validate` 与 `forge run` 都给 `E_START_REQUIRED` 警告（`--strict-start` 之后改硬拒）。
 
+## 附：agent 节点的结构化输出（#流水线:#46）
+
+块在 `v<n>.yaml` 里声明 `outputs: {plan: {type: json}}` 时，agent 节点的 `$OUTPUT_SCHEMA` 槽（在固定前缀之后、`$MEMORY` 之后）写出从声明生成的 JSON schema：`{"type":"object","additionalProperties":false,"required":[…],"properties":{…}}`，每个声明一个属性、默认必填（`required: false` 才可省），`json` 输出若没有自己的形状就只写 `{type: object}`，不编造约束。
+
+- `json` 输出的字段形状放在同目录的**扩展文件** `blocks/<id>/schema.json`：`{"outputs": {"<名字>": <该输出的 JSON Schema>}, "x-contract": ["跨字段的自然语言规则"], "discriminator": {"field": "kind", "rule": "…"}}`。没有扩展文件时退到 AgentSpec 的 `output_schema`。校验器 `src/runtime/schema.js` 只认 type/required/properties/additionalProperties/enum/const/minLength/maxLength/pattern/items/minItems/maxItems/minimum/maximum/allOf/anyOf/not，不认识的 keyword 忽略；测试会拦住手写 schema 里的拼写错误。
+- 回复的最后一行是 `{"outputs": {…}}`；不符合 schema 时节点失败（`E_RUNTIME_NO_ARTIFACT`，`fix.problems` 逐条给出 `outputs.<字段>.<子字段>: 原因`），Submit 里的 `outputs` 走同一份 schema（`E_SCHEMA_INVALID`）。
+
 ## 附：项目记忆的落盘与检索（#流水线:#35）
 
 v2.4 §3.3.3 的四层里，L0 一直是事件流；这一节补 L1/L2 真正落盘：

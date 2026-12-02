@@ -24,3 +24,6 @@ Task: $TASK
 What this project remembers that bears on this stage (from earlier runs;
 nothing here was produced by this call):
 $MEMORY
+
+What this node must output (from its block's declared outputs; when it declares none this says (none)):
+$OUTPUT_SCHEMA
