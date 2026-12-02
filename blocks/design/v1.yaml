@@ -1,5 +1,6 @@
 id: design
 version: 1
+title: 需求拆解
 agent: architect@1
 inputs:
   request:

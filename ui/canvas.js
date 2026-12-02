@@ -95,6 +95,12 @@ async function loadBlocks() {
   renderPalette();
 }
 
+// #43 ①: a block's display name — its `title:` from blocks/<id>/v<n>.yaml, else its
+// id. The id is never replaced (edges, entry and the YAML keep it).
+function blockTitle(b) {
+  return (b && typeof b.title === 'string' && b.title.trim()) ? b.title.trim() : (b?.id ?? '');
+}
+
 function renderPalette() {
   const list = el('blocks');
   list.replaceChildren();
@@ -102,7 +108,9 @@ function renderPalette() {
     const li = elt('li');
     li.draggable = true;
     li.dataset.ref = b.ref;
-    li.append(elt('span', 'name', b.ref), elt('small', '', `${b.agent ?? '—'} · in ${Object.keys(b.inputs ?? {}).join(',') || '—'}`));
+    // #43 ①: the display name is the block's `title:` (falling back to its id); the
+    // ref stays the identity a drag carries and the YAML keeps.
+    li.append(elt('span', 'name', blockTitle(b)), elt('small', '', `${b.ref} · ${b.agent ?? '—'} · in ${Object.keys(b.inputs ?? {}).join(',') || '—'}`));
     li.addEventListener('dragstart', (e) => {
       e.dataTransfer.setData('text/plain', b.ref);
       e.dataTransfer.effectAllowed = 'copy';
@@ -170,7 +178,12 @@ function renderNodes() {
     node.style.left = `${n.ui.x}px`;
     node.style.top = `${n.ui.y}px`;
     const head = elt('header');
-    head.append(elt('span', 'id', n.id));
+    // #43 ①: a node shows its block's Chinese name; the id stays the identity (and
+    // the fallback, and the tooltip).
+    const blk = n.uses ? state.blocks.find((b) => b.ref === n.uses) : null;
+    const idSpan = elt('span', 'id', blk ? blockTitle(blk) : n.id);
+    idSpan.title = `${n.id}${blk ? ` · ${blk.ref}` : ''}`;
+    head.append(idSpan);
     if (state.flow.entry === n.id) head.append(elt('span', 'badge entry', 'entry'));
     const prog = runCellFor(n.id);
     if (prog) {
@@ -183,7 +196,7 @@ function renderNodes() {
       head.append(b);
     }
     node.append(head);
-    node.append(elt('div', 'body', n.uses || '（未选块）'));
+    node.append(elt('div', 'body', blk ? `${n.id} · ${n.uses}` : (n.uses || '（未选块）')));
     const pin = elt('div', 'port in');
     pin.title = '输入端：从另一个节点的输出拖过来';
     pin.dataset.in = n.id;

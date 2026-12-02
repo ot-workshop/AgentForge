@@ -1,5 +1,6 @@
 id: analyze
 version: 1
+title: 分析站点
 agent: site-analyst@1
 inputs:
   request:

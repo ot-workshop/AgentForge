@@ -37,6 +37,10 @@ export function scanBlocks(projectDir) {
           ref: `block:${id}@${spec.version}`,
           id,
           version: spec.version,
+          // #43 ①: the block's display name (Chinese in this repository); the id
+          // and the `block:<id>@<n>` ref never change. A block without one falls
+          // back to its id in the page, so the field is `null` here.
+          title: typeof spec.title === 'string' && spec.title.trim() ? spec.title.trim() : null,
           agent: spec.agent ?? null,
           inputs: spec.inputs ?? {},
           outputs: spec.outputs ?? {},

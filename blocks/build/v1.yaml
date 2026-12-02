@@ -1,5 +1,6 @@
 id: build
 version: 1
+title: 编码实现
 agent: coder@1
 inputs:
   plan:
