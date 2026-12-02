@@ -288,11 +288,21 @@ export async function main(argv = process.argv.slice(2)) {
         }
         // M2-B: the real runtime is opt-in. Without `--runtime`, nothing about
         // this path changes: the fake runner runs all three stages, no network.
+        // #37: any ONE agent node may run on the real runtime (the collection
+        // template runs `analyze`); everything else keeps its own executor. The name
+        // is held to the flow's own nodes by runLinear before anything is written.
         const runtimeStage = opts.runtime && opts.runtime !== true ? String(opts.runtime) : null;
-        if (opts.runtime === true || (runtimeStage && runtimeStage !== 'design')) {
+        // `--runtime` with no value: the parser saw the next word as its value and
+        // the word after it as a stray argument — refuse rather than run every stage.
+        const runtimeBare = rawArgv[rawArgv.length - 1] === '--runtime';
+        if (opts.runtime === true || runtimeBare) {
+          throw { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--runtime', ids: [], fix: { action: '--runtime names one agent node of the flow (e.g. design, analyze)', supported: ['design', 'analyze', 'digest'] } })], exitCode: 1 };
+        }
+        // A name the flow does not have is refused by runLinear (it knows the nodes).
+        if (false) {
           throw {
             errors: [
-              structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--runtime', ids: [], fix: { action: '--runtime takes one stage name; M2-B only supports --runtime design', supported: ['design'] } }),
+              structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--runtime', ids: [], fix: { action: '--runtime names one agent node of the flow (e.g. design, analyze)', supported: ['design', 'analyze', 'digest'] } }),
             ],
             exitCode: 1,
           };
@@ -320,8 +330,18 @@ export async function main(argv = process.argv.slice(2)) {
         const acceptance = opts.acceptance === undefined ? null : opts.acceptance === true ? null : String(opts.acceptance);
         const given = [by, goal, acceptance].filter((x) => x !== null).length;
         if (given > 0 && given < 3) throw usageError('--by, --goal and --acceptance go together (a person opens a run with its acceptance criteria)');
+        // #37: `--agent-bin <stage>=<path>` runs that one agent node on that binary
+        // (a per-node pin: the template's agent nodes each name their own executor).
+        const agentBins = {};
+        for (let i = 0; i < rawArgv.length - 1; i++) {
+          if (rawArgv[i] !== '--agent-bin') continue;
+          const [stage, bin] = String(rawArgv[i + 1]).split('=');
+          if (!stage || !bin) throw usageError('--agent-bin <stage>=<path>');
+          agentBins[stage] = bin;
+        }
         const res = await runLinear({
           rootDir: root(),
+          agentBins,
           // #36: a sub-pipeline node starts a child run with `forge run`; the child
           // records which run, stage and turn started it (`run.start.payload.parent`).
           parent: opts.parent === undefined || opts.parent === true

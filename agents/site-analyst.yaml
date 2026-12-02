@@ -1,0 +1,16 @@
+name: site-analyst
+version: 1
+# #流水线:#37: reads one site's brief and writes a structured collection plan (the
+# `analyze` agent node). Nothing here is a permission; the plan is judged by the
+# next node (`check`) before anything is fetched, and lands in L2 memory.
+identity:
+  role: 站点采集方案
+model: { provider: fake, model: fake }
+runtime:
+  runner: opencode
+responsibility: architect
+responsibilities:
+  may: [read_request]
+  may_not: [modify_checks]
+tools:
+  allow: [read_file]
