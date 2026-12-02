@@ -9,6 +9,8 @@ export function emptyFlow() {
   return { id: 'canvas', nodes: [], edges: [], extra: {}, layout: {} };
 }
 
+// #42 ②: reading still accepts a node's old `ui: {x, y}` (older canvas files keep
+// opening; the position seeds the view), but nothing this module writes carries it.
 export function parseFlow(text) {
   const doc = parseSubset(text);
   if (Array.isArray(doc) || doc == null || typeof doc !== 'object') {
@@ -33,7 +35,7 @@ export function parseFlow(text) {
     // edits, so it must not ride in `extra` — an earlier version dropped `type`
     // from every node on open → export.
     ...(n?.type == null ? {} : { type: String(n.type) }),
-    extra: extraKeys(n, ['id', 'uses', 'with', 'type']),
+    extra: extraKeys(n, ['id', 'uses', 'with', 'type', 'ui']),
     ui: pickUi(n),
   }));
   flow.edges = edges.map((e) => ({
@@ -82,7 +84,8 @@ export function exportFlow(flow) {
       if (isBlockValue(v)) out.push(...blockField(`    ${k}`, v));
       else out.push(`    ${keyLine(k, v)}`);
     }
-    if (n.ui) out.push(`    ui: {x: ${num(n.ui.x)}, y: ${num(n.ui.y)}}`);
+    // #42 ②: a node's position is the canvas's view, never the flow file's data.
+    // An old `ui:` is still READ (n.ui, see pickUi) but never written.
   }
   // An absent `edges` key stays absent; an explicit `edges: []` stays `[]`.
   if (!flow.edges.length) {

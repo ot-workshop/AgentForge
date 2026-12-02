@@ -179,6 +179,25 @@ test('C1 every fixture flow survives open -> export with the same semantics', ()
   }
 });
 
+test('#42 ② an old ui: is read but never written; the export is a fixed point', () => {
+  // a node's old position (older canvas files keep opening) and an edge's old `ui:`
+  const withUi = read('flows/main.yaml').replace(/(\n  - id: design[\n\s\S]*?)(\n  - id: )/, '$1\n    ui: {x: 120, y: 40}$2');
+  assert.match(withUi, /ui: \{x: 120, y: 40\}/);
+  const flow = parseFlow(withUi);
+  const design = flow.nodes.find((n) => n.id === 'design');
+  assert.deepEqual(design.ui, { x: 120, y: 40 }, 'the old position is still read');
+  const out = exportFlow(flow);
+  assert.ok(!/^\s*ui:/m.test(out), 'nothing writes ui:');
+  assert.ok(!out.includes('ui:'), 'not even inline');
+  assert.deepEqual(parseYaml(out), parseYaml(read('flows/main.yaml').replace(/\n    ui: \{x: 120, y: 40\}/, '')), 'the rest is unchanged');
+  assert.deepEqual(semantics(parseFlow(out)), semantics(flow));
+  // a second round trip changes nothing
+  const again = exportFlow(parseFlow(out));
+  assert.equal(again, out);
+  // the samples no longer gain an ui: from a trip through the canvas
+  for (const s of JSON.parse(read('ui/samples.json')).samples) assert.ok(!/^\s*ui:/m.test(exportFlow(parseFlow(s.yaml))), s.file);
+});
+
 // C2 / C3 through the server: the exported YAML is judged by the same rules.
 test('C2 the server accepts the export of a valid sample', async () => {
   await withServer(async (port) => {
