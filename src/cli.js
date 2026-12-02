@@ -139,11 +139,11 @@ async function memoryCommand(opts, json) {
       .filter((n) => (layer ? n.meta.layer === layer : true) && (scope ? n.meta.scope === scope : true))
       .sort((a, b) => String(b.meta.at ?? '').localeCompare(String(a.meta.at ?? '')));
     if (json) {
-      process.stdout.write(JSON.stringify({ v: 1, notes: notes.map((n) => ({ id: n.id, layer: n.meta.layer, scope: n.meta.scope, owner: n.meta.owner, stage: n.meta.stage, at: n.meta.at ?? null, summary: one(n.body.replace(/\s+/g, ' ')) })) }) + '\n');
+      process.stdout.write(JSON.stringify({ v: 1, notes: notes.map((n) => ({ id: n.id, layer: n.meta.layer, scope: n.meta.scope, owner: n.meta.owner, stage: n.meta.stage, at: n.meta.at ?? null, supersedes: n.meta.supersedes ?? [], conflicts: n.conflicts ?? [], summary: one(n.body.replace(/\s+/g, ' ')) })) }) + '\n');
       return 0;
     }
     process.stdout.write(`memory: ${Mem.memoryDir(root())}${notes.length ? '' : '（空）'}\n`);
-    for (const n of notes) process.stdout.write(`${n.id}  ${n.meta.layer} ${n.meta.scope}/${n.meta.owner}  ${n.meta.at ?? '-'}  ${one(n.body.replace(/\s+/g, ' '))}\n`);
+    for (const n of notes) process.stdout.write(`${n.id}  ${n.meta.layer} ${n.meta.scope}/${n.meta.owner}  ${n.meta.at ?? '-'}  ${n.conflicts?.length ? '[conflict] ' : ''}${one(n.body.replace(/\s+/g, ' '))}\n`);
     return 0;
   }
   if (action === 'search') {

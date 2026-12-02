@@ -11,6 +11,10 @@ import { writeMemories, memoryDir, loadNotes } from '../src/memory.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const FORGE = path.join(REPO, 'bin', 'forge.js');
+// #27: the read cache (`.forge/memory/.index.json`) may be rebuilt by a load; the
+// truth is the notes, so "nothing is written" compares those.
+const notesOnDisk = (root) => fs.readdirSync(memoryDir(root)).filter((f) => f.endsWith('.md')).sort()
+  .map((f) => [f, fs.readFileSync(path.join(memoryDir(root), f), 'utf8')]);
 
 function project() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-mem-cli-'));
@@ -30,7 +34,7 @@ test('#27 memory list/search/show read the notes and never write', () => {
   writeMemories({ rootDir: root, doc: null, stage: 'design', runId: 'r1', iteration: 1, writes: [
     { layer: 'L1', content: 'design keeps the tokens short for the landing page' },
   ] });
-  const before = fs.readdirSync(memoryDir(root)).sort().map((f) => [f, fs.readFileSync(path.join(memoryDir(root), f), 'utf8')]);
+  const before = notesOnDisk(root);
 
   const list = forge(['memory', 'list']);
   assert.equal(list.status, 0, list.stderr);
@@ -66,8 +70,32 @@ test('#27 memory list/search/show read the notes and never write', () => {
   const traversal = forge(['memory', 'show', '../credentials']);
   assert.equal(traversal.status, 1, 'a path-shaped id is refused');
 
-  const after = fs.readdirSync(memoryDir(root)).sort().map((f) => [f, fs.readFileSync(path.join(memoryDir(root), f), 'utf8')]);
+  const after = notesOnDisk(root);
   assert.deepEqual(after, before, 'no command changes a note');
+});
+
+test('#27 list keeps a conflict visible: both notes, one flag, the same subject', () => {
+  const { root, forge } = project();
+  writeMemories({ rootDir: root, doc: null, stage: 'build', runId: 'r1', iteration: 1, writes: [{ layer: 'L2', content: 'deploy on Tuesday' }] });
+  // a second conclusion on the same question (same subject line, other answer), as
+  // an editor or a merge writes it
+  const dir = memoryDir(root);
+  const first = fs.readdirSync(dir).find((f) => f.endsWith('.md'));
+  fs.writeFileSync(path.join(dir, 'l2-project-project-deploy-on-wednesday-00000000.md'),
+    fs.readFileSync(path.join(dir, first), 'utf8')
+      .replace('deploy on Tuesday', 'deploy on Wednesday')
+      .replace('contentHash: ', 'contentHash: 0') // its own text, its own version
+      .replace(/title: .*/, 'title: "deploy on Wednesday"')
+      .replace(/subject: .*/, `subject: "${(fs.readFileSync(path.join(dir, first), 'utf8').match(/subject: "(.*)"/) || [])[1] ?? ''}"`), { mode: 0o600 });
+  const list = forge(['memory', 'list']);
+  assert.equal(list.status, 0, list.stderr);
+  const lines = list.stdout.trim().split('\n').slice(1).filter(Boolean);
+  assert.equal(lines.length, 2, 'both conclusions are listed');
+  const flagged = lines.filter((l) => l.includes('[conflict]'));
+  assert.equal(flagged.length, 2, 'each names the other');
+  assert.ok(flagged.every((l) => l.includes('deploy on')));
+  const json = JSON.parse(forge(['memory', 'list', '--json']).stdout);
+  assert.deepEqual(json.notes.map((n) => n.conflicts.length).sort(), [1, 1]);
 });
 
 test('#27 memory search needs a query and a sane k', () => {
