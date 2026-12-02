@@ -12,14 +12,29 @@ import { scanBlocks } from '../src/canvas-api.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+// Every sample flow the canvas offers: the project's own `flows/*.yaml` and each
+// example's `examples/<name>/flows/*.yaml` (#流水线:#42). `file` is the path from the
+// repository root, which is also the path the save/run panel and the validator name.
+export function sampleFiles() {
+  const out = fs.readdirSync(path.join(ROOT, 'flows')).filter((f) => /\.ya?ml$/.test(f)).sort().map((f) => `flows/${f}`);
+  const examples = path.join(ROOT, 'examples');
+  const dirs = fs.existsSync(examples) ? fs.readdirSync(examples).sort() : [];
+  for (const ex of dirs) {
+    const dir = path.join(examples, ex, 'flows');
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+    for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x)).sort()) out.push(`examples/${ex}/flows/${f}`);
+  }
+  return out;
+}
+
 export function buildSamples() {
-  const files = fs.readdirSync(path.join(ROOT, 'flows')).filter((f) => /\.ya?ml$/.test(f)).sort();
-  const samples = files.map((f) => {
-    const yaml = fs.readFileSync(path.join(ROOT, 'flows', f), 'utf8');
-    const id = /^id:\s*(.+)$/m.exec(yaml)?.[1]?.trim() ?? f;
-    return { name: `${f}（${id}）`, file: `flows/${f}`, yaml };
+  const samples = sampleFiles().map((file) => {
+    const yaml = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    const id = /^id:\s*(.+)$/m.exec(yaml)?.[1]?.trim() ?? path.basename(file);
+    const name = file.startsWith('examples/') ? `${file.slice('examples/'.length)}（${id}）` : `${path.basename(file)}（${id}）`;
+    return { name, file, yaml };
   });
-  return { samples, note: '这两份是仓库 flows/ 的原文，由 tools/canvas-sync.mjs 生成（test/canvas.test.js 校验它们与仓库文件一致）。' };
+  return { samples, note: '仓库 flows/ 与 examples/*/flows/ 的原文，由 tools/canvas-sync.mjs 生成（test/canvas.test.js 校验它们与仓库文件一致）。' };
 }
 
 export function buildBlocks() {

@@ -63,7 +63,7 @@ Routes added by `src/serve.js` (existing routes unchanged):
 - `GET /ui` — the page (also `/ui/canvas.js`, `/flow-yaml.js`, `/blocks.json`, `/samples.json`).
 - `GET /blocks` — the block library, scanned from `blocks/*/v*.yaml`; a broken
   block file is reported in `warnings` (the rest still list).
-- `GET /samples` — `flows/*.yaml` with their text.
+- `GET /samples` — `flows/*.yaml` and `examples/*/flows/*.yaml` with their text (#42).
 - `POST /validate` — body `{"flow": "<YAML text>", "path": "<optional>"}`; runs
   the same `validateP0`/`validateFlow` as `forge validate` against this
   server's root and answers 200 with `{"errors":[...]}` (same JSON as the CLI;

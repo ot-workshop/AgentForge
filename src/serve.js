@@ -479,6 +479,12 @@ function sendJson(res, code, body) {
   res.end(JSON.stringify(body) + '\n');
 }
 
+// A flow file a run may name (#42): the project's own `flows/` or an example's
+// `examples/<name>/flows/` — the same two places the canvas offers as samples.
+function isFlowPath(rel) {
+  return /^flows[\\/].+\.ya?ml$/.test(rel) || /^examples[\\/][^\\/]+[\\/]flows[\\/].+\.ya?ml$/.test(rel);
+}
+
 // POST /run {"flowPath": "flows/x.yaml", "params": {"k": "v"}}
 // `flowPath` must be a flow file inside the project; the parameters go through the
 // same resolveParams as `forge run --param`; the run uses the fake executor only —
@@ -488,9 +494,6 @@ function canvasRun(req, res, { rootDir, allowRun }) {
     return sendJson(res, 404, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'POST /run is disabled on this server; start it with allowRun: true or FORGE_ALLOW_RUN=1 (local development only)' } })] });
   }
   if (req.method !== 'POST') return methodNotAllowed(res, ['POST']);
-  if (RUN_LOCK.busy) {
-    return sendJson(res, 409, { errors: [structuredError({ code: 'E_RUN_IN_PROGRESS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'another canvas run is in progress; wait for it to finish' } })] });
-  }
   const bad = (status, action, where = 'POST /run') => sendJson(res, status, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: where, ids: [], fix: { action } })] });
   readBody(req).then(async (body) => {
     let input;
@@ -502,10 +505,15 @@ function canvasRun(req, res, { rootDir, allowRun }) {
     const flowAbs = path.resolve(rootDir, input.flowPath);
     const rel = path.relative(path.resolve(rootDir), flowAbs);
     if (rel.startsWith('..') || path.isAbsolute(rel)) return bad(400, 'flowPath must stay inside the project root', 'POST /run flowPath');
-    if (!/^flows[\\/].+\.ya?ml$/.test(rel.split(path.sep).join('/'))) return bad(400, 'flowPath names a flow file: flows/<name>.yaml', 'POST /run flowPath');
+    if (!isFlowPath(rel.split(path.sep).join('/'))) return bad(400, 'flowPath names a flow file: flows/<name>.yaml (or examples/<name>/flows/<name>.yaml)', 'POST /run flowPath');
     if (!fs.existsSync(flowAbs)) return bad(400, 'that flow file does not exist', 'POST /run flowPath');
     const params = input.params === undefined ? {} : input.params;
     if (!params || typeof params !== 'object' || Array.isArray(params)) return bad(400, 'params is a map name → value', 'POST /run params');
+    // #42: the concurrency guard is asked only once the request itself is sound, so
+    // a malformed path/params is always the 400 that says so, never a 409.
+    if (RUN_LOCK.busy) {
+      return sendJson(res, 409, { errors: [structuredError({ code: 'E_RUN_IN_PROGRESS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'another canvas run is in progress; wait for it to finish' } })] });
+    }
     RUN_LOCK.busy = true;
     try {
       const result = await runLinear({ rootDir, flowPath: flowAbs, params, fake: 'ok' });
