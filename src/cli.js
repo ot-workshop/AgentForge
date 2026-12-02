@@ -5,7 +5,7 @@ import { readEvents } from './eventlog.js';
 import { replayJsonl, snapshot } from './project.js';
 import { runLinear, runRerun, writeAbortRequest, writeAccept } from './run.js';
 import { createServer } from './serve.js';
-import { validateFlow, validateP0, loadYamlFile } from './validate.js';
+import { validateFlow, validateP0, loadYamlFile, applyStrictStart, strictStartFrom } from './validate.js';
 import { appendEvents } from './append.js';
 import { checkRefs } from './refs.js';
 import { isStructuredError, structuredError } from './errors.js';
@@ -32,7 +32,7 @@ const USAGE = `forge <command> [options]
   memory list [--layer L1|L2] [--scope …]    项目记忆的文件清单（id/层/作用域/时间/首行摘要，无全文）
   memory search <query> [--k <n>]            按同样的打分检索（默认前 5 条，只打摘要）
   memory show <id>                          一条记忆的全文（frontmatter + 正文）
-  validate <flow.yaml> [--json]          块按 FORGE_ROOT，否则流程文件所在仓库
+  validate <flow.yaml> [--json] [--strict-start]  块按 FORGE_ROOT，否则流程文件所在仓库
   run --run <run_id> --flow <path> [--stage-timeout <s>] [--runtime design] [--runtime-bin <path>]
                                              [--max-runtime-calls <n>] [--param k=v ...]
                                              （--param：flow 顶层 params 声明的参数，可重复；
@@ -131,6 +131,24 @@ function emitErrors(errors, json) {
 // #43 ②: the flow's start-node warnings, printed before a run so the person who
 // started it sees them (a flow from before #43 keeps its `params`/`triggers` at the
 // top level and has no start node). `validate` already reports the same ones.
+// #43 ②: does the flow this run names lack a start node? One warning line, the same
+// code `validate` reports — printed whatever else the flow declares (员工一号
+// e7f35c67's follow-up: a legacy flow without params must not be silent either).
+function missingStartWarnings(rootDir, flowArg) {
+  try {
+    if (!flowArg || flowArg === true) return [];
+    const file = path.resolve(rootDir, String(flowArg));
+    if (!fs.existsSync(file)) return [];
+    const doc = loadYamlFile(file);
+    if (!doc || Array.isArray(doc) || typeof doc !== 'object') return [];
+    return validateFlow(doc, { file: String(flowArg), p0: false, projectDir: rootDir, strictStart: true })
+      .filter((e) => e.code === 'E_START_REQUIRED')
+      .map((e) => `forge: warn: ${e.code}: ${e.fix?.action ?? 'add a start node'}`);
+  } catch {
+    return [];
+  }
+}
+
 function startWarnings(rootDir, flowArg) {
   try {
     if (!flowArg || flowArg === true) return [];
@@ -357,7 +375,12 @@ export async function main(argv = process.argv.slice(2)) {
           if (!stage || !bin) throw usageError('--agent-bin <stage>=<path>');
           agentBins[stage] = bin;
         }
-        for (const line of startWarnings(root(), opts.flow)) process.stderr.write(line + '\n');
+        // #43 ②: the flow's start-node warning on stderr, for EVERY flow without one
+        // (whether or not it also carries top-level params); with --strict-start the
+        // flow is refused by runLinear instead, as a block.
+        if (!strictStartFrom(opts['strict-start'] === true)) {
+          for (const line of missingStartWarnings(root(), opts.flow)) process.stderr.write(line + '\n');
+        }
         const res = await runLinear({
           rootDir: root(),
           agentBins,
@@ -377,6 +400,9 @@ export async function main(argv = process.argv.slice(2)) {
           // #28: --param k=v (repeatable). Names/types are checked against the
           // flow's declarations in runLinear, before anything is written.
           params: paramPairs(rawArgv),
+          // #43 ②: `--strict-start` (or FORGE_STRICT_START=1) refuses a flow without a
+          // start node instead of warning about it.
+          strictStart: strictStartFrom(opts['strict-start'] === true),
           // #39: `forge run` is a person's start; the scheduler passes its own record.
           trigger: { type: 'manual', at: new Date().toISOString() },
           stageTimeoutS: stageTimeout,
@@ -446,7 +472,11 @@ export async function main(argv = process.argv.slice(2)) {
         // lives in (nearest ancestor with blocks/); `FORGE_ROOT` wins when set,
         // and cwd is the last resort. This keeps `validate` and `run` on the
         // same blocks/ wherever the caller's cwd is.
-        let errors = p0Errors.length ? p0Errors : validateFlow(doc, { file, p0: false, projectDir: flowProjectDir(abs) });
+        const strict = strictStartFrom(opts['strict-start'] === true);
+        let errors = p0Errors.length ? p0Errors : validateFlow(doc, { file, p0: false, projectDir: flowProjectDir(abs), strictStart: strict });
+        // #43 ②: `--strict-start` (or FORGE_STRICT_START=1) refuses a flow with no
+        // start node instead of warning about it.
+        errors = applyStrictStart(errors, strict);
         // The CLI names the file as the caller did, not as an absolute path
         // (the canvas route compares its JSON against this output).
         errors = errors.map((e) => (e.path && String(e.path).startsWith(abs + '#') ? { ...e, path: file + String(e.path).slice(abs.length) } : e));
@@ -506,7 +536,7 @@ export async function main(argv = process.argv.slice(2)) {
       }
       case 'serve': {
         const port = Number(opts.port ?? process.env.FORGE_PORT ?? 8787);
-        const server = createServer({ rootDir: root(), port });
+        const server = createServer({ rootDir: root(), port, strictStart: strictStartFrom(opts['strict-start'] === true) });
         server.listen(port, '127.0.0.1', () => {
           process.stderr.write(`forge serve: http://127.0.0.1:${port}\n`);
         });

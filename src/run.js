@@ -13,7 +13,7 @@ import { sha256Hex } from './chain.js';
 import { structuredError } from './errors.js';
 import { canonicalJson } from './canonical.js';
 import { parseYaml } from './yamlish.js';
-import { backEdgesOfScc, validateFlow, validateP0, EXECUTOR_NAMES } from './validate.js';
+import { backEdgesOfScc, validateFlow, validateP0, EXECUTOR_NAMES, applyStrictStart, strictStartFrom } from './validate.js';
 import { project } from './project.js';
 import { stronglyConnectedIds } from './graph.js';
 import { toolList, submitForEvent } from './tools.js';
@@ -121,7 +121,7 @@ export function bindAgentWith(doc, stage, produced = new Map(), params = {}) {
 }
 
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, agentBins = {}, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null }) {
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, agentBins = {}, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null, strictStart = undefined }) {
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -189,7 +189,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // given) when set, else the nearest directory with `blocks/`.
     if (!all.length) {
       const projectDir = process.env.FORGE_ROOT ? path.resolve(process.env.FORGE_ROOT) : findProjectDir(path.dirname(flowPath), rootDir);
-      all.push(...validateFlow(doc, { file: flowRecord ?? flowPath, p0: false, projectDir }));
+      all.push(...validateFlow(doc, { file: flowRecord ?? flowPath, p0: false, projectDir, strictStart: strictStart === undefined ? strictStartFrom(false) : strictStart === true }));
     }
     // `--accept-flow-change` means "I accept that this flow no longer passes the
     // current shape checks" — and only those: a flow with an unresolved reference, a
@@ -210,7 +210,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // #43 ②: a warning (`severity: 'warn'`, e.g. a flow from before the start
     // node) is reported, never a refusal: `validate` prints it, and the CLI prints
     // the same line on stderr before the run (src/cli.js startWarnings).
-    const blocking = all.filter((e) => (e.severity ?? 'block') !== 'warn');
+    // #43 ②: with strict-start the transition warning is a block; the flow is refused
+    // right here, before any event (the fix names the start node).
+    const strict = strictStart === undefined ? strictStartFrom(false) : strictStart === true;
+    const blocking = applyStrictStart(all, strict).filter((e) => (e.severity ?? 'block') !== 'warn');
     const found = relaxed ? filterRerunErrors(blocking) : blocking;
     if (found.length) return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: found[0] };
   }

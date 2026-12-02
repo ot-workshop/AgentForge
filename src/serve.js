@@ -13,8 +13,9 @@ import { scanBlocks, validateText, readBody, MAX_VALIDATE_BYTES } from './canvas
 import { runLinear } from './run.js';
 import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './triggers.js';
 import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
+import { startNodeOf } from './flow-start.js';
 import { parseYaml } from './yamlish.js';
-import { validateFlow } from './validate.js';
+import { validateFlow, validateP0, applyStrictStart, strictStartFrom } from './validate.js';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const UI_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
@@ -116,7 +117,7 @@ export function pipelineAsyncOpen(snap, events) {
 // execution path) and it is recorded as `run.start.payload.trigger`. The minute a
 // flow last fired is kept in `.forge/schedule/<id>.last`, so a restart neither
 // repeats it nor makes up the minutes it was down for.
-export function startScheduler({ rootDir, now = () => Date.now(), startRun = runLinear, log = () => {} }) {
+export function startScheduler({ rootDir, now = () => Date.now(), startRun = runLinear, log = () => {}, strictStart = false }) {
   const seen = new Set(); // "<flow id>@<minute>" this process already started
   let lastMinute = Math.floor(now() / 60000);
   const busy = new Set();
@@ -138,6 +139,13 @@ export function startScheduler({ rootDir, now = () => Date.now(), startRun = run
       // minute is not recorded as fired: the next minute is tried afresh.
       let doc = null;
       try { doc = parseYaml(fs.readFileSync(path.join(rootDir, st.flow), 'utf8')); } catch { doc = null; }
+      // #43 ②: strict-start — a flow without a start node is not started, the minute
+      // is not recorded as fired, and one line says why.
+      if (strictStart === true && doc && !Array.isArray(doc) && !startNodeOf(doc)) {
+        held.push({ flow: st.flow, reason: 'E_START_REQUIRED' });
+        log(`schedule ${st.flow}: no start node (strict-start); this minute is skipped`);
+        continue;
+      }
       const limit = doc && !Array.isArray(doc) ? flowConcurrency(doc) : 1;
       const flowId = doc && !Array.isArray(doc) ? (doc.id ?? st.flow) : st.flow;
       const holders = flowLockHolders(rootDir, flowId).filter((h) => !h.stale);
@@ -163,7 +171,10 @@ export function startScheduler({ rootDir, now = () => Date.now(), startRun = run
   };
 }
 
-export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined }) {
+export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined }) {
+  // #43 ②: strict-start is its own switch (independent of allowRun): a missing
+  // start node is a block in `/validate`, `POST /run` and the schedule tick.
+  const strict = strictStart === undefined ? strictStartFrom(false) : strictStart === true;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/healthz') {
@@ -243,17 +254,17 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     if (recordsRoute(req, res, url, { rootDir, uiDir })) return;
     // Canvas "run this flow" (#32 step 3): additive, and off unless enabled.
     if (url.pathname === '/run') {
-      return canvasRun(req, res, { rootDir, allowRun });
+      return canvasRun(req, res, { rootDir, allowRun, strictStart: strict });
     }
     // Canvas prototype routes (M2-A). They are additive and last: /healthz,
     // /snapshot and /events above are evaluated exactly as before.
-    if (!canvasRoute(req, res, url, { rootDir, uiDir })) sendJson(res, 404, { error: 'not found' });
+    if (!canvasRoute(req, res, url, { rootDir, uiDir, strictStart: strict })) sendJson(res, 404, { error: 'not found' });
   });
   // #39: a `schedule` trigger is served by the same process, on a one-minute tick
   // (the tick itself is injectable, so a test advances a clock instead of waiting).
   if (scheduler !== false) {
     const opts = scheduler && typeof scheduler === 'object' ? scheduler : {};
-    const tick = startScheduler({ rootDir, ...opts });
+    const tick = startScheduler({ rootDir, ...opts, strictStart: opts.strictStart === undefined ? strict : opts.strictStart });
     const timer = setInterval(() => { tick().catch(() => {}); }, 20000);
     timer.unref?.();
     server.on('close', () => clearInterval(timer));
@@ -401,7 +412,7 @@ export function sampleFlows(rootDir) {
   return out;
 }
 
-function canvasRoute(req, res, url, { rootDir, uiDir }) {
+function canvasRoute(req, res, url, { rootDir, uiDir, strictStart = undefined }) {
   if (url.pathname === '/ui' || url.pathname.startsWith('/ui/')) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       methodNotAllowed(res, ['GET', 'HEAD']);
@@ -455,10 +466,14 @@ function canvasRoute(req, res, url, { rootDir, uiDir }) {
           });
         }
         const file = input.path ?? 'ui-export.yaml';
-        const result = validateText(input.flow, { file, projectDir: rootDir, validate: validateFlow });
-        // Same output shape as `forge validate --json`: nothing when clean,
-        // `{"errors":[…]}` otherwise.
-        sendJson(res, 200, { errors: result.errors.length ? result.errors : [] });
+        // The server's strict-start switch (createServer({strictStart}), else
+        // FORGE_STRICT_START) is handed down to this route.
+        const strict = strictStart === true;
+        const out = validateText(input.flow, { file, projectDir: rootDir, validate: validateFlow, strictStart: strict });
+        // Same output shape as `forge validate --json`: the whole report, warnings
+        // too (#43 ②). The route's status stays 200 — the report carries the
+        // severities, as it always has.
+        sendJson(res, 200, { errors: out.errors });
       })
       .catch((e) => {
         if (aborted) return;
@@ -517,7 +532,7 @@ function isFlowPath(rel) {
 // `flowPath` must be a flow file inside the project; the parameters go through the
 // same resolveParams as `forge run --param`; the run uses the fake executor only —
 // a real model is a CLI decision a person makes (and answers for).
-function canvasRun(req, res, { rootDir, allowRun }) {
+function canvasRun(req, res, { rootDir, allowRun, strictStart = false }) {
   if (!runsAllowed(allowRun)) {
     return sendJson(res, 404, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'POST /run is disabled on this server; start it with allowRun: true or FORGE_ALLOW_RUN=1 (local development only)' } })] });
   }
@@ -537,6 +552,14 @@ function canvasRun(req, res, { rootDir, allowRun }) {
     if (!fs.existsSync(flowAbs)) return bad(400, 'that flow file does not exist', 'POST /run flowPath');
     const params = input.params === undefined ? {} : input.params;
     if (!params || typeof params !== 'object' || Array.isArray(params)) return bad(400, 'params is a map name → value', 'POST /run params');
+    // #43 ②: with strict-start a flow without a start node is an invalid INPUT (400),
+    // not a conflict — checked before the locks, like every other shape problem.
+    if (strictStart === true) {
+      let sdoc = null;
+      try { sdoc = parseYaml(fs.readFileSync(flowAbs, 'utf8'), flowAbs); } catch { sdoc = null; }
+      const startErrs = sdoc && !Array.isArray(sdoc) ? validateFlow(sdoc, { file: rel.split(path.sep).join('/'), p0: false, projectDir: rootDir, strictStart: true }).filter((e) => e.code === 'E_START_REQUIRED') : [];
+      if (startErrs.length) return sendJson(res, 400, { errors: startErrs });
+    }
     // #42: the concurrency guard is asked only once the request itself is sound, so
     // a malformed path/params is always the 400 that says so, never a 409.
     if (RUN_LOCK.busy) {

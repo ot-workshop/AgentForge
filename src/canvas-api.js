@@ -10,10 +10,15 @@ import { structuredError } from './errors.js';
 
 // `validate` is the same function the CLI runs for `forge validate`; it is
 // passed in so the UI and the CLI cannot drift apart.
-export function validateCanonical(doc, file, projectDir, validate) {
+export function validateCanonical(doc, file, projectDir, validate, { strictStart = false } = {}) {
   const p0Errors = validateP0(doc, { file });
-  const errors = p0Errors.length ? p0Errors : validateFlow(doc, { file, p0: false, projectDir });
+  // #43 ②: the page's report carries the server's strict-start switch, so it says
+  // exactly what `forge validate --strict-start` says.
+  const errors = p0Errors.length ? p0Errors : validateFlow(doc, { file, p0: false, projectDir, strictStart: strictStart === true });
   const block = errors.filter((e) => e.severity === 'block');
+  // #43 ②: the page keeps answering 200 with the whole report whatever its
+  // severities (that is what this route always did, and what the CLI comparison
+  // reads); the strict switch only changes what the report SAYS.
   return { errors, exitCode: block.length ? 1 : 0 };
 }
 
@@ -60,7 +65,7 @@ export function scanBlocks(projectDir) {
 // the project directory (staff #8, deploy constraint).
 // `file` is display-only: it goes into the error objects, never into the
 // filesystem path (the temp file always uses a fixed random name).
-export function validateText(text, { file, projectDir, validate }) {
+export function validateText(text, { file, projectDir, validate, strictStart = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-ui-'));
   try {
     const abs = path.join(dir, 'flow.yaml');
@@ -75,7 +80,7 @@ export function validateText(text, { file, projectDir, validate }) {
         ],
       };
     }
-    return validateCanonical(doc, file, projectDir, validate);
+    return validateCanonical(doc, file, projectDir, validate, { strictStart });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
