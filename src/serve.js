@@ -366,7 +366,7 @@ function recordsRoute(req, res, url, { rootDir, uiDir }) {
 
 // `/ui/…` serves exactly these files; `canvas-live.js` is the pure progress module the
 // canvas page imports (#流水线:#17).
-const uiPaths = new Set(['/', '/index.html', '/canvas.html', '/canvas.js', '/canvas.css', '/canvas-live.js', '/flow-yaml.js', '/canvas-form.js', '/canvas-panel.js', '/flow-schema.js', '/blocks.json', '/samples.json']);
+const uiPaths = new Set(['/', '/index.html', '/canvas.html', '/canvas.js', '/canvas.css', '/canvas-live.js', '/canvas-layout.js', '/flow-yaml.js', '/canvas-form.js', '/canvas-panel.js', '/flow-schema.js', '/blocks.json', '/samples.json']);
 
 function canvasRoute(req, res, url, { rootDir, uiDir }) {
   if (url.pathname === '/ui' || url.pathname.startsWith('/ui/')) {

@@ -3,13 +3,15 @@
 // orchestrator; validation goes through the repository's own validator
 // (`forge serve` -> POST /validate, or `./bin/forge.js validate <file>`).
 import { emptyFlow, parseFlow, exportFlow, semantics } from './flow-yaml.js';
+import { NODE_W, NODE_H, layout as layoutFlow, routeEdges } from './canvas-layout.js';
 // Pure progress rules (no DOM): tested by node --test in test/canvas-live.test.js.
 import { pickRun, cellForNode, statusClass, endLine, failureNote, mergeEvents, roundLines } from './canvas-live.js';
 // #32 step 2: the node panel is built from the catalog's form model.
 import { panelSpec, paramsObject, undeclaredRefs } from './canvas-panel.js';
 
-const NODE_W = 190;
-const NODE_H = 60;
+// Node size and the default placement live in the pure layout module (#42 ③) so a
+// test can assert the drawing without a browser.
+
 
 const el = (id) => document.getElementById(id);
 const canvas = el('canvas');
@@ -121,35 +123,10 @@ function nodeBox(id) {
 }
 
 function autoLayout() {
-  // Suggested placement only (stored as `ui:` in the export): columns by
-  // longest-path depth, rows within a column.
-  const ids = state.flow.nodes.map((n) => n.id);
-  const indeg = new Map(ids.map((id) => [id, 0]));
-  const succ = new Map(ids.map((id) => [id, []]));
-  for (const e of state.flow.edges) {
-    if (!indeg.has(e.to) || !indeg.has(e.from)) continue;
-    indeg.set(e.to, indeg.get(e.to) + 1);
-    succ.get(e.from).push(e.to);
-  }
-  const depth = new Map(ids.map((id) => [id, 0]));
-  const seen = new Set();
-  const walk = (id) => {
-    if (seen.has(id)) return;
-    seen.add(id);
-    for (const t of succ.get(id)) {
-      depth.set(t, Math.max(depth.get(t), depth.get(id) + 1));
-      walk(t);
-    }
-  };
-  for (const id of ids) if (indeg.get(id) === 0) walk(id);
-  const cols = new Map();
-  for (const id of ids) {
-    const d = Math.min(depth.get(id) ?? 0, 8);
-    const col = cols.get(d) ?? [];
-    col.push(id);
-    cols.set(d, col);
-  }
-  for (const [d, col] of cols) col.forEach((id, i) => place(id, 30 + d * 250, 40 + i * 110));
+  // #42 ③: the view's default placement — one row per depth from the entry, straight
+  // down the page. Positions stay in memory; nothing writes them into YAML (#42 ②).
+  const { pos } = layoutFlow({ nodes: state.flow.nodes, edges: state.flow.edges }, state.flow.entry);
+  for (const n of state.flow.nodes) if (pos[n.id]) n.ui = { x: pos[n.id].x, y: pos[n.id].y };
 }
 
 function place(id, x, y) {
@@ -384,44 +361,51 @@ function startDrag(e, id, node) {
   window.addEventListener('pointerup', up);
 }
 
-function edgePath(a, b) {
-  const ax = a.x + a.w;
-  const ay = a.y + a.h / 2;
-  const bx = b.x;
-  const by = b.y + b.h / 2;
-  const dx = Math.max(40, Math.abs(bx - ax) / 2);
-  let d;
-  if (bx >= ax) d = `M${ax},${ay} C${ax + dx},${ay} ${bx - dx},${by} ${bx},${by}`;
-  else {
-    // backward edge: route below the boxes
-    const dip = Math.max(a.y, b.y) + a.h + 40;
-    d = `M${ax},${ay} C${ax + 50},${dip} ${bx - 50},${dip} ${bx},${by}`;
-  }
-  return { d, mx: (ax + bx) / 2, my: (ay + by) / 2 };
+// #42 ③: edges are straight segments from ui/canvas-layout.js — a forward edge is one
+// line from one box's bottom edge to the next box's top edge, a back edge is the
+// dashed route below and around the boxes it returns past. The route is computed once
+// per render from the current positions, so dragging a node redraws it.
+function edgeRoutes() {
+  const pos = {};
+  for (const n of state.flow.nodes) pos[n.id] = { x: n.ui.x, y: n.ui.y };
+  return routeEdges({ edges: state.flow.edges }, pos);
 }
 
 function renderEdges() {
   for (const g of [...svg.querySelectorAll('g.edge')]) g.remove();
+  const routed = edgeRoutes();
   state.flow.edges.forEach((e, idx) => {
-    const a = nodeBox(e.from);
-    const b = nodeBox(e.to);
-    if (!a || !b) return;
-    const { d, mx, my } = edgePath(a, b);
+    const segs = routed.segs[idx] ?? [];
+    if (!segs.length) return;
+    const isBack = routed.back[idx] === true;
+    const selected = state.sel?.kind === 'edge' && state.sel.index === idx;
     const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     g.classList.add('edge');
-    const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    hit.setAttribute('d', d);
-    hit.setAttribute('class', 'hit');
-    hit.addEventListener('pointerdown', (ev) => {
-      ev.stopPropagation();
-      state.sel = { kind: 'edge', index: idx };
-      render();
+    if (isBack) g.classList.add('back');
+    const { mx, my } = segs[Math.floor((segs.length - 1) / 2)];
+    const paths = segs.map((seg, k) => {
+      const d = `M${seg.x1},${seg.y1} L${seg.x2},${seg.y2}`;
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      line.setAttribute('d', d);
+      line.setAttribute('class', `line${selected ? ' sel' : ''}${isBack ? ' back' : ''}`);
+      // one arrow, at the end of the route
+      if (k === segs.length - 1) line.setAttribute('marker-end', `url(#${selected ? 'arrow-sel' : 'arrow'})`);
+      if (k === 0) {
+        // the hit area spans the whole route: the first segment carries it, the rest
+        // are drawn on top
+        const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        hit.setAttribute('d', segs.map((s) => `M${s.x1},${s.y1} L${s.x2},${s.y2}`).join(' '));
+        hit.setAttribute('class', 'hit');
+        hit.addEventListener('pointerdown', (ev) => {
+          ev.stopPropagation();
+          state.sel = { kind: 'edge', index: idx };
+          render();
+        });
+        g.append(hit);
+      }
+      return line;
     });
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    line.setAttribute('d', d);
-    line.setAttribute('class', `line${state.sel?.kind === 'edge' && state.sel.index === idx ? ' sel' : ''}`);
-    line.setAttribute('marker-end', `url(#${state.sel?.kind === 'edge' && state.sel.index === idx ? 'arrow-sel' : 'arrow'})`);
-    g.append(hit, line);
+    g.append(...paths);
     if (e.on && typeof e.on === 'object') {
       const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
       t.setAttribute('x', String(mx));
@@ -436,7 +420,7 @@ function renderEdges() {
     const a = nodeBox(state.linking.from);
     if (a) {
       const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      line.setAttribute('d', `M${a.x + a.w},${a.y + a.h / 2} L${state.linking.x},${state.linking.y}`);
+      line.setAttribute('d', `M${a.x + a.w / 2},${a.y + a.h} L${state.linking.x},${state.linking.y}`);
       line.setAttribute('stroke', '#b45309');
       line.setAttribute('stroke-dasharray', '4 3');
       line.setAttribute('fill', 'none');
