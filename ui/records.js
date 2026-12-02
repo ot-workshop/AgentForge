@@ -3,7 +3,7 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine } from './records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine } from './records-live.js';
 
 const page = (() => {
   const $ = (id) => document.getElementById(id);
@@ -110,11 +110,12 @@ const page = (() => {
         return `<span class="seq" title="${esc(text)}">#${esc(ev.seq)}</span> <span class="raw">${esc(digest(ev.payload))}</span> ${details(JSON.stringify(ev.payload ?? {}, null, 2))}`;
       };
       const badge = stepBadge(c, end);
+      const reused = reusedBadge(end);
       const tools = toolRow(c, end);
       const facts = stageFacts(c, start, end);
       const tr = document.createElement('tr');
       tr.innerHTML = `<td>${esc(c.stage)}</td><td>@${esc(c.iteration)}</td>` +
-        `<td class="status-${esc(badge.cls)}" title="${esc(badge.detail ?? '')}">${esc(badge.label)}</td>` +
+        `<td class="status-${esc(badge.cls)}" title="${esc(badge.detail ?? '')}">${esc(badge.label)}${reused ? ` <small class="reused" title="${esc(reused.detail)}">· ${esc(reused.label)}</small>` : ''}</td>` +
         `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>` +
         `<td>${io(start)}</td><td>${io(end)}</td>`;
       tbody.appendChild(tr);
@@ -289,7 +290,7 @@ const page = (() => {
     const end = [...state.events.values()].find((e) => e.type === 'run.end');
     const t = endText(end, [...state.events.values()]);
     $('detail-state').textContent = end ? `${t.label}${t.code ? ` · ${t.code}` : ''}` : '进行中（实时更新）';
-    $('detail-why').textContent = [runParamsLine([...state.events.values()]), end && t.detail ? `依据：${t.detail}` : ''].filter(Boolean).join(' · ');
+    $('detail-why').textContent = [reusedLine(end), runParamsLine([...state.events.values()]), end && t.detail ? `依据：${t.detail}` : ''].filter(Boolean).join(' · ');
     if (!end) connectLive(runId);
   }
 

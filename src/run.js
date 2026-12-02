@@ -21,6 +21,7 @@ import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 import { resolveParams, expandParams } from './params.js';
 import { buildRuntimePrompt } from './runtime/prefix.js';
 import { writeMemories, recall, readableBy, groupOf } from './memory.js';
+import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
 
@@ -379,6 +380,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     const ctxChain = new Map();
     // #29: what each plain node (script) has produced so far in this run.
     const ctxValues = new Map();
+    // #40: every reused step of this run, for the run.end summary.
+    const reuses = [];
     // #30: what each `call` node has produced so far (node id → outputs).
     const callValues = new Map();
     const FIN_DONE = new Set();
@@ -478,7 +481,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       // ids ride the context file so the node can say which ones it used.
       const stageGroup = groupOf(rootDir, doc, stage);
       const recalled = recall({ rootDir, stage, query: `${stage} ${String(nodeDef.with?.request ?? '')}`, readable: (n, st) => readableBy(n, st, stageGroup) });
-      const ctx = { runId: id, stage, iteration, prevArtifacts, memory: recalled.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope, body: m.body })) };
+      // #40: a `cache: reuse` step's context names what it is about rather than which
+      // run it is in, so two identical runs hash the same; every other step keeps the
+      // run id as before.
+      const ctx = { ...(reuseEnabled(nodeDef) ? {} : { runId: id }), stage, iteration, prevArtifacts, memory: recalled.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope, body: m.body })) };
       // Credential objects: the one node's refs -> its env. A missing name stops
       // the run BEFORE this stage starts: no stage.start, no node process
       // (员工一号 7d5e5805). Resolved ahead of the context file so a refused node
@@ -497,6 +503,33 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         return { exitCode: 1, runId: id, error };
       }
       const contextSha = writeContext(runDir, stage, iteration, ctx);
+      // #40: a node that declares `cache: reuse` asks whether an earlier step in
+      // this project did exactly this work (same content, executor, prompt version,
+      // inputs, params and credentials). A hit writes the same shape of stage.end
+      // with `reused`, skips the wake-up, and hands the earlier outputs on so a
+      // downstream node sees them like any other step's.
+      if (reuseEnabled(nodeDef)) {
+        const hit = findReusable({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: creds.env, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) });
+        if (hit) {
+          const payload = reusedPayload({ candidate: hit.candidate, submit: hit.submit });
+          payload.fingerprint = hit.fingerprint;
+          reuses.push(payload.reused);
+          writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload: { ...payload, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS) } });
+          const outs = payload.submit?.outputs;
+          ctxValues.set(`${stage}@${iteration}`, new Map(outs && typeof outs === 'object' ? Object.entries(outs) : []));
+          const takenReuse = pickEdge(graph.out.get(stage) ?? [], 'ok', payload.submit?.status);
+          if (!takenReuse) {
+            const next = graph.linear ? graph.nodes[graph.nodes.indexOf(stage) + 1] : null;
+            if (next == null) break;
+            pending = null;
+            cursor = next;
+            continue;
+          }
+          pending = takenReuse.raw;
+          cursor = takenReuse.edge.to;
+          continue;
+        }
+      }
       // The stage's own entry count is written in the TWO places the reader looks at,
       // and never in `payload` (#流水线:#18): a resumed start can carry a number that is
       // not its ordinal (a failed cell reruns as its own number), so a reader that
@@ -575,7 +608,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
             type: 'stage.end',
             // §3: a stage stopped by a person says who and why on its own stage.end,
             // the same shape an agent node's abort has.
-            payload: { status: pjudged.status, submit: pres.submit, tools: [], ...(pjudged.error ? { error: pjudged.error } : {}), ...(pres.aborted ? { stoppedBy: { name: String(pres.aborted.name), at: pres.aborted.at ?? null }, reason: pres.aborted.reason ?? '' } : {}), ...(willRetry ? { retry: { attempt: attempt + 1, of: retries, next: attempt + 2 } } : {}) },
+            payload: { status: pjudged.status, submit: pres.submit, tools: [], ...(pjudged.error ? { error: pjudged.error } : {}), ...(pres.aborted ? { stoppedBy: { name: String(pres.aborted.name), at: pres.aborted.at ?? null }, reason: pres.aborted.reason ?? '' } : {}), ...(willRetry ? { retry: { attempt: attempt + 1, of: retries, next: attempt + 2 } } : {}), ...(reuseEnabled(nodeDef) && !willRetry ? { fingerprint: fingerprint(stepParts({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: creds.env, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) })) } : {}) },
           });
           if (!willRetry) break;
           // Every retry opens its own stage.start (the first attempt's was written
@@ -718,6 +751,9 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       // are written (the ref `cred://<name>` is what stays).
       const scrubSubmit = (x) => redactValues(x, credentialValues);
       const judged = judgeSubmit({ res, checksWritten, id, stage, flowRecord });
+      // #40: record this step's fingerprint so a later run can ask about it.
+      let reuseFp = null;
+      if (reuseEnabled(nodeDef)) reuseFp = fingerprint(stepParts({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: creds.env, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) }));
       // #35: a node's Submit may carry `memory_writes` (L1/L2). They become notes
       const memWritten = res.submit ? writeMemories({ rootDir, doc, stage, runId: id, iteration, writes: res.submit.memory_writes, clean: scrubSubmit }) : [];
       if (res && typeof res === 'object' && res.submit && typeof res.submit === 'object') res.submit = scrubSubmit(res.submit);
@@ -730,7 +766,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         iteration,
         actor: { kind: 'orchestrator', name: 'forge' },
         type: 'stage.end',
-        payload: { status: judged.status, submit: submitForEvent(res.submit), tools: toolList(res.submit), memory: { read: recalled.map((m) => m.id), written: memWritten.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope })) }, ...(judged.error ? { error: judged.error } : {}) },
+        payload: { status: judged.status, submit: submitForEvent(res.submit), tools: toolList(res.submit), ...(reuseFp ? { fingerprint: reuseFp } : {}), memory: { read: recalled.map((m) => m.id), written: memWritten.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope })) }, ...(judged.error ? { error: judged.error } : {}) },
       });
       // Node lifecycle §4: a node that returned but left live processes in its
       // group did not exit cleanly. Warn only; rc and the stage result stand.
@@ -826,7 +862,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     }
     writeWarnIfHalf(writer, runDir, id, null);
     const __ = await maybeFinally();
-    writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'ok', ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
+    writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'ok', ...(__.errors.length ? { finallyErrors: __.errors } : {}), ...reuseSummary(reuses) } });
     writer.sync();
     writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'ok', runStartedAt: runStart.ts, drift: driftAccepted });
     return { exitCode: 0, runId: id };
@@ -2197,4 +2233,74 @@ async function runPlainNode({ node, kind, rootDir, runDir, stage, iteration, wit
       resolve({ status: 'ok', error: null, submit, paths: Object.keys(read.values).map((k) => `.forge/runs/${path.basename(runDir)}/node/${stage}@${iteration}/${k}.json`) });
     });
   });
+}
+
+// ---- step fingerprints and reuse (#流水线:#40) ------------------------------
+// What a step's identity is made of: the node's kind and the content that defines
+// it, the executor/model and prompt prefix version it would start, the context file
+// (inputs + recalled notes), the flow params it can read, and the credential names
+// with hashes of their values. `prompts/<executor>.md` is hashed so a prompt edit
+// alone makes every earlier step ineligible.
+function stepParts({ rootDir, doc, node, flowRecord, nodeWith, contextSha, params, credentials, stageTimeoutS }) {
+  const kind = isPlainNode(node) ? node.type : node?.type === 'call' ? 'call' : node?.type === 'pipeline' ? 'pipeline' : 'agent';
+  let content = null;
+  const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(node?.uses ?? ''));
+  if (kind === 'agent' && m) {
+    const f = path.join(rootDir, 'blocks', m[1], `v${m[2]}.yaml`);
+    content = fs.existsSync(f) ? `block:sha256:${sha256Hex(fs.readFileSync(f))}` : `block:${node.uses}`;
+  } else if (kind === 'script') {
+    // #40: a script node's content is the file it runs, not just the command line;
+    // a `run` that names no file (an inline command) falls back to its text.
+    const argv = String(node.run ?? '').trim().split(/\s+/);
+    const file = argv.map((a) => path.resolve(rootDir, a.replace(/^\$PROJECT[\/]?/, ''))).find((f) => fs.existsSync(f) && fs.statSync(f).isFile());
+    content = `script:${file ? `sha256:${sha256Hex(fs.readFileSync(file))}` : sha256Hex(String(node.run ?? ''))}:${canonicalJson(node.outputs ?? {})}`;
+  }
+  else if (kind === 'judge') content = `judge:${canonicalJson(node.test ?? {})}`;
+  else if (kind === 'call') {
+    const cf = path.join(rootDir, 'connectors', `${node.connector}.yaml`);
+    content = `call:${String(node.connector ?? '')}:${sha256Hex(fs.existsSync(cf) ? fs.readFileSync(cf) : '')}`;
+  } else if (kind === 'pipeline') content = `pipeline:${pipelineRecordPath(node.pipeline, rootDir)}:${pipelineSha(node.pipeline, rootDir)}`;
+  let executor = null;
+  let prompt = null;
+  if (kind === 'agent') {
+    const exec = resolveExecutor(doc, rootDir, node?.id ?? '');
+    try {
+      const p = path.join(rootDir, 'prompts', `${exec.executor}.md`);
+      prompt = fs.existsSync(p) ? sha256Hex(fs.readFileSync(p)) : null;
+    } catch { prompt = null; }
+    executor = { executor: exec.executor, model: exec.model ?? null, prompt };
+  }
+  // The node's own bound inputs are part of the identity: the context file only
+  // names the step and the recalled notes, so two different `with:` values would
+  // otherwise share a context hash.
+  const inputs = nodeWith && typeof nodeWith === 'object' ? canonicalJson(nodeWith) : null;
+  return { kind, content, executor, prompt, inputs: inputs === null ? null : `sha256:${sha256Hex(inputs)}`, contextSha256: contextSha, params, credentials, timeoutS: stageTimeoutS ?? null };
+}
+
+// The candidates: earlier runs of the same flow that ended ok, each stage.end of
+// this stage that carries a fingerprint.
+function reuseCandidates({ rootDir, flowRecord, stage }) {
+  const runsDir = path.join(rootDir, '.forge', 'runs');
+  if (!fs.existsSync(runsDir)) return [];
+  const out = [];
+  for (const rid of fs.readdirSync(runsDir).sort()) {
+    const file = path.join(runsDir, rid, 'events.jsonl');
+    if (!fs.existsSync(file)) continue;
+    let events;
+    try { events = readEvents(file).events; } catch { continue; }
+    if (!events.some((e) => e.type === 'run.end' && e.payload?.status === 'ok')) continue;
+    if (!events.some((e) => e.type === 'run.start' && e.payload?.flow && flowRecord && path.resolve(String(e.payload.flow)) === path.resolve(String(flowRecord)))) continue;
+    for (const e of events) {
+      if (e.type !== 'stage.end' || e.stage !== stage || !e.payload?.fingerprint) continue;
+      out.push(candidateOf({ runId: rid, event: e }));
+    }
+  }
+  return out;
+}
+
+// The earlier step to reuse (its Submit), or null.
+function findReusable({ rootDir, doc, node, flowRecord, nodeWith, contextSha, params, credentials, stageTimeoutS }) {
+  const fp = fingerprint(stepParts({ rootDir, doc, node, flowRecord, nodeWith, contextSha, params, credentials, stageTimeoutS }));
+  const candidate = chooseReuse({ fingerprint: fp, candidates: reuseCandidates({ rootDir, flowRecord, stage: node.id }) });
+  return candidate ? { fingerprint: fp, candidate, submit: candidate.submit } : null;
 }

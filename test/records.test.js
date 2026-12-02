@@ -335,7 +335,7 @@ test('#流水线:#18 记录页列表的 resumedFrom 就是 run.start.payload.res
 });
 
 // ---- #流水线:#22 ④ 页面四色（ui/records-live.js 纯规则） --------------------------------
-import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine } from '../ui/records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine } from '../ui/records-live.js';
 
 test('#22 四色：每步徽标只看 stage.end.payload.status + error.code；超时/中止都是 failed，靠 error.code 分', () => {
   assert.deepEqual(stepBadge({ status: 'pending' }), { label: '等待', cls: 'pending', code: null, detail: 'stage.start 还没有出现' });
@@ -394,7 +394,7 @@ test('#22 四色：/records-live.js 与 records.js 都是 ESM，records.js 从 r
     const page = await get(port, '/records');
     assert.match(page.body, /<script type="module" src="\/records\.js"><\/script>/);
     const js = await get(port, '/records.js');
-    assert.match(js.body, /import \{ stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine \} from '\.\/records-live\.js';/);
+    assert.match(js.body, /import \{ stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine \} from '\.\/records-live\.js';/);
     assert.ok(!/window\.RecordsLive/.test(js.body));
   } finally {
     server.close();
