@@ -23,6 +23,7 @@ import { buildRuntimePrompt } from './runtime/prefix.js';
 import { writeMemories, recall, readableBy, groupOf, loadNotes, markSuperseded } from './memory.js';
 import { memoryHit, hitSubmit, PLAN_OUTPUT, targetHosts } from './memory-hit.js';
 import { isStartNode, startNodeOf, flowConfigOf, startSummary } from './flow-start.js';
+import { acquireFlowLock } from './flow-locks.js';
 import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
@@ -241,6 +242,12 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
   const runDir = path.join(runsDir, id);
   const isNewRun = !fs.existsSync(runDir);
   if (isNewRun) fs.mkdirSync(runDir, { recursive: true });
+  // #43 ②: every run registers itself under its flow (`.forge/flow-locks/<flow>/`),
+  // so the server sees a CLI run and honours the flow's concurrency limit. The CLI
+  // itself is never held back by it — the limit is the server's — so the lock here
+  // is taken for visibility and released with the run.
+  const flowLock = doc && isNewRun ? acquireFlowLock({ rootDir, flowId: doc.id ?? flowRecord ?? id, runId: id, limit: Number.MAX_SAFE_INTEGER }) : null;
+  const flowRunning = flowLock && !flowLock.ok ? flowLock.holders.map((h) => h.run_id) : [];
 
   // Drift check before anything is written to the run: a refused start leaves
   // no event and no repair behind (A7.2). Running this before the writer opens
@@ -364,6 +371,9 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
           : { type: 'manual', at: new Date().toISOString() },
         // #43 ②: the start node's configuration, as a summary (never a goal).
         start: startSummary(doc),
+        // #43 ②: the flow's own concurrency limit is the server's; a CLI run that
+        // started past it says so here rather than hiding it.
+        ...(flowRunning.length ? { flowConcurrency: { limit: flowConfigOf(doc).concurrency, running: flowRunning, bypassedBy: 'cli' } } : {}),
         ...(openedBy ? { goal: String(openedBy.goal), acceptance: String(openedBy.acceptance) } : {}),
         ...(resume ? { resumed_from: resume.resumedFrom } : {}),
         ...(resume && acceptFlowChange ? { flowChange: resume.flowChange } : {}),
@@ -917,6 +927,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'ok', ...(__.errors.length ? { finallyErrors: __.errors } : {}), ...reuseSummary(reuses) } });
     writer.sync();
     writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'ok', runStartedAt: runStart.ts, drift: driftAccepted });
+    // #43 ②: the flow hold is given back with the run (every end path through
+    // `finally` below does the same).
+    flowLock?.release?.();
+
     return { exitCode: 0, runId: id };
   } catch (e) {
     // Node lifecycle §5: the writer refused because the event file changed under it
