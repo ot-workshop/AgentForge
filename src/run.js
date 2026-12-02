@@ -22,6 +22,7 @@ import { resolveParams, expandParams } from './params.js';
 import { buildRuntimePrompt } from './runtime/prefix.js';
 import { writeMemories, recall, readableBy, groupOf, loadNotes, markSuperseded } from './memory.js';
 import { memoryHit, hitSubmit, PLAN_OUTPUT, targetHosts } from './memory-hit.js';
+import { isStartNode, startNodeOf, flowConfigOf, startSummary } from './flow-start.js';
 import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
@@ -151,7 +152,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
   // Flow-level params (#28): resolved before the run dir, the lock or any event, so
   // a bad name / missing required / wrong type / a credential reference in a param
   // leaves nothing behind. `run.start.payload.params` carries only declared names.
-  const paramRes = resolveParams(doc?.params, params);
+  // #43 ②: the flow's configuration lives on its start node; a flow from before
+  // that still keeps `params` (and `triggers`) at the top level.
+  const flowCfg = flowConfigOf(doc);
+  const paramRes = resolveParams(flowCfg.params, params);
   if (paramRes.error) return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: paramRes.error };
   const runParams = paramRes.params;
   // The validator's executor rule, applied the way `run` applies every other rule:
@@ -202,7 +206,11 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       };
     }
     const relaxed = Boolean(resume && (acceptFlowChange || resume.acceptFlowChange));
-    const found = relaxed ? filterRerunErrors(all) : all;
+    // #43 ②: a warning (`severity: 'warn'`, e.g. a flow from before the start
+    // node) is reported, never a refusal: `validate` prints it, and the CLI prints
+    // the same line on stderr before the run (src/cli.js startWarnings).
+    const blocking = all.filter((e) => (e.severity ?? 'block') !== 'warn');
+    const found = relaxed ? filterRerunErrors(blocking) : blocking;
     if (found.length) return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: found[0] };
   }
   // The real runtime may only replace an AGENT node of the flow (#37: any one of
@@ -354,6 +362,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         trigger: trigger && typeof trigger === 'object'
           ? { type: trigger.type ?? 'manual', ...(trigger.cron ? { cron: String(trigger.cron) } : {}), ...(trigger.at ? { at: String(trigger.at) } : {}) }
           : { type: 'manual', at: new Date().toISOString() },
+        // #43 ②: the start node's configuration, as a summary (never a goal).
+        start: startSummary(doc),
         ...(openedBy ? { goal: String(openedBy.goal), acceptance: String(openedBy.acceptance) } : {}),
         ...(resume ? { resumed_from: resume.resumedFrom } : {}),
         ...(resume && acceptFlowChange ? { flowChange: resume.flowChange } : {}),
@@ -373,7 +383,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // the moment it is taken: if the next goto would exceed max, no goto is
     // written and the target is not entered — the run ends right here, after the
     // stage.end of the turn that just finished (第 3 次不写 stage.start/stage.end).
-    const graph = buildGraph(doc, stages);
+    // #43 ②: the start node is configuration, not a stage — the walk begins at its
+    // one outgoing edge. (A flow without one walks as before.)
+    const startId = startNodeOf(doc)?.id ?? null;
+    const graph = buildGraph(doc, stages.filter((id) => id !== startId));
     // A rerun starts at the resume point: prior steps' artifacts come from
     // `run.start.payload.resumed_from.prior` (the original run's own submit), the two
     // counters continue from the original run's events, and the walk begins at the
@@ -411,6 +424,15 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         writer.sync();
         writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'aborted', runStartedAt: runStart.ts, drift: driftAccepted });
         return { exitCode: 1, runId: id, error: abortedError(cursor, id, between) };
+      }
+      if (startId && cursor === startId) {
+        // Enter through the start node's edge without making it a stage: no
+        // stage.start, no stage.end, no iteration of its own.
+        const next = (graph.out.get(startId) ?? [])[0];
+        if (!next) break;
+        pending = null;
+        cursor = next.to;
+        continue;
       }
       const stage = cursor;
       // A resumed start keeps the number `resumePoint` decided (a failed cell reruns
@@ -1227,7 +1249,7 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
   // unknown names) before the child run exists.
   let childDoc = null;
   try { childDoc = parseYaml(fs.readFileSync(childAbs, 'utf8'), childAbs); } catch { return done(structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `${where}.pipeline`, ids: [stage], fix: { action: 'the child flow is valid YAML', pipeline: rec } })); }
-  const wantParams = resolveParams(childDoc?.params, childParams);
+  const wantParams = resolveParams(flowConfigOf(childDoc).params, childParams);
   if (wantParams.error) return done(structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: `${where}.with`, ids: [stage], fix: { action: 'the child flow judges its own params', pipeline: rec, detail: wantParams.error.fix ?? null } }));
   const wait = node.wait ?? 'blocking';
   const args = [path.join(rootDir, 'bin', 'forge.js'), 'run', '--run', childId, '--flow', rec, '--parent', `${parentRun}:${stage}:${iteration}`, ...Object.entries(wantParams.params).flatMap(([k, v]) => ['--param', `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`])];

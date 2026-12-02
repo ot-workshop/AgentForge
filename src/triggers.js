@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseYaml } from './yamlish.js';
+import { flowConfigOf } from './flow-start.js';
 
 export const TRIGGER_TYPES = ['manual', 'schedule', 'webhook'];
 const FIELD_RANGES = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]]; // minute, hour, dom, month, dow
@@ -119,7 +120,9 @@ export function scheduledFlows(rootDir, dir = 'flows') {
       continue;
     }
     if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
-    const triggers = Array.isArray(doc.triggers) ? doc.triggers : [];
+    // #43 ②: triggers live on the flow's start node (or still at the top level).
+    const configured = flowConfigOf(doc).triggers;
+    const triggers = Array.isArray(configured) ? configured : [];
     triggers.forEach((t, i) => {
       if (t?.type === 'schedule' && typeof t.cron === 'string' && parseCron(t.cron).ok) {
         out.push({ id: `${dir}/${name}#${i}`, flow: `${dir}/${name}`, cron: t.cron, params: t.params && typeof t.params === 'object' && !Array.isArray(t.params) ? t.params : {} });

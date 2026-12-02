@@ -1,12 +1,16 @@
 # #36 test flow: `wait` is neither blocking nor async.
 id: sub-parent-bad-wait
 version: 1
-entry: sub
+entry: start
 nodes:
+  - id: start
+    type: start
   - id: sub
     type: pipeline
     pipeline: flows/child.yaml
     wait: later
     with:
       topic: x
-edges: []
+edges:
+  - from: start
+    to: sub

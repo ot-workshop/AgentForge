@@ -16,12 +16,14 @@ const REPO = new URL('..', import.meta.url).pathname;
 
 const PARAM_FLOW = `id: main
 version: 1
-entry: design
-params:
-  target: { type: string, required: true }
-  retries: { type: number, default: 2 }
-  dry: { type: boolean, default: false }
+entry: start
 nodes:
+  - id: start
+    type: start
+    params:
+      target: { type: string, required: true }
+      retries: { type: number, default: 2 }
+      dry: { type: boolean, default: false }
   - id: design
     uses: block:design@1
     with:
@@ -31,6 +33,8 @@ nodes:
   - id: verify
     uses: block:verify@1
 edges:
+  - from: start
+    to: design
   - from: design
     to: build
   - from: build
@@ -74,12 +78,36 @@ test('#28 resolveParams: declared order, defaults, required, types, unknown, cre
 test('#28 validate: declarations are typed, defaults match, templates name declared params, node timeout is positive', () => {
   const run = (body) => validateFlow(parseYamlText(body), { file: 'flows/p.yaml', p0: false, projectDir: REPO }).map((e) => e.code + ':' + e.path);
   assert.deepEqual(run(PARAM_FLOW), []);
-  assert.ok(run(PARAM_FLOW.replace("type: number, default: 2", "type: number, default: 'two'")).some((x) => x.startsWith('E_SCHEMA_INVALID:flows/p.yaml#params.retries.default')));
-  assert.ok(run(PARAM_FLOW.replace('type: string, required: true', 'type: text')).some((x) => x.startsWith('E_SCHEMA_INVALID:flows/p.yaml#params.target.type')));
+  assert.ok(run(PARAM_FLOW.replace("type: number, default: 2", "type: number, default: 'two'")).some((x) => x.startsWith('E_SCHEMA_INVALID:flows/p.yaml#start.params.retries.default')));
+  assert.ok(run(PARAM_FLOW.replace('type: string, required: true', 'type: text')).some((x) => x.startsWith('E_SCHEMA_INVALID:flows/p.yaml#start.params.target.type')));
   assert.ok(run(PARAM_FLOW.replace('{{params.retries}}', '{{params.nope}}')).some((x) => x.startsWith('E_UNKNOWN_REF:flows/p.yaml#design.with.request')));
   assert.ok(run(PARAM_FLOW.replace('{{params.retries}}', '{{params.nope}}')).some((x) => x.includes('refKind') === false));
   assert.ok(run(PARAM_FLOW.replace('  - id: build\n', '  - id: build\n    runtime:\n      timeout_s: 0\n')).some((x) => x.startsWith('E_INVALID_ARGS:flows/p.yaml#build.runtime.timeout_s')));
-  assert.ok(run(PARAM_FLOW.replace('params:\n', 'params: []\n')).length > 0);
+  assert.ok(run(PARAM_FLOW.replace('    params:\n', '    params: []\n')).length > 0);
+  // #43 ②: a flow from before the start node is a warning, not an error
+  const legacy = `id: main
+version: 1
+entry: design
+params:
+  target: { type: string, required: true }
+  retries: { type: number, default: 2 }
+  dry: { type: boolean, default: false }
+nodes:
+  - id: design
+    uses: block:design@1
+    with:
+      request: "plan for {{params.target}} with {{params.retries}} retries"
+  - id: build
+    uses: block:build@1
+  - id: verify
+    uses: block:verify@1
+edges:
+  - from: design
+    to: build
+  - from: build
+    to: verify
+`;
+  assert.deepEqual(validateFlow(parseYamlText(legacy), { file: 'flows/p.yaml', p0: false, projectDir: REPO }).map((e) => [e.code, e.severity]), [['E_START_REQUIRED', 'warn']]);
 });
 
 test('#28 forge run: params reach run.start.payload.params (typed, declared only) and expand in inputs', () => {

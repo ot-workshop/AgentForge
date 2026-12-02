@@ -128,6 +128,24 @@ function emitErrors(errors, json) {
 // Project memory (#流水线:#27): read-only views over .forge/memory (written by
 // #35). `list`/`search` print a one-line摘要 each — never the whole note; `show`
 // prints one note in full. Nothing here writes: the files are the truth.
+// #43 ②: the flow's start-node warnings, printed before a run so the person who
+// started it sees them (a flow from before #43 keeps its `params`/`triggers` at the
+// top level and has no start node). `validate` already reports the same ones.
+function startWarnings(rootDir, flowArg) {
+  try {
+    if (!flowArg || flowArg === true) return [];
+    const file = path.resolve(rootDir, String(flowArg));
+    if (!fs.existsSync(file)) return [];
+    const doc = loadYamlFile(file);
+    if (!doc || Array.isArray(doc) || typeof doc !== 'object') return [];
+    return validateFlow(doc, { file: String(flowArg), p0: false, projectDir: rootDir })
+      .filter((e) => e.code === 'E_START_REQUIRED')
+      .map((e) => `forge: warn: ${e.code}: ${e.fix?.action ?? 'add a start node'}`);
+  } catch {
+    return [];
+  }
+}
+
 async function memoryCommand(opts, json) {
   const Mem = await import('./memory.js');
   const action = opts._[0] ?? null;
@@ -339,6 +357,7 @@ export async function main(argv = process.argv.slice(2)) {
           if (!stage || !bin) throw usageError('--agent-bin <stage>=<path>');
           agentBins[stage] = bin;
         }
+        for (const line of startWarnings(root(), opts.flow)) process.stderr.write(line + '\n');
         const res = await runLinear({
           rootDir: root(),
           agentBins,

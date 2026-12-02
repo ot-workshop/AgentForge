@@ -1,9 +1,13 @@
 # #36 test flow: the child flow is not there.
 id: sub-parent-missing
 version: 1
-entry: sub
+entry: start
 nodes:
+  - id: start
+    type: start
   - id: sub
     type: pipeline
     pipeline: flows/nope.yaml
-edges: []
+edges:
+  - from: start
+    to: sub

@@ -7,8 +7,10 @@
 # build -> verify edge stays as the way into the loop.
 id: bugfix
 version: 1
-entry: design
+entry: start
 nodes:
+  - id: start
+    type: start
   - id: design
     uses: block:design@1
     with:
@@ -20,6 +22,8 @@ nodes:
   - id: ops
     uses: block:ops@1
 edges:
+  - from: start
+    to: design
   - from: design
     to: build
   - from: build

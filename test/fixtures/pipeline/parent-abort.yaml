@@ -2,9 +2,13 @@
 # person aborts the parent while it waits, and the abort cascades to the child.
 id: sub-parent-abort
 version: 1
-entry: sub
+entry: start
 nodes:
+  - id: start
+    type: start
   - id: sub
     type: pipeline
     pipeline: flows/child-slow.yaml
-edges: []
+edges:
+  - from: start
+    to: sub
