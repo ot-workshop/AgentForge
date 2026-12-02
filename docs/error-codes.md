@@ -198,6 +198,15 @@ The canvas run route (#32 step 3, **off by default**):
   outside `flows/*.yaml` and `examples/*/flows/*.yaml`, #42) is `400` with the same
   codes `forge run --param` emits, and no run directory is created.
 
+`--strict-start` (#43 ②): the transition period's `E_START_REQUIRED` warning (a
+flow without a `type: start` node) becomes a block — same code, same path, same
+fix, only `severity` moves. On: `forge validate --strict-start`, `forge run
+--strict-start`, `forge serve --strict-start`, or `FORGE_STRICT_START=1` (also
+honoured by `createServer({strictStart})`). With it `POST /run` answers `400` with
+that error for a flow without a start node, `/validate` reports it as a block (the
+route's status stays 200), and the schedule tick skips the flow without recording
+the minute. Without the switch nothing changes.
+
 The flow's concurrency limit (#43 ②, the start node's `concurrency`, default 1):
 
 - `POST /run` answers `409` with `E_FLOW_CONCURRENCY` when this many runs of the same

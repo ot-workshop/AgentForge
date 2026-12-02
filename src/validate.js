@@ -44,6 +44,20 @@ export function loadYamlFile(file) {
   }
 }
 
+// #43 ②: `--strict-start` / `FORGE_STRICT_START=1` turns the transition period's
+// `E_START_REQUIRED` warning into the block it will always be: a flow without a
+// start node is refused with the same code, path and fix — only its severity moves.
+// Every reader of a flow (validate, run, serve, the canvas route) goes through this
+// so one switch means the same thing everywhere.
+export function strictStartFrom(flag = false, env = process.env) {
+  return flag === true || env?.FORGE_STRICT_START === '1';
+}
+export function applyStrictStart(errors, strict = false) {
+  if (!strict) return errors;
+  return (Array.isArray(errors) ? errors : []).map((e) => (e && e.code === 'E_START_REQUIRED' ? { ...e, severity: 'block' } : e));
+}
+
+
 // A flow may be a plain list of stage names (linear sample) or a FlowGraph.
 //   projectDir -- the ONE project directory every file-reading rule uses
 //                 (`blocks/`, `agents/`, `checks/`). When the caller gives it, it
@@ -213,7 +227,11 @@ function listRoleIds(projectRoot) {
   return fs.readdirSync(dir).filter((f) => f.endsWith('.yaml')).map((f) => f.slice(0, -5)).sort();
 }
 
-export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = null } = {}) {
+export function validateFlow(flow, opts = {}) {
+  const { file = '<flow>', p0 = true, projectDir = null, strictStart = false } = opts;
+  // #43 ②: `strictStart` reports a missing start node as a block (see the start-node
+  // rules below); it never changes any other rule.
+  const strict = strictStart === true;
   if (flow == null) return [code('E_SCHEMA_INVALID', { locatable: false, path: file, fix: { action: 'fix-syntax', detail: 'empty document' } })];
   const errors = [];
   if (Array.isArray(flow)) {
@@ -286,10 +304,11 @@ export function validateFlow(flow, { file = '<flow>', p0 = true, projectDir = nu
     }
     if (flow.params !== undefined) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#params`, fix: { action: 'params-moved: the flow\'s params are declared on the start node now', field: 'params' } }));
     if (flow.triggers !== undefined) errors.push(code('E_SCHEMA_INVALID', { locatable: false, path: `${file}#triggers`, fix: { action: 'triggers-moved: the flow\'s triggers are declared on the start node now', field: 'triggers' } }));
-  } else if (flow.params !== undefined || flow.triggers !== undefined || flow.entry === START_ID) {
-    // Transition (员工一号 8eb0da43): a flow from before #43 keeps running — but it
-    // is a warning, on `validate` and on `run`'s stderr, never hidden.
-    errors.push(code('E_START_REQUIRED', { severity: 'warn', locatable: false, path: file, fix: { action: 'add a start node: `- id: start, type: start` carrying params/triggers/concurrency', field: 'start' } }));
+  } else if (flow.params !== undefined || flow.triggers !== undefined || flow.entry === START_ID || strict) {
+    // `strict` (the caller's `--strict-start` switch, threaded through validateFlow's
+    // options) refuses EVERY flow without a start node; the transition period warns
+    // about the ones that used to carry a flow-level config, and keeps running.
+    errors.push(code('E_START_REQUIRED', { severity: strict ? 'block' : 'warn', locatable: false, path: file, fix: { action: 'add a start node: `- id: start, type: start` carrying params/triggers/concurrency', field: 'start' } }));
   }
   // A stale `{{params.x}}` override on a start node is not a stage: its inputs are
   // the configuration, so a `with:` there is already refused as executable above.
