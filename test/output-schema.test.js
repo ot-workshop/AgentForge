@@ -97,7 +97,9 @@ test('#46 analyze: the plan schema is generated from the block and its schema.js
   assert.ok(c.contract.some((x) => /host is allowed_host/.test(x)));
   assert.equal(c.discriminator.field, 'kind');
   const text = schemaPrompt(c);
-  assert.match(text, /LAST line exactly one JSON object/);
+  assert.match(text, /Its LAST line is exactly one JSON object with no prose/);
+  assert.match(text, /came on stdin or as\nan argument/, 'the contract names stdin as where the instruction came from');
+  assert.match(text, /putting it only in a file does not count/, 'a file-only product line does not count');
   assert.match(text, /"outputs": <an object that fits the schema below>/);
   assert.ok(text.includes(JSON.stringify(c.schema)), 'the exact schema is in the prompt text');
   assert.match(text, /rules: the field "kind" decides the others/);
@@ -129,6 +131,8 @@ test('#46 the prompt carries the schema in $OUTPUT_SCHEMA, after the fixed prefi
     const p = buildRuntimePrompt({ rootDir: ROOT, executor: ex, task });
     assert.ok(p.includes('outputs schema:') && p.includes('"kind"'), `${ex} gets the same schema`);
     assert.ok(p.startsWith(fixedPrefix(ROOT, ex)), `${ex}: the prefix is unchanged`);
+    assert.match(p, /\(none\)/, `${ex}: a node with no outputs is told so`);
+    assert.match(p, /putting it only in a file/, `${ex}: the contract says the line is in the answer, not only in a file`);
   }
 });
 
@@ -173,4 +177,31 @@ test('#46 a real-runtime reply whose product line does not fit fails E_RUNTIME_N
   const okEnd = readEvents(path.join(root, '.forge', 'runs', 'ok', 'events.jsonl')).events.find((e) => e.type === 'stage.end');
   assert.equal(okEnd.payload.status, 'ok');
   assert.deepEqual(okEnd.payload.submit.outputs.plan.kind, 'ok:feed');
+});
+
+// #48: 员工一号's real-model digest (3a7bfd89) wrote a fine Markdown report to its file
+// and never attached the {"outputs": …} line — the prompt must say the line belongs to
+// the answer, and a reply without it must fail saying so (not leave a puzzle).
+test('#48 a reply that only writes a file and drops the product line fails naming the missing line; the prompt says the line is in the answer', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-schema-file-'));
+  for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) {
+    fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
+  }
+  const flow = fs.readFileSync(path.join(ROOT, 'examples/web-digest/flows/web-digest.yaml'), 'utf8');
+  fs.mkdirSync(path.join(root, 'flows'), { recursive: true });
+  const head = flow.slice(0, flow.indexOf('\n  - id: check'));
+  fs.writeFileSync(path.join(root, 'flows', 'analyze.yaml'), `${head.trimEnd()}\nedges:\n  - from: start\n    to: analyze\n`);
+  // answers in prose on stdout, writes plan.md and report.md, never the JSON line
+  const bin = path.join(root, 'file-only.cjs');
+  fs.writeFileSync(bin, `#!/usr/bin/env node\nprocess.argv[2] === '--version' && (console.log('fake 1.0'), process.exit(0));\nconst fs = require('fs');\nlet input = '';\nprocess.stdin.on('data', (c) => (input += c));\nprocess.stdin.on('end', () => {\n  fs.writeFileSync(process.env.FAKE_PROMPT_COPY, input); // the prompt the orchestrator sent\n  fs.writeFileSync('plan.md', '# 今日日报\\n- alpha\\n- beta\\n');\n  fs.writeFileSync('report.md', 'digest written to plan.md\\n');\n  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: '写好了，见 plan.md。' } }) + String.fromCharCode(10));\n});\n`, { mode: 0o755 });
+  const promptCopy = path.join(root, 'prompt-sent.txt');
+  const r = spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--run', 'onlyfile', '--flow', 'flows/analyze.yaml', '--runtime', 'analyze', '--runtime-bin', bin], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FAKE_PROMPT_COPY: promptCopy }, encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const end = readEvents(path.join(root, '.forge', 'runs', 'onlyfile', 'events.jsonl')).events.find((e) => e.type === 'stage.end');
+  assert.equal(end.payload.error.code, 'E_RUNTIME_NO_ARTIFACT');
+  assert.match(end.payload.error.fix.action, /one JSON line \{"outputs"/, 'the refusal says which line is missing');
+  assert.match(end.payload.error.fix.action, /LAST line of your answer|answer/, 'and that it belongs to the answer');
+  // and the prompt the executor got says the same thing
+  const prompt = fs.readFileSync(promptCopy, 'utf8');
+  assert.match(prompt, /putting it only in a file does not count/);
 });

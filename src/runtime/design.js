@@ -156,8 +156,13 @@ export function structuredOutputContract(task) {
 // natural-language rules, so a reply can be written to fit on the first try.
 export function schemaPrompt(contract) {
   if (!contract) return null;
+  // #48: the line is part of the ANSWER (the reply this executor prints back),
+  // not a file — a runtime that is told to work from stdin and write files used to
+  // drop it (digest, 员工一号 3a7bfd89). Say so in both places the model reads.
   const lines = [
-    'Reply with your normal prose, then as the LAST line exactly one JSON object with this shape (no prose on that line):',
+    'Your answer is the text you print back — whether the instruction came on stdin or as',
+    'an argument. Its LAST line is exactly one JSON object with no prose on that line;',
+    'putting it only in a file does not count. Shape of that line:',
     '{"outputs": <an object that fits the schema below>}',
     `outputs schema: ${JSON.stringify(contract.schema)}`,
   ];
@@ -544,7 +549,8 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
         // line, or with one that does not fit the schema, is not a deliverable —
         // however good plan.md is — and the refusal names every wrong field.
         if (!extras.outputs) {
-          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: 'end the reply with one JSON line {"outputs": {...}} carrying this node\'s declared outputs', outputs: contract.schema, detail }));
+          // #48: say where the line goes and that a file does not stand in for it.
+          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: 'the LAST line of your answer must be one JSON line {"outputs": {...}} carrying this node\'s declared outputs; a file that holds them does not count', outputs: contract.schema, detail }));
         }
         const problems = [...missingRequired(contract, extras.outputs), ...validate(contract.schema, extras.outputs, 'outputs')];
         if (problems.length) {
