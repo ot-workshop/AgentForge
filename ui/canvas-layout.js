@@ -98,7 +98,34 @@ export const BACK_GAP = 28;
 // any box: it may be anywhere on the edge but must not enter the box's row. A
 // horizontal move is no move at all, so the test is the intersection of the segment's
 // x-range with each row's boxes.
-export function routeEdges(flow = {}, pos = {}) {
+// `pos` is one box per node id ({x, y, row?, col?}). A caller that only has x/y (the
+// canvas places nodes by dragging) still gets a route: a box whose row is not given
+// shares the row of the box at the same y, or else ranks by y among all boxes. Before
+// this, such a box made every row lookup undefined and every segment `null` —
+// `Infinity` straight into the SVG path (PR #83-era: the canvas never finished
+// loading because of it).
+function withRows(pos) {
+  const rows = new Map(); // y -> row
+  const out = {};
+  for (const [id, p] of Object.entries(pos)) if (p && Number.isInteger(p.row) && !rows.has(p.y)) rows.set(p.y, p.row);
+  if (!rows.size) {
+    const ys = [...new Set(Object.values(pos).filter((p) => p && Number.isFinite(p.y)).map((p) => p.y))].sort((a, b) => a - b);
+    ys.forEach((y, i) => rows.set(y, i));
+  } else {
+    // boxes without a row: the row of the nearest y at or above them, else 0
+    const ys = [...rows.keys()].sort((a, b) => a - b);
+    for (const p of Object.values(pos)) {
+      if (!p || Number.isInteger(p.row)) continue;
+      const near = [...ys].reverse().find((y) => y <= p.y);
+      rows.set(p.y, near === undefined ? 0 : rows.get(near));
+    }
+  }
+  for (const [id, p] of Object.entries(pos)) out[id] = p && Number.isInteger(p.row) ? p : { ...p, row: rows.get(p.y) ?? 0, col: p.col ?? 0 };
+  return out;
+}
+
+export function routeEdges(flow = {}, rawPos = {}) {
+  const pos = withRows(rawPos);
   const back = backEdgeFlags(flow, pos);
   const rows = new Map(); // row → [x1, x2] of its boxes
   const rowY = new Map(); // row → the boxes' top
