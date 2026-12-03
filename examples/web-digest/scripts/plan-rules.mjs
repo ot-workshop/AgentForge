@@ -7,8 +7,9 @@
 //     item_selector?: "<css selector>",   # list_page
 //     fields: ["title","url","heat","time"] }
 //
-// `ok:` 前缀 = 方案完整（judge `check` 判的就是 `includes: ok`）；没有前缀的
-// kind 是 agent 在说「这个站我采不了 / 要人给列表」。
+// `ok:` 前缀只是模型的自我标注（「我觉得这份方案齐了」），**不是判据**（#47）：
+// `check`（check-plan.mjs）与 `fetch` 都用同一个 checkPlan 看结构。没有前缀
+// 不代表方案不行；`needs_login` 才是「这个站我采不了 / 要人给列表」。
 export const PLAN_KINDS = ['feed', 'list_page', 'needs_login'];
 export const PLAN_FIELDS = ['title', 'url', 'heat', 'time'];
 
@@ -62,7 +63,7 @@ export function checkPlan(plan) {
   if (url && isStr(plan.allowed_host) && hostOf(url) !== String(plan.allowed_host).toLowerCase()) {
     problems.push({ field: 'allowed_host', reason: `the url's host ${JSON.stringify(hostOf(url))} is not plan.allowed_host ${JSON.stringify(plan.allowed_host)}` });
   }
-  // `ok:` 前缀与字段结论不一致：不完整的方案不许冒充完整。
+  // `ok:` 前缀与字段结论不一致时再记一条（前缀不参与判定，只是把矛盾说清楚）。
   if (planMarkedOk(plan) && problems.length) problems.push({ field: 'kind', reason: 'a plan marked `ok:` must have every required field' });
   return { ok: problems.length === 0, kind: base, problems };
 }

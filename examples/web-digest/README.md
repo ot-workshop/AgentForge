@@ -4,7 +4,7 @@
 （看站、写摘要），其余全是 `script` / `judge`。换站只改 `params`，节点与连线不动。
 
 ```
-analyze (agent)  →  check (judge)  →  fetch (script)  →  extract (script)
+analyze (agent)  →  check (script)  →  fetch (script)  →  extract (script)
       →  dedup (script)  →  enough (judge)  →  digest (agent)  →  publish (script)
 ```
 
@@ -22,8 +22,13 @@ item_selector?: "<css selector>"       # list_page
 fields: ["title","url","heat","time"]   # 子集
 ```
 
-`ok:` 前缀 = 方案完整；`check`（judge）判 `analyze.plan.kind` 含 `ok`。
-`needs_login` 或缺字段的方案不带 `ok`，停在 `check`，`fetch` 不会被启动。
+`check`（script，`scripts/check-plan.mjs`）用 `plan-rules.mjs` 的 `checkPlan` 判**方案本身**
+是否完整——这就是 `fetch` 用的同一份规则：`kind` 合法、`allowed_host` 是主机名、`fields`
+合法，且按 kind 填齐 `feed_url` / `list_url` + `item_selector`，地址的主机等于
+`allowed_host`。不完整（含 `needs_login`、缺字段、主机对不上）就在 `check` 停下
+（`E_SCRIPT_FAILED`，stderr 逐条写字段与原因），`fetch` 不会被启动。
+`ok:` 前缀（`ok:feed` / `ok:list_page`）仍能读，但**不再是判据**：真模型常常方案完整却忘写
+它（#44 三次里两次），前缀不能拿来当质量门。
 `analyze` 同时写一条 L2 记忆（`reason` = 站点类型），下次同站可以直接用。
 
 ## 抓取（`fetch` / `extract`）
@@ -49,7 +54,7 @@ opencode；测试用 `--agent-bin digest=<假 CLI>` 换成离线假件。
 ## 测试
 
 `node --test examples/web-digest/test/`：假 agent（analyze / digest）+ 本机 `127.0.0.1`
-假站点，不接模型、不出网。六条：feed 全链路（含 L2 写入）、list_page 抽取、needs_login /
+假站点，不接模型、不出网。七条：feed 全链路（含 L2 写入）、list_page 抽取、needs_login /
 缺字段、白名单之外不发请求、条数不够回边有上界不发布、第二次运行不再调用分析执行器。
 
 ## 记忆复用（#41）

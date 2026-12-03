@@ -56,15 +56,11 @@ test('#37 needs_login / 缺字段：check 不过，fetch 一次都没发', async
       const r = await runAsync(root, { runId: id, agents: ['analyze'], products: { analyze: plan }, params: { feed_url: s.url('/feed.xml') } });
       assert.equal(r.status, 1, `${id}: ${r.stdout}${r.stderr}`);
       const evs = eventsOf(root, id);
-      if (id === 'incomplete') {
-        // ok: 前缀骗过了 judge，fetch 自己发现缺 feed_url —— 好在它一个请求也没发。
-        assert.equal(endOf(evs, 'check').payload.status, 'ok');
-        assert.equal(endOf(evs, 'fetch').payload.error.code, 'E_SCRIPT_FAILED');
-        assert.match(endOf(evs, 'fetch').payload.error.fix.detail, /feed_url/);
-      } else {
-        assert.deepEqual(starts(evs), ['analyze@1', 'check@1'], id);
-        assert.equal(endOf(evs, 'check').payload.error.code, 'E_JUDGE_FALSE');
-      }
+      // #47: `check` 看结构（checkPlan），不看 `ok:` 前缀；两种方案都停在 check，
+      // 由 check 自己报出缺哪个字段，fetch 根本不启动。
+      assert.deepEqual(starts(evs), ['analyze@1', 'check@1'], id);
+      assert.equal(endOf(evs, 'check').payload.error.code, 'E_SCRIPT_FAILED');
+      assert.match(endOf(evs, 'check').payload.error.fix.detail, /kind: |feed_url|needs_login/, id);
       assert.equal(s.hits.length, 0, `${id}: fetch never asked for anything`);
     }
   } finally {
@@ -79,10 +75,11 @@ test('#37 白名单之外：地址的主机与 allowed_host 不一致 → 一个
     const plan = { outputs: { plan: { kind: 'ok:feed', allowed_host: 'example.com', feed_url: other.url('/feed.xml'), fields: ['title', 'url'] } } };
     const r = await runAsync(root, { runId: 'wl', agents: ['analyze'], products: { analyze: plan }, params: { feed_url: other.url('/feed.xml') } });
     assert.equal(r.status, 1);
-    const fetchEnd = endOf(eventsOf(root, 'wl'), 'fetch');
-    assert.equal(fetchEnd.payload.status, 'failed');
-    assert.equal(fetchEnd.payload.error.code, 'E_SCRIPT_FAILED');
-    assert.match(fetchEnd.payload.error.fix.detail, /not plan\.allowed_host/);
+    // #47: `check` 与 fetch 同一份规则，主机对不上在 check 就停下；fetch 一步都没起。
+    const evs = eventsOf(root, 'wl');
+    assert.deepEqual(starts(evs), ['analyze@1', 'check@1']);
+    assert.equal(endOf(evs, 'check').payload.error.code, 'E_SCRIPT_FAILED');
+    assert.match(endOf(evs, 'check').payload.error.fix.detail, /allowed_host/);
     assert.equal(other.hits.length, 0, 'no request was sent');
   } finally {
     await other.close();

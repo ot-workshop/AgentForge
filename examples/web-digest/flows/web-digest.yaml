@@ -16,10 +16,13 @@ nodes:
     uses: block:analyze@1
     with:
       request: "{{params.goal}}"
-  # 方案完整才带 ok（ok:feed / ok:list_page）；needs_login 与缺字段的方案在这里失败
+  # #47: 方案完整不完整看结构（与 fetch 同一份规则），不看模型有没有写 `ok:` 前缀；
+  # needs_login、缺字段、主机对不上都在这里失败（E_SCRIPT_FAILED），fetch 不会被启动。
   - id: check
-    type: judge
-    test: { from: analyze.plan.kind, includes: ok }
+    type: script
+    run: node $PROJECT/examples/web-digest/scripts/check-plan.mjs
+    with:
+      plan: "{{analyze.plan}}"
   - id: fetch
     type: script
     run: node $PROJECT/examples/web-digest/scripts/fetch.mjs
