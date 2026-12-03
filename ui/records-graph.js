@@ -10,7 +10,7 @@
 // Layout (员工一号's brief): the entry goes down — a straight run is one column; a
 // loop starts a new row per pass, with a return drawn dashed.
 import { routeEdges } from './canvas-layout.js';
-import { stepBadge, reusedBadge } from './records-live.js';
+import { stepBadge, reusedBadge, permissionsBadge } from './records-live.js';
 
 export const GRAPH_W = 190;
 export const GRAPH_H = 64;
@@ -154,6 +154,7 @@ export function runGraph(cells = [], events = []) {
     const status = end ? (end.payload?.status ?? 'ended') : (s.started ? 'running' : s.cell.status);
     const badge = stepBadge({ ...s.cell, status }, end);
     const reused = reusedBadge(end);
+    const perms = permissionsBadge(end);
     const p = pos[s.id];
     return {
       id: s.id,
@@ -168,9 +169,10 @@ export function runGraph(cells = [], events = []) {
       badge,
       code: badge.code ?? null,
       reused: reused ? { label: reused.label, detail: reused.detail } : null,
+      permissions: perms ? { label: perms.label, detail: perms.detail } : null,
       // what a hover shows: the badge's own explanation (it names the code and the
       // deadline) and the reuse note
-      title: [badge.detail, reused?.detail].filter(Boolean).join(' · '),
+      title: [badge.detail, reused?.detail, perms?.detail].filter(Boolean).join(' · '),
       label: s.stage,
       sub: s.iteration > 1 ? `@${s.iteration}` : '',
     };

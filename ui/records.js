@@ -3,7 +3,7 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine } from './records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge } from './records-live.js';
 import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 
 const page = (() => {
@@ -153,6 +153,15 @@ const page = (() => {
         r.appendChild(rt);
         grp.appendChild(r);
       }
+      // #51: a full-permissions step (or one whose flag was ignored) says so on the square
+      if (n.permissions) {
+        const r = mk('text', { x: n.x + 10, y: n.y + (n.reused ? 70 : 54), class: n.permissions.label === '已全放开' ? 'sub perm-full' : 'sub' });
+        r.textContent = n.permissions.label;
+        const rt = mk('title');
+        rt.textContent = n.permissions.detail;
+        r.appendChild(rt);
+        grp.appendChild(r);
+      }
       grp.addEventListener('click', () => flashRow(n.id));
       grp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); flashRow(n.id); } });
       svg.appendChild(grp);
@@ -197,13 +206,19 @@ const page = (() => {
       };
       const badge = stepBadge(c, end);
       const reused = reusedBadge(end);
+      const perms = permissionsBadge(end);
       const tools = toolRow(c, end);
       const facts = stageFacts(c, start, end);
+      // #51: the facts line also names the permissions when the step reported them
+      if (end?.payload?.submit?.runtime?.permissions) {
+        const cell = facts && facts.querySelector?.('span.muted');
+        if (perms && cell) cell.append(` · ${perms.label}：${perms.detail}`);
+      }
       const tr = document.createElement('tr');
       // #45: the graph's square and this row are the same step
       if (tr.dataset) tr.dataset.step = `${c.stage}@${c.iteration ?? 1}`;
       tr.innerHTML = `<td>${esc(c.stage)}</td><td>@${esc(c.iteration)}</td>` +
-        `<td class="status-${esc(badge.cls)}" title="${esc(badge.detail ?? '')}">${esc(badge.label)}${reused ? ` <small class="reused" title="${esc(reused.detail)}">· ${esc(reused.label)}</small>` : ''}</td>` +
+        `<td class="status-${esc(badge.cls)}" title="${esc(badge.detail ?? '')}">${esc(badge.label)}${reused ? ` <small class="reused" title="${esc(reused.detail)}">· ${esc(reused.label)}</small>` : ''}${perms ? ` <small class="perm${perms.label === '已全放开' ? ' perm-full' : ''}" title="${esc(perms.detail)}">· ${esc(perms.label)}</small>` : ''}</td>` +
         `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>` +
         `<td>${io(start)}</td><td>${io(end)}</td>`;
       tbody.appendChild(tr);

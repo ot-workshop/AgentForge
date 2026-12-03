@@ -29,3 +29,7 @@ What this node must output (from its block's declared outputs). When the line
 below says "(none)", obey rule 4 and nothing more; otherwise the sentence and
 schema below are part of your answer and replace rule 4's sentence:
 $OUTPUT_SCHEMA
+
+Permissions for this node (when this says "(none)" you are confined to your working
+directory; otherwise it replaces that confinement with what it says):
+$PERMISSIONS

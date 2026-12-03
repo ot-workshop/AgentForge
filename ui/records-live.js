@@ -111,6 +111,15 @@ export function reusedBadge(endEvent) {
   return { label: '复用', from, detail: from ? `复用自 ${from}` : '复用' };
 }
 
+// #51: a step that ran with claude's full permissions says so, and so does one that
+// asked for them on an executor that does not support them (which granted nothing).
+export function permissionsBadge(endEvent) {
+  const p = endEvent?.payload?.submit?.runtime?.permissions;
+  if (p === 'full') return { label: '已全放开', detail: '本步的模型可读写本机任意文件、可出网（runtime.full_permissions）' };
+  if (typeof p === 'string' && p.startsWith('ignored')) return { label: '权限选项已忽略', detail: 'runtime.full_permissions 只对 claude-code 生效，这一步按默认权限运行' };
+  return null;
+}
+
 export function reusedLine(runEndEvent) {
   const n = runEndEvent?.payload?.reusedSteps;
   return typeof n === 'number' && n > 0 ? `复用 ${n} 步` : '';

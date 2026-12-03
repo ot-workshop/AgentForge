@@ -29,3 +29,6 @@ What this node must output (from its block's declared outputs). When the line
 below says "(none)", obey rule 4 and nothing more; otherwise the sentence and
 schema below are part of your answer and replace rule 4's sentence:
 $OUTPUT_SCHEMA
+
+Permissions for this node (part of your answer only when it says anything other than "(none)"):
+$PERMISSIONS
