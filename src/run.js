@@ -1524,7 +1524,12 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     // prompt's last part names them so the agent knows what the project remembers.
     memory: recalled.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope, body: m.body })),
     request: String((doc?.nodes?.find((n) => n.id === stage)?.with?.request) ?? '')
+      // The flow's own request reaches the node as text. `{{params.k}}` is expanded
+      // by the caller (`nodeWith`/`bindAgentWith`); a leftover `{{input.request}}`
+      // (or any other unresolved template) is not something a model should read as
+      // its task (员工一号 84d9729f saw the model answer "the task is a placeholder").
       .replace(/\{\{input\.request\}\}/g, 'the request in this task')
+      .replace(/\{\{\s*input\.[A-Za-z0-9_-]+\s*\}\}/g, (m) => m.slice(2, -2).trim())
       // `params` is this function's own argument (runLinear passes runParams in);
       // `runParams` does not exist here (a real runtime with a templated request
       // used to crash with "runParams is not defined").
