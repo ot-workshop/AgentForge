@@ -62,7 +62,45 @@ export function homerContextDoc(rootDir) {
       for (const h of hs) parts.push(`${' '.repeat(h.level - 1)}- ${oneLine(h.title)}${h.first ? `：${oneLine(h.first)}` : ''}`);
     }
   }
+  // #58 (员工一号 db74fac5): the pages a reader is looking at, in their own words —
+  // what it is, how to use it, where the result shows. Hand-written on purpose: a
+  // heading scrape of the UI code says nothing a person asks about.
+  parts.push('', '## 页面（人打开的三个页面）');
+  for (const [page, lines] of Object.entries(PAGES)) {
+    parts.push('', `### ${page}`, ...lines.map((l) => `- ${l}`));
+  }
   return parts.join('\n') + '\n';
+}
+
+// Kept current by hand alongside the pages themselves (test/homer.test.js checks the
+// anchors: each page's html file and the ids it names).
+export const PAGES = {
+  '/ui（画布）': [
+    '是什么：把一条流水线画成方块和连线的页面。',
+    '怎么用：上方「样例」选一条现成的（或「打开 YAML」）；点方块在右侧看/改它的配置；底部「运行」按当前参数跑一次（页面用的是演示执行器）；「高级」里有导出、校验与运行时用的路径。',
+    '结果在哪看：画布下方的运行条选一次运行，方块会按状态着色；真正的结果去 /records。',
+  ],
+  '/records（运行记录）': [
+    '是什么：每一次运行的记录，列表一行一次。',
+    '怎么用：点一行看这次运行；上方是节点图，点任一方块在右边打开那一步的详情（状态、耗时、token 与费用、入参、出参、失败原因与修法、原始事件）；失败的步骤还会给出可复制的重跑命令 forge rerun。',
+    '结果在哪看：都在这一页；运行中的图会自己刷新。',
+  ],
+  '/homer（管家，AG-2 上线后）': [
+    '是什么：在这个页面里直接问「这个流水线怎么跑、为什么这么设计」，管家按本仓库的材料回答并给出处。',
+    '怎么用：在输入框里提问，可带当前打开的 run；答案会列出引用的文件/小节或运行步骤。',
+    '结果在哪看：对话就留在页面里，历史保存在项目的 .forge/homer/ 下。',
+  ],
+};
+
+// The pages are described by hand; this keeps a described page from outliving the
+// page itself (an id or file it names must exist).
+export function pageAnchors() {
+  return [
+    // `extra`: ids the page's own script renders (not in its html)
+    { page: '/ui（画布）', file: 'ui/index.html', ids: ['sample', 'advanced', 'run-fields'], extra: [{ file: 'ui/canvas.js', ids: ['btn-run-empty'] }] },
+    { page: '/records（运行记录）', file: 'ui/records.html', ids: ['graph', 'node-detail', 'steps'] },
+    { page: '/homer（管家，AG-2 上线后）', file: null, ids: [] },
+  ];
 }
 
 export function contextIsCurrent(rootDir) {
