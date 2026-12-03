@@ -6,6 +6,7 @@
 
 ## README.md
 - AgentForge (implementation, M1 draft)：Implementation side of the AgentForge P0 pilot, written against
+ - A real browser in the tests (optional)：Two tests check pages the way a person sees them (test/browser-canvas.test.js,
  - What is here：- bin/forge.js — CLI: run, rerun, abort, accept, replay, incremental, verify-chain, snapshot, serve.
  - Real runtime for the design stage (M2-B, opt-in)：By default every stage still runs the fake runner (fixtures/fake-runner.js);
  - Canvas prototype (M2-A)：node bin/forge.js serve, then open http://127.0.0.1:8787/ui (the static
