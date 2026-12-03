@@ -3,7 +3,7 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine } from './records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine } from './records-live.js';
 import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 
 // 员工一号 2026-12-03: the page used to be ONE self-invoking closure. Any error thrown
@@ -168,8 +168,9 @@ export function createPage(doc) {
         r.appendChild(rt);
         grp.appendChild(r);
       }
-      grp.addEventListener('click', () => flashRow(n.id));
-      grp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); flashRow(n.id); } });
+      // #57: a square opens its detail beside the graph (the row below stays in place)
+      grp.addEventListener('click', () => selectNode(n.id));
+      grp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectNode(n.id); } });
       svg.appendChild(grp);
     }
     // the arrow marker (once per paint)
@@ -182,6 +183,87 @@ export function createPage(doc) {
     if (legend) legend.innerHTML = ['ok:成功', 'failed:失败', 'timeout:超时', 'aborted:被中止', 'crashed:崩溃', 'running:运行中', 'pending:未开始']
       .map((s) => { const [c, l] = s.split(':'); return `<span class="sw status-${c}"></span>${l}`; }).join('');
     return g;
+  }
+
+  // #57 (shangxinha e0076d0a): picking a node opens its detail beside the graph — the
+  // BlueKing shape: the outline stays in view, the step's own facts are shown in
+  // sections (status/duration/usage, inputs, outputs, failure and fix, raw events),
+  // never by scrolling the reader to a long table row.
+  function renderNodeDetail(stepKey, { cells = state.cells ?? [], events = state.events } = {}) {
+    const host = $('node-detail');
+    if (!host || typeof host.replaceChildren !== 'function') return null;
+    host.replaceChildren();
+    host.hidden = false;
+    const c = cells.find((x) => x.key === stepKey);
+    if (!c) { host.hidden = true; return null; }
+    const evs = cellEvents(c, events);
+    const start = evs.find((e) => e.type === 'stage.start');
+    const end = [...evs].reverse().find((e) => e.type === 'stage.end');
+    const badge = stepBadge(c, end);
+    const d = doc.createElement('div');
+    d.className = 'nd-body';
+    const head = doc.createElement('div');
+    head.className = 'nd-head';
+    head.innerHTML = `<b>${esc(c.stage)}@${esc(c.iteration ?? 1)}</b> <span class="status-${esc(badge.cls)}">${esc(badge.label)}</span>` +
+      (badge.code ? ` <code>${esc(badge.code)}</code>` : '') +
+      ` <a href="#${esc(state.runId)}" class="nd-close" title="收起">×</a>`;
+    d.appendChild(head);
+    const section = (title, html) => {
+      if (!html) return;
+      const h = doc.createElement('h4');
+      h.textContent = title;
+      d.appendChild(h);
+      const pre = doc.createElement('div');
+      pre.className = 'nd-sec';
+      pre.innerHTML = html;
+      d.appendChild(pre);
+    };
+    // the step's facts: deadline, duration and the runtime's own words (usage included)
+    const rt = end?.payload?.submit?.runtime;
+    const facts = [];
+    if (start?.payload?.timeout_s !== undefined) facts.push(start.payload.timeout_s === null ? '时限：执行器默认' : `时限 ${start.payload.timeout_s}s`);
+    if (rt?.duration_ms !== undefined) facts.push(`耗时 ${rt.duration_ms} ms`);
+    if (rt?.name) facts.push(`程序 ${esc(rt.name)}${rt.version ? ` ${esc(rt.version)}` : ''}${rt.model ? ` · 模型 ${esc(rt.model)}` : ''}`);
+    const usage = usageLine(rt);
+    if (usage) facts.push(`用量 ${esc(usage)}`);
+    section('状态', facts.map((x) => `<div>${x}</div>`).join(''));
+    const judge = end?.payload?.submit?.judge;
+    if (judge) section('判定', `<div>规则 <code>${esc(JSON.stringify(judge.rule ?? null))}</code></div><div>依据 <code>${esc(JSON.stringify(judge.fact ?? null))}</code></div>`);
+    if (start) section('入参', `<pre>${esc(JSON.stringify(start.payload ?? {}, null, 2))}</pre>`);
+    const out = end?.payload?.submit ?? null;
+    if (out?.outputs && typeof out.outputs === 'object') section('出参', `<pre>${esc(JSON.stringify(out.outputs, null, 2))}</pre>`);
+    const err = end?.payload?.error;
+    if (err) {
+      const fix = err.fix ?? {};
+      section('失败原因与修法', `<div><code>${esc(err.code ?? '')}</code> ${esc(fix.action ?? '')}</div>` +
+        (fix.problems ? `<div>${(fix.problems ?? []).map((x) => `<div><code>${esc(x.path)}</code> ${esc(x.message)}</div>`).join('')}</div>` : '') +
+        (fix.declared || fix.produced ? `<div>声明 ${esc((fix.declared ?? []).join(', ') || '—')} · 产出 ${esc((fix.produced ?? []).join(', ') || '—')}</div>` : '') +
+        (fix.detail ? `<pre>${esc(String(fix.detail))}</pre>` : ''));
+    }
+    if (end?.payload?.tools && Array.isArray(end.payload.tools)) {
+      const ts = toolSummary(end);
+      section('工具', !ts ? '' : ts.count === 0 ? '<div class="muted">无（空数组）</div>' :
+        `<table class="nd-tools"><thead><tr><th>工具</th><th>参数</th><th>结果</th><th>耗时</th></tr></thead><tbody>` +
+        ts.items.map((x) => `<tr><td>${esc(x.name)}</td><td class="raw">${esc(x.args)}</td><td class="raw">${esc(x.result)}</td><td>${esc(x.duration_ms ?? '')}</td></tr>`).join('') + '</tbody></table>');
+    }
+    section('原始事件', evs.map((e) => `<details><summary>#${esc(e.seq)} ${esc(e.type)}</summary><pre>${esc(JSON.stringify(e.payload ?? {}, null, 2))}</pre></details>`).join(''));
+    host.appendChild(d);
+    host.querySelector?.('.nd-close')?.addEventListener?.('click', (ev) => { ev.preventDefault(); closeNodeDetail(); });
+    return d;
+  }
+
+  function selectNode(stepKey) {
+    for (const grp of $('graph')?.querySelectorAll?.('g.node.sel') ?? []) grp.classList.remove('sel');
+    for (const grp of $('graph')?.querySelectorAll?.('g.node') ?? []) if (grp.dataset?.step === stepKey) grp.classList.add('sel');
+    return renderNodeDetail(stepKey);
+  }
+
+  function closeNodeDetail() {
+    const host = $('node-detail');
+    if (!host) return;
+    host.replaceChildren();
+    host.hidden = true;
+    for (const grp of $('graph')?.querySelectorAll?.('g.node.sel') ?? []) grp.classList.remove('sel');
   }
 
   function flashRow(stepKey) {
@@ -228,6 +310,9 @@ export function createPage(doc) {
         `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>` +
         `<td>${io(start)}</td><td>${io(end)}</td>`;
       tbody.appendChild(tr);
+      // #57: the row is still the verbatim table; clicking its status cell opens the
+      // same detail (the graph's square and the row are the same step)
+      tr.querySelector?.('td')?.addEventListener?.('click', () => selectNode(`${c.stage}@${c.iteration ?? 1}`));
       // appendChild takes a Node in a real browser; a plain step has '' (facts or
       // tools inserted as HTML text) — inserting that text, never appending it
       if (facts && typeof facts === 'string') tbody.insertAdjacentHTML('beforeend', facts);
@@ -422,7 +507,7 @@ export function createPage(doc) {
     window.addEventListener('hashchange', route);
     route();
   }
-  return { renderCells, renderGraph, flashRow };
+  return { renderCells, renderGraph, flashRow, renderNodeDetail, selectNode, closeNodeDetail };
 }
 
 const page = typeof document === 'undefined' ? null : createPage(document);
@@ -443,4 +528,12 @@ export const renderGraphForTest = (cells, events, { doc = null } = {}) => {
   for (const ev of events) map.set(ev.seq, ev);
   const p = doc ? createPage(doc) : page;
   return p.renderGraph(cells, map);
+};
+
+// #57: the picked step's detail, for a test — the same function the graph calls.
+export const renderNodeDetailForTest = (stepKey, cells, events, { doc = null } = {}) => {
+  const map = new Map();
+  for (const ev of events) map.set(ev.seq, ev);
+  const p = doc ? createPage(doc) : page;
+  return p.renderNodeDetail(stepKey, { cells, events: map });
 };
