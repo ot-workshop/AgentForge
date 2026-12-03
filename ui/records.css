@@ -54,3 +54,8 @@ table.tools-table td.raw { max-width: 28rem; word-break: break-all; }
 .nd-tools { width: 100%; border-collapse: collapse; font-size: 11px; }
 .nd-tools th, .nd-tools td { border: 1px solid #e5e7eb; padding: 2px 4px; text-align: left; }
 #graph g.node.sel rect { stroke: #2563eb; stroke-width: 2.5; }
+
+/* #57: the rerun command is shown to copy, never run from the page */
+.nd-rerun { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.nd-rerun code { background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 6px; padding: 4px 6px; user-select: all; font-size: 12px; }
+.nd-rerun .nd-copy { font-size: 12px; padding: 2px 8px; border: 1px solid #d1d5db; border-radius: 4px; background: #fff; cursor: pointer; }
