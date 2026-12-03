@@ -47,6 +47,47 @@ test('#37 list_page：按 selector 抽 title/url/heat', async () => {
   }
 });
 
+// #53 (#80 review finding 1): the list_page shapes that once made extract return
+// nothing or the wrong links — a quoted class with a space, a title cell not closed
+// by its own end tag, the titleline title instead of the vote link, a relative href.
+test('#53 list_page：真实页面形状（class 带空格、titleline 标题、相对链接补绝对，两类行混排）稳定抽出 4 条', async () => {
+  const root = project();
+  // the fixture lives in the repo; a run's project copy does not carry test/
+  const page = fs.readFileSync(new URL('../../../test/fixtures/web-digest/real-page.html', import.meta.url), 'utf8');
+  const s = await site({ '/list': [200, page] });
+  try {
+    const plan = { outputs: { plan: { kind: 'list_page', allowed_host: '127.0.0.1', list_url: s.url('/list'), item_selector: 'tr.athing', fields: ['title', 'url'] } } };
+    const r = await runAsync(root, { runId: 'real', products: { analyze: plan, digest: digest() }, params: { list_url: s.url('/list'), out_dir: 'site-real' } });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const items = endOf(eventsOf(root, 'real'), 'extract').payload.submit.outputs.items;
+    assert.deepEqual(items.map((i) => i.title), ['First story', 'Second story', 'Third story, relative link', 'Fourth story']);
+    // the fixture's shapes: https links kept, the relative href made absolute
+    // against the page (never the vote link)
+    assert.deepEqual(items.map((i) => i.url), ['https://example.com/first', 'https://example.com/second', s.url('/item/third'), 'https://example.com/fourth']);
+    assert.ok(items.every((i) => /^https?:\/\//.test(i.url)), 'every link is absolute');
+  } finally {
+    await s.close();
+  }
+});
+
+// #53: the explicitly closed form parses too (the reader must not depend on the
+// implicit-close recovery), and its links are the same kind of absolute URLs.
+test('#53 list_page：每个标签都显式闭合的页面同样抽出，链接为绝对地址', async () => {
+  const root = project();
+  const page = fs.readFileSync(new URL('../../../test/fixtures/web-digest/explicit-close-page.html', import.meta.url), 'utf8');
+  const s = await site({ '/list': [200, page] });
+  try {
+    const plan = { outputs: { plan: { kind: 'list_page', allowed_host: '127.0.0.1', list_url: s.url('/list'), item_selector: 'tr.athing', fields: ['title', 'url'] } } };
+    const r = await runAsync(root, { runId: 'explicit', products: { analyze: plan, digest: digest() }, params: { list_url: s.url('/list'), out_dir: 'site-explicit' } });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const items = endOf(eventsOf(root, 'explicit'), 'extract').payload.submit.outputs.items;
+    assert.deepEqual(items.map((i) => i.title), ['One', 'Two, relative']);
+    assert.deepEqual(items.map((i) => i.url), ['https://example.com/one', s.url('/two')]);
+  } finally {
+    await s.close();
+  }
+});
+
 test('#37 needs_login / 缺字段：check 不过，fetch 一次都没发', async () => {
   const root = project();
   const s = await site({ '/feed.xml': [200, rss(['a', 'b', 'c'])] });
