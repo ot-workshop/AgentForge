@@ -21,7 +21,9 @@ test('#32 controlFor maps every catalog kind to one control', () => {
   assert.equal(n.integer, true);
   const g = controlFor({ name: 'runtime', kind: 'object', fields: 'runtime' });
   assert.equal(g.control, 'group');
-  assert.deepEqual(g.children.map((c) => c.name), ['executor', 'model', 'timeout_s', 'sandbox']);
+  // #51: `full_permissions` is the claude-code opt-in, with its consequence as the doc
+  assert.deepEqual(g.children.map((c) => c.name), ['executor', 'model', 'timeout_s', 'sandbox', 'full_permissions']);
+  assert.match(g.children.find((c) => c.name === 'full_permissions').doc, /may read and write any file/);
 });
 
 test('#32 formModel: each node kind gets its catalog fields in order (agent has no type)', () => {

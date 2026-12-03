@@ -1538,6 +1538,9 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     node_dir: nodeDir,
     executor: exec.executor,
     model: exec.model,
+    // #51: only an explicit `runtime.full_permissions: true` on this node, and only
+    // for claude-code; anything else is off (the default is the A behaviour).
+    full_permissions: exec.executor === 'claude-code' && node.runtime?.full_permissions === true,
     // Where prompts/ lives: the orchestrator fills task.prompt anyway, so the
     // adapter reaches prompts/ through `task.prompt`, never through this path
     // (#26: rootDir is the node's own cwd when the adapter looks for files).
@@ -1636,7 +1639,12 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
       // #48: only fill what the runtime did not report about itself — it names the
       // program it ran (`claude`), so the executor label must not overwrite it.
       const reported = submit.runtime && typeof submit.runtime === 'object' ? submit.runtime : {};
-      submit.runtime = { ...reported, ...(reported.name ? {} : { name: exec.executor }), ...(exec.model ? { model: exec.model } : {}), duration_ms: Date.now() - started };
+      submit.runtime = { ...reported, ...(reported.name ? {} : { name: exec.executor }), ...(exec.model ? { model: exec.model } : {}), ...(task.full_permissions ? { permissions: 'full' } : {}), duration_ms: Date.now() - started };
+      // #51: the flag is claude-code's alone. Another executor that names it is not
+      // silently granted anything — it runs as usual and the record says it was ignored.
+      if (exec.executor !== 'claude-code' && task.doc?.nodes?.find((n) => n.id === stage)?.runtime?.full_permissions === true) {
+        submit.runtime.permissions = 'ignored (executor 不支持 full_permissions)';
+      }
       finish({ submit, procLeft });
     });
   });

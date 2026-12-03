@@ -54,6 +54,9 @@ export const FLOW_SCHEMA = {
       { name: 'model', kind: 'text' },
       { name: 'timeout_s', kind: 'integer', min: 1 },
       { name: 'sandbox', kind: 'text' },
+      // #51: opt-in, claude-code only. Off unless written true; the canvas shows
+      // the consequence next to it, never as a generic switch.
+      { name: 'full_permissions', kind: 'boolean', doc: 'claude-code only: during an automatic run the model may read and write any file this machine\'s user can, and reach the network. Off unless set true.' },
     ],
     kinds: {
       agent: {

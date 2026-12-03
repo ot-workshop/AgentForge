@@ -15,10 +15,15 @@ nodes:
   # #48: a real model answering analyze takes 30 s–2 min per call; the default
   # stage limit (120 s) is too tight. Only runtime.timeout_s / the AgentSpec's
   # limits.timeout_s are read here (--stage-timeout does not reach an agent node).
+  # #51: `full_permissions: true` is shangxinha's explicit B (29f2622f), for this
+  # demo flow only, and it is claude-code's switch (opencode ignores it and the
+  # record says so). With it on, an automatic run's model may read and write any
+  # file this machine's user can, and reach the network. Remove the line to revoke.
   - id: analyze
     uses: block:analyze@1
     runtime:
       timeout_s: 300
+      full_permissions: true
     with:
       request: "{{params.goal}}"
   # #47: 方案完整不完整看结构（与 fetch 同一份规则），不看模型有没有写 `ok:` 前缀；
@@ -61,7 +66,7 @@ nodes:
   # on --runtime naming it; a test points that binary at a fake.
   - id: digest
     uses: block:digest@1
-    runtime: { runner: opencode, timeout_s: 300 }
+    runtime: { runner: opencode, timeout_s: 300, full_permissions: true }
     with:
       request: "{{params.goal}}"
       candidates: "{{dedup.unique}}"

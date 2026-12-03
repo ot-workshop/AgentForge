@@ -14,7 +14,7 @@ import { structuredOutputContract, schemaPrompt } from './design.js';
 
 export const EXECUTORS = ['opencode', 'claude-code', 'codex'];
 // slots are filled from the task; everything from the first slot on is variable
-export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID', '$MEMORY', '$OUTPUT_SCHEMA'];
+export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID', '$MEMORY', '$OUTPUT_SCHEMA', '$PERMISSIONS'];
 
 export function promptFile(rootDir, executor) {
   return path.join(rootDir, 'prompts', `${executor}.md`);
@@ -32,7 +32,7 @@ export function fixedPrefix(rootDir, executor) {
 // Fill a template's slots; an unknown `$NAME` is left as written (a prompt is
 // text, not code — nothing here evaluates it).
 export function fillTemplate(text, vars) {
-  return String(text).replace(/\$(STAGE|FLOW_NODES|TASK|NODE_DIR|RUN_ID|MEMORY|OUTPUT_SCHEMA)\b/g, (m, k) => (vars[k] === undefined ? m : String(vars[k])));
+  return String(text).replace(/\$(STAGE|FLOW_NODES|TASK|NODE_DIR|RUN_ID|MEMORY|OUTPUT_SCHEMA|PERMISSIONS)\b/g, (m, k) => (vars[k] === undefined ? m : String(vars[k])));
 }
 
 // #41: what the project remembers that bears on this node, for the prompt's last
@@ -63,5 +63,10 @@ export function buildRuntimePrompt({ rootDir, executor, task }) {
     // #46: the node's declared output schema, field by field; empty when the block
     // declares none (a prompt template's slot then renders as "(none)")
     OUTPUT_SCHEMA: schemaPrompt(structuredOutputContract(task ?? null)) ?? '(none)',
+    // #51: a node with `runtime.full_permissions: true` is NOT confined to its
+    // directory; the prompt says so plainly (a variable part, never the prefix).
+    PERMISSIONS: task?.full_permissions === true
+      ? 'You are not confined to this directory: this node runs with full permissions and may read and write any file this machine\'s user can reach. Still, this stage\'s products are only plan.md/report.md and the outputs its block declares; do not touch other files unless the task needs them.'
+      : '(none)',
   });
 }

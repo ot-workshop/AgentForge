@@ -447,6 +447,9 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     const program = programName(binary);
     const dialect = program === 'claude' ? 'claude-code' : program === 'codex' ? 'codex' : executor;
     const argv = executorArgs(dialect, task);
+    // #51: an explicit `runtime.full_permissions: true` (claude-code only, decided by
+    // src/run.js) is claude's own escape of the write gate; nothing else turns it on.
+    if (dialect === 'claude-code' && task.full_permissions === true) argv.push('--dangerously-skip-permissions');
     // A model pin, when the node names one (#26): same position for both CLIs that
     // take it as a flag (`-m` before the message/stdin marker).
     if (task.model) {
@@ -578,7 +581,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       }
       // #48: the program that ran (`claude`, from its basename), not a fixed label;
       // `version` stays whatever that program printed, whole.
-      const submit = buildSubmit({ reply, planPath, planText, runtime: { name: programName(binary) ?? executor, version, program: binary }, startedAt, extras });
+      const submit = buildSubmit({ reply, planPath, planText, runtime: { name: programName(binary) ?? executor, version, program: binary, ...(task.full_permissions === true && dialect === 'claude-code' ? { permissions: 'full' } : {}) }, startedAt, extras });
       resolve(submit);
     });
     child.stdin.on('error', () => { /* the child may exit before reading its input */ });
