@@ -10,6 +10,7 @@ import { readEvents } from './eventlog.js';
 import { snapshot, project } from './project.js';
 import { structuredError } from './errors.js';
 import { scanBlocks, validateText, readBody, MAX_VALIDATE_BYTES } from './canvas-api.js';
+import { buildHomerContext, askHomer, appendChat, readChat, listChat, sessionFileSafe, DEFAULT_SESSION } from './homer.js';
 import { runLinear } from './run.js';
 import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './triggers.js';
 import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
@@ -171,7 +172,7 @@ export function startScheduler({ rootDir, now = () => Date.now(), startRun = run
   };
 }
 
-export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined }) {
+export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined, homer = undefined }) {
   // #43 ②: strict-start is its own switch (independent of allowRun): a missing
   // start node is a block in `/validate`, `POST /run` and the schedule tick.
   const strict = strictStart === undefined ? strictStartFrom(false) : strictStart === true;
@@ -252,6 +253,9 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     // Run records page (#流水线:#16): a read-only view over the same projection.
     // `/healthz`, `/snapshot` and `/events` above keep their exact behaviour.
     if (recordsRoute(req, res, url, { rootDir, uiDir })) return;
+    // The butler (#58, AG-1): answer questions about this checkout from what it
+    // holds. Additive and read-only; nothing here writes a flow or starts a run.
+    if (url.pathname.startsWith('/homer/')) return homerRoute(req, res, url, { rootDir, homer });
     // Canvas "run this flow" (#32 step 3): additive, and off unless enabled.
     if (url.pathname === '/run') {
       return canvasRun(req, res, { rootDir, allowRun, strictStart: strict });
@@ -514,6 +518,80 @@ function methodNotAllowed(res, allow) {
       errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'method', ids: [], fix: { action: 'use an allowed method', allow } })],
     }) + '\n',
   );
+}
+
+// ---- the butler (#58) --------------------------------------------------------
+//   GET  /homer/context   this version's facts: sha, port, node kinds, examples, runs
+//   GET  /homer/ask?session=<id>   the conversation (or the latest one)
+//   POST /homer/ask       {question, run?, session?} → {answer, sources, runtime}
+//   GET  /homer/chat      the sessions
+// The model runs with a 90 s cap; unavailable is a stated failure, never an answer.
+const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
+
+function homerRoute(req, res, url, { rootDir, homer = {} }) {
+  const deps = { ...HOMER_DEPS(), ...(homer?.deps ?? {}) };
+  const ask = homer?.ask ?? askHomer;
+  const context = homer?.context ?? buildHomerContext;
+  const port = req.socket?.localPort ?? null;
+  try {
+    if (url.pathname === '/homer/context') {
+      if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
+      const c = context(rootDir, deps);
+      sendJson(res, 200, { ...c, port });
+      return true;
+    }
+    if (url.pathname === '/homer/chat') {
+      if (req.method === 'GET') {
+        const session = url.searchParams.get('session');
+        if (session) return sendJson(res, 200, { session: sessionFileSafe(session), entries: readChat(rootDir, session) }), true;
+        return sendJson(res, 200, { sessions: listChat(rootDir) }), true;
+      }
+      if (req.method !== 'POST') return methodNotAllowed(res, ['GET', 'POST']);
+      // POST /homer/chat {session?}: start a session, recorded with its first line
+      return readBody(req).then((body) => {
+        let input = {};
+        try { input = body ? JSON.parse(body) : {}; } catch { input = null; }
+        if (!input || typeof input !== 'object' || Array.isArray(input)) return sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /homer/chat', ids: [], fix: { action: 'body is {"session": "<id>"} or empty' } })] });
+        const session = sessionFileSafe(input.session ?? `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`);
+        appendChat(rootDir, session, { kind: 'session.start' });
+        return sendJson(res, 200, { session, entries: readChat(rootDir, session) });
+      }).then(() => true);
+    }
+    if (url.pathname === '/homer/ask') {
+      const bad = (status, action, where = 'POST /homer/ask') => (sendJson(res, status, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: where, ids: [], fix: { action } })] }), true);
+      if (req.method === 'GET') {
+        // the conversation the UI shows: ?session=<id>, else the latest session
+        const session = url.searchParams.get('session') ?? listChat(rootDir)[0]?.session ?? DEFAULT_SESSION;
+        sendJson(res, 200, { session, entries: readChat(rootDir, session) });
+        return true;
+      }
+      if (req.method !== 'POST') return methodNotAllowed(res, ['GET', 'POST']);
+      readBody(req).then(async (body) => {
+        let input = null;
+        try { input = JSON.parse(body); } catch { input = null; }
+        if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.question !== 'string' || !input.question.trim()) return bad(400, 'send {"question": "<text>", "run": "<run id, optional>", "session": "<id, optional>"}');
+        if (input.run !== undefined && typeof input.run !== 'string') return bad(400, 'run is a run id (string) or left out', 'POST /homer/ask run');
+        let session = DEFAULT_SESSION;
+        try { session = sessionFileSafe(input.session ?? (listChat(rootDir)[0]?.session ?? DEFAULT_SESSION)); } catch { return bad(400, 'session is 1-60 of [A-Za-z0-9._-]', 'POST /homer/ask session'); }
+        if (input.session) { try { sessionFileSafe(input.session); } catch { return bad(400, 'session is 1-60 of [A-Za-z0-9._-]', 'POST /homer/ask session'); } }
+        const startedAt = Date.now();
+        appendChat(rootDir, session, { kind: 'question', question: input.question, run: input.run ?? null });
+        const out = await ask({ rootDir, question: input.question, run: input.run ?? null, deps });
+        const duration = Date.now() - startedAt;
+        if (out?.errors) {
+          appendChat(rootDir, session, { kind: 'error', code: out.errors[0]?.code ?? 'E_HOMER_UNAVAILABLE', question: input.question, run: input.run ?? null, duration_ms: duration });
+          return sendJson(res, 200, { session, errors: out.errors });
+        }
+        appendChat(rootDir, session, { kind: 'answer', question: input.question, answer: out.answer, run: out.run ?? input.run ?? null, duration_ms: out.runtime?.duration_ms ?? duration, sources: out.sources ?? [], usage: out.runtime?.usage ?? null, promptCurrent: out.promptCurrent !== false });
+        return sendJson(res, 200, { session, answer: out.answer, sources: out.sources ?? [], runtime: { ...(out.runtime ?? {}), duration_ms: out.runtime?.duration_ms ?? duration }, promptCurrent: out.promptCurrent !== false });
+      }).catch((e) => sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /homer/ask', ids: [], fix: { action: 'the request body could not be read', detail: String(e?.message ?? e).slice(0, 200) } })] }));
+      return true;
+    }
+  } catch (e) {
+    sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'homer', ids: [], fix: { action: String(e?.message ?? e).slice(0, 200) } })] });
+    return true;
+  }
+  return false;
 }
 
 function sendJson(res, code, body) {

@@ -1,0 +1,19 @@
+name: homer
+version: 1
+# #流水线:#58 (AG-1): the project's butler. Asked a question it answers from what this
+# checkout says — README/docs, the blocks, the examples, the runs — and says so when
+# the repository does not hold the answer. Read-only: no file it may change and no
+# run it may start; its product is text.
+identity:
+  role: 项目管家
+# The runtime is a deployment choice (员工一号: claude + free-model for now); this
+# label is what a spec without one reports, not a credential.
+model: { provider: fake, model: fake }
+runtime:
+  runner: claude-code
+responsibility: architect
+responsibilities:
+  may: [read_file]
+  may_not: [modify_checks]
+tools:
+  allow: [read_file]

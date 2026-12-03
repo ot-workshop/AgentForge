@@ -1,0 +1,290 @@
+// #流水线:#58 (AG-1): the project's butler, server side.
+//
+//   homerContext(rootDir)   what this version is: the deployed sha, the node kinds,
+//                           the examples, the last few runs — all read, nothing kept
+//   homerPrompt(rootDir, { version, context, question })  the task book (prompts/homer.md)
+//   askHomer({ rootDir, question, run, spawn, timeoutMs })  one question, one answer:
+//                           claude's `result` text, the sources it could be held to,
+//                           and the runtime's own report (with usage when it gives one)
+//   appendChat / readChat   the conversation in `.forge/homer/<session>.jsonl`
+//
+// The butler only reads: it never writes a flow, never starts a run, and the model
+// runs with no write permission — its product is the text it prints.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn as nodeSpawn } from 'node:child_process';
+import { parseYaml } from './yamlish.js';
+import { structuredError } from './errors.js';
+import { scanBlocks } from './canvas-api.js';
+import { usageOf } from './runtime/design.js';
+
+export const HOMER_SPEC = 'agents/homer.yaml';
+export const HOMER_PROMPT = 'prompts/homer.md';
+export const HOMER_CONTEXT_DOC = 'prompts/homer-context.md';
+export const DEFAULT_SESSION = 'default';
+export const MAX_SESSION = 60;
+const TIMEOUT_MS = 90_000;
+
+const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+
+// Markdown → its `#`/`##`/`###` headings with the first line under each: enough to
+// say "docs/x.md 的「y」" without shipping the whole document to the model.
+export function headings(md) {
+  const out = [];
+  let cur = null;
+  for (const line of String(md ?? '').split('\n')) {
+    const m = /^(#{1,3})\s+(.+?)\s*$/.exec(line);
+    if (m) { cur = { level: m[1].length, title: m[2].replace(/[`*]/g, '') , first: '' }; out.push(cur); continue; }
+    if (cur && !cur.first && line.trim() && !line.trim().startsWith('|')) cur.first = line.trim().replace(/[`*]/g, '').slice(0, 160);
+  }
+  return out;
+}
+
+// The generated context text: deterministic from the files, so `--check` can compare.
+// a first line is one line: literal newlines are joined and runs of blanks folded,
+// so the generated file never carries trailing whitespace (git diff --check, 员工一号)
+const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+export function homerContextDoc(rootDir) {
+  const parts = [];
+  parts.push('# 本版能力与限制（由 README.md 与 docs/*.md 生成；不要手改）');
+  const readme = read(path.join(rootDir, 'README.md'));
+  if (readme) {
+    parts.push('', '## README.md');
+    for (const h of headings(readme)) parts.push(`${' '.repeat(h.level - 1)}- ${oneLine(h.title)}${h.first ? `：${oneLine(h.first)}` : ''}`);
+  }
+  const docs = path.join(rootDir, 'docs');
+  if (fs.existsSync(docs)) {
+    for (const f of fs.readdirSync(docs).filter((x) => x.endsWith('.md')).sort()) {
+      const hs = headings(read(path.join(docs, f)));
+      if (!hs.length) continue;
+      parts.push('', `## docs/${f}`);
+      for (const h of hs) parts.push(`${' '.repeat(h.level - 1)}- ${oneLine(h.title)}${h.first ? `：${oneLine(h.first)}` : ''}`);
+    }
+  }
+  return parts.join('\n') + '\n';
+}
+
+export function contextIsCurrent(rootDir) {
+  const want = homerContextDoc(rootDir);
+  const have = read(path.join(rootDir, HOMER_CONTEXT_DOC));
+  return have === want;
+}
+
+// `GET /homer/context`: facts about this checkout, read-only.
+// `serve.js` imports this module; the few facts it owns (the deployed sha and the run
+// list) are handed in by the caller, so the two do not import each other.
+
+export function homerContext(rootDir, deps = {}) {
+  const version = deps.deployVersion ? deps.deployVersion(rootDir) : null;
+  // `recordList` hands back `{version, runs}`; the list is what the butler shows
+  const listed = deps.recordList ? deps.recordList(rootDir, 5) : null;
+  const list = Array.isArray(listed) ? listed : (listed?.runs ?? []);
+  let blocks = [];
+  try { blocks = scanBlocks(rootDir)?.blocks ?? []; } catch { blocks = []; }
+  const examples = [];
+  const ex = path.join(rootDir, 'examples');
+  if (fs.existsSync(ex)) {
+    for (const name of fs.readdirSync(ex).sort()) {
+      const flows = path.join(ex, name, 'flows');
+      const files = fs.existsSync(flows) ? fs.readdirSync(flows).filter((f) => /\.ya?ml$/.test(f)).sort() : [];
+      if (files.length || fs.existsSync(path.join(ex, name, 'README.md'))) examples.push({ name, flows: files.map((f) => `examples/${name}/flows/${f}`) });
+    }
+  }
+  const runs = list.map((r) => ({ run_id: r.run_id, run_started_at: r.run_started_at, status: r.status, code: r.code ?? null, steps: (r.cells ?? []).length }));
+  return {
+    version,
+    port: null, // the caller fills the port it is served on
+    nodeKinds: ['agent (uses: block:<id>@<n>)', 'start', 'script', 'judge', 'call', 'pipeline'],
+    examples,
+    blocks: blocks.map((b) => ({ ref: b.ref, title: b.title ?? null, agent: b.agent ?? null })),
+    runs,
+    promptCurrent: contextIsCurrent(rootDir),
+  };
+}
+
+// The answer should take seconds, not minutes: the prompt asks for a short answer and
+// the process runs in its own session so a timeout can end it together with anything
+// it started.
+export function homerPrompt(rootDir, { version = null, context = null, question = '' } = {}) {
+  const tpl = read(path.join(rootDir, HOMER_PROMPT));
+  if (tpl === null) return null;
+  return tpl
+    .replace(/\$VERSION\b/g, version ?? '(unknown)')
+    .replace(/\$CONTEXT\b/g, context ?? homerContextDoc(rootDir).trim())
+    .replace(/\$QUESTION\b/g, String(question));
+}
+
+// The run a question is about, as the butler reads it: its steps and the failed ones.
+export function runDigest(rootDir, runId, deps = {}) {
+  if (typeof runId !== 'string' || !/^[A-Za-z0-9._-]+$/.test(runId)) return null;
+  const run = deps.recordRun ? deps.recordRun(rootDir, runId) : null;
+  if (!run) return null;
+  const ends = run.events.filter((e) => e.type === 'stage.end');
+  return {
+    run_id: runId,
+    cells: run.cells.map((c) => ({ key: c.key, stage: c.stage, iteration: c.iteration, status: c.status, lastSeq: c.lastSeq })),
+    failed: ends.filter((e) => e.payload?.status && e.payload.status !== 'ok').map((e) => ({ stage: e.stage, iteration: e.iteration, status: e.payload.status, code: e.payload.code ?? null })),
+    end: run.events.find((e) => e.type === 'run.end')?.payload ?? null,
+  };
+}
+
+// What the model may be held to: the files the prompt carried and the documents the
+// answer names. Only things that exist here become a source.
+export function sourcesOf(rootDir, { docs = null, answer = '', runId = null } = {}) {
+  const out = [];
+  const docFiles = docs ?? ['README.md', ...(fs.existsSync(path.join(rootDir, 'docs')) ? fs.readdirSync(path.join(rootDir, 'docs')).filter((f) => f.endsWith('.md')).map((f) => `docs/${f}`) : [])];
+  for (const f of docFiles) {
+    if (!fs.existsSync(path.join(rootDir, f))) continue;
+    if (answer.includes(f)) {
+      // the heading it cites, when one is named
+      // the heading the answer names — by its whole title or by the part before a
+      // colon (`判据` for 「判据：按顺序问自己四个问题」)
+      const h = headings(read(path.join(rootDir, f))).find((x) => answer.includes(x.title) || (x.title.includes('：') && answer.includes(x.title.split('：')[0])));
+      out.push({ file: f, ...(h ? { heading: h.title } : {}) });
+    }
+  }
+  if (answer.includes('prompts/homer-context.md') && fs.existsSync(path.join(rootDir, HOMER_CONTEXT_DOC))) out.push({ file: HOMER_CONTEXT_DOC });
+  if (runId && answer.includes(runId)) out.push({ run: runId });
+  return out;
+}
+
+function unavailable(action, detail) {
+  return structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/ask', ids: [], fix: { action, detail: String(detail ?? '').slice(-600) } });
+}
+
+// One question, one answer. Synchronous: the caller waits up to `timeoutMs`; past it
+// the answer is a failure with the reason, never a made-up reply and never a
+// background job.
+export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {} } = {}) {
+  return new Promise((resolve) => {
+    if (typeof question !== 'string' || !question.trim()) {
+      resolve({ errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /homer/ask', ids: [], fix: { action: 'body is {"question": "<text>", "run": "<run id, optional>"}' } })] });
+      return;
+    }
+    const digest = run ? runDigest(rootDir, run, deps) : null;
+    if (run && !digest) {
+      resolve({ errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /homer/ask run', ids: [], fix: { action: 'the run id does not name a run in this project', run } })] });
+      return;
+    }
+    const version = deps.deployVersion ? deps.deployVersion(rootDir) : null;
+    const contextText = homerContextDoc(rootDir).trim();
+    const questionText = digest ? `${question}\n\n[reader is looking at run ${digest.run_id}] ${JSON.stringify({ cells: digest.cells, failed: digest.failed, end: digest.end })}` : question;
+    const prompt = homerPrompt(rootDir, { version, context: contextText, question: questionText });
+    if (prompt === null) {
+      resolve({ errors: [unavailable('the butler prompt is missing; check out prompts/homer.md', `${HOMER_PROMPT} not found`)] });
+      return;
+    }
+    const argv = ['-p', '--output-format', 'json', '--model', String(model)];
+    const startedAt = Date.now();
+    let child;
+    try {
+      child = spawn(bin, argv, { cwd: homerCwd(rootDir), env: homerEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    } catch (e) {
+      resolve({ errors: [unavailable('retry when the machine is ready', `the butler runtime could not start: ${e?.code ?? e?.message}`)] });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      // the whole session (detached): the runtime and anything it started
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* not a leader, or already gone */ }
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      done({ errors: [unavailable('retry, or ask a shorter question', `no answer within ${Math.round(timeoutMs / 1000)} s`)] });
+    }, timeoutMs);
+    child.on('error', (e) => done({ errors: [unavailable('install the runtime or set HOMER_BIN', `${bin} could not start: ${e.code ?? e.message}`)] }));
+    child.stdout?.on('data', (c) => (stdout += c));
+    child.stderr?.on('data', (c) => (stderr += c));
+    child.on('close', (code) => {
+      const duration = Date.now() - startedAt;
+      if (code !== 0) {
+        done({ errors: [unavailable('retry when the runtime is available', `exit ${code}: ${stderr.trim().slice(-400) || 'no stderr'}`)] });
+        return;
+      }
+      let doc = null;
+      try { doc = JSON.parse(stdout.trim().split('\n').filter(Boolean).at(-1)); } catch { doc = null; }
+      const answer = typeof doc?.result === 'string' ? doc.result.trim() : '';
+      if (!answer) {
+        done({ errors: [unavailable('retry; the runtime printed no answer', stderr.trim().slice(-400) || stdout.trim().slice(-400))] });
+        return;
+      }
+      const usage = usageOf([JSON.stringify(doc)], 'claude-code');
+      done({
+        answer,
+        sources: sourcesOf(rootDir, { answer, runId: digest?.run_id ?? null }),
+        runtime: { name: 'homer', program: bin, model, duration_ms: duration, ...(usage ? { usage } : {}) },
+        run: digest?.run_id ?? null,
+        promptCurrent: contextIsCurrent(rootDir),
+      });
+    });
+    child.stdin?.on('error', () => { /* the runtime may close stdin first */ });
+    child.stdin?.end(prompt);
+  });
+}
+
+// The butler's working directory: a scratch dir, never the project — nothing it does
+// can land in the checkout.
+export function homerCwd(rootDir) {
+  const dir = path.join(rootDir, '.forge', 'homer', 'cwd');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+function homerEnv(env) {
+  const out = { ...env };
+  for (const k of ['FORGE_EVENTS', 'FORGE_CHECKS_FILE', 'FORGE_PREV_SEQ', 'FORGE_NODE_DIR', 'FORGE_NODE_LEADER', 'FORGE_TASK_BOOK', 'FORGE_INJECTED_VALUES']) delete out[k];
+  return out;
+}
+
+// ---- the conversation --------------------------------------------------------
+function sessionFile(rootDir, session) {
+  const dir = path.join(rootDir, '.forge', 'homer');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return path.join(dir, `${sessionFileSafe(session)}.jsonl`);
+}
+export function sessionFileSafe(session) {
+  const s = String(session ?? DEFAULT_SESSION).trim() || DEFAULT_SESSION;
+  if (!/^[A-Za-z0-9._-]{1,60}$/.test(s)) throw new Error('session must be 1-60 of [A-Za-z0-9._-]');
+  return s;
+}
+
+export function appendChat(rootDir, session, entry) {
+  const f = sessionFile(rootDir, session);
+  fs.appendFileSync(f, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', { mode: 0o600 });
+  return f;
+}
+
+export function readChat(rootDir, session, limit = 50) {
+  const f = sessionFile(rootDir, session);
+  if (!fs.existsSync(f)) return [];
+  const lines = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
+  return lines.slice(-limit).map((l) => {
+    try { return JSON.parse(l); } catch { return null; }
+  }).filter(Boolean);
+}
+
+export function listChat(rootDir) {
+  const dir = path.join(rootDir, '.forge', 'homer');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).map((f) => {
+    const p = path.join(dir, f);
+    const st = fs.statSync(p);
+    const last = fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).at(-1);
+    let at = null;
+    let q = null;
+    try { const d = JSON.parse(last); at = d?.at ?? null; q = d?.question ?? null; } catch { /* a partial last line */ }
+    return { session: f.slice(0, -6), at, question: q, lines: fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).length, mtime: st.mtimeMs };
+  }).sort((a, b) => b.mtime - a.mtime);
+}
+
+// what `serve.js` calls by default: the context with the server's own facts
+export function buildHomerContext(rootDir, deps = {}) {
+  return homerContext(rootDir, deps);
+}

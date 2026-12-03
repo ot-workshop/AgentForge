@@ -1,0 +1,82 @@
+# 本版能力与限制（由 README.md 与 docs/*.md 生成；不要手改）
+
+## README.md
+- AgentForge (implementation, M1 draft)：Implementation side of the AgentForge P0 pilot, written against
+ - What is here：- bin/forge.js — CLI: run, rerun, abort, accept, replay, incremental, verify-chain, snapshot, serve.
+ - Real runtime for the design stage (M2-B, opt-in)：By default every stage still runs the fake runner (fixtures/fake-runner.js);
+ - Canvas prototype (M2-A)：node bin/forge.js serve, then open http://127.0.0.1:8787/ui (the static
+ - Fake runner contract：fixtures/fake-runner.js <stage>; FORGE_FAKE selects the branch:
+ - Not yet done (needs M1 inputs)：- validate — waits for protocol/v1/.schema.json from @苦力三号.
+
+## docs/cli-contract.md
+- CLI / endpoint contract (implementation side, @员工三号)：Source of truth for command shapes used by acceptance.sh. Judgement criteria
+ - Implementation notes：- Lock: a lock directory .forge/runs/<id>/.events.lock created with
+
+## docs/error-codes.md
+- Error codes (forge.protocol/v1)：Every error emitted by validate, run and verify-chain has exactly six keys:
+  - Fixture column —, and why：- E_ILLEGAL_JUMP [P0.5] — no P0 trigger source: under the back-edge definition,
+ - Error-structure tests (one list, consumed by the validator unit tests)
+ - Runtime errors (M2-B, #流水线:#9) — notes only：Notes for the four E_RUNTIME_ codes the --runtime <stage> path produces.
+
+## docs/node-lifecycle.md
+- Agent 节点生命周期规范（草案，待逐条批注）：状态：草案。只写规范，不改代码；src/ 一行没动。依据 main = a43821bd。
+ - 0. 两条执行器路径（现状，行号以 main = a43821bd 为准）：下面的 1–7 每一条都要在两条路径上各判一次，除非该条只对其中一条有意义（写明是哪条）。
+  - 1. 单节点时限：现状：假执行器 spawnSync 无超时（src/run.js:972），一次挂住整条 run 与锁一起等；真运行时只有当它在 --runtime <stage> 路径上时才有 120 s 默认（src/run.js:558/576），到点杀进程组（:606）。
+  - 2. 四类退出分清：正常返回 / 超时 / 被中止 / 崩溃：现状：正常返回 = stage.end(payload.status)（:310-315）；崩溃 = run.end{status:"crashed"} 且不写 stage.end（:297-301，A5.8），payload 里没有码；超时只存在于真运行时路径（见 §1）；"被中止"没有实现——编排器收到 SIGIN
+  - 3. 中止：谁能停、停下留什么事件：现状：没有用户可用的中止入口；编排器进程收到 SIGINT/SIGTERM 才会杀真运行时进程组（src/run.js:611-612），假执行器在同进程同步调用时收不到处理，也就没有任何事件落盘。
+  - 4. 残留进程：节点返回后子进程一起收，收不掉算不干净退出：现状：假执行器同步且自身不派生；真运行时以 detached:true 起、按进程组杀（:597、:606），但没有在正常返回之后核对进程组是否清空；docs/runtime-binding.md §4 实测过"阶段返回后后代进程仍能追加事件文件"。FORGE_EVENTS 直接把自己这次的事件文件路径交给假执行器（:
+  - 5. 输入墙（第二层）：读不到本次运行的事件文件、改不了检查文件：现状（2026-12-01，#22 ①②，两条执行器路径都落地）：
+  - 6. 人开启 / 人验收：现状：Flow 里 gate 字段已在 schema（protocol/v1/flow-graph.json:22），校验器只认 human/human 并直接报 E_GATE_NO_APPROVER（src/validate.js:400-402）——即目前写人工闸门就会被拒；生成一次运行的"开启"只有 forge
+  - 7. 节点的工具调用清单（看得见）：现状：Submit 里只有 summary + evidence[{check, cmd, exit}]（src/run.js 的 judgeSubmit、fixtures/fake-runner.js 尾部），没有"调了哪些工具、各自参数与结果"；真有内容要等接真运行时。
+ - 附：本节结论对现有判据的影响：- 不改 A4/A5 的任何判据；第 2、4、5 条是给现有行为补"分得清 / 看得出来"的判定。
+ - 落地顺序（员工一号 2018d9cc / 33edbede 排的，三步，每步一个 PR、带反例测试，不合并着推）：1. 第 1 + 2 条（单节点时限 + 四类退出分清）：假执行器路径也能被时限掐断，这是"停不下来"的根。
+ - 附：凭据对象（M3 第 4 块，员工一号 7d5e5805）：边界、形状、命令、判红与 V4.1–V4.6 以员工一号的方案为准；本节只记落在本代码里的三件事，免得下一个读 §5 的人把它们当成输入墙的一部分：
+ - 附：职责（role）层（#流水线:#25，员工一号 23c0de04 / shangxinha db8fcb48）：本层回答「在这个项目里，担任这个角色的人/agent 共同认同的目标和判据」；它和节点生命周期各条的关系只有两点：
+ - 附：Flow 级参数与节点级时限（#流水线:#28）：payload 只增不删：本块新增两个键，已有键的名称、类型与语义不变，读旧 run 的程序无需改动。
+ - 附：普通节点（script / judge，#流水线:#29）：shangxinha ab775a7f：「这些简单的任务没必要再让 agent 去处理」。Flow 节点除了 uses: block:<id>@<n>（agent 节点），还可以是普通节点，用 type: 指明：
+ - 附：类型目录（src/flow-schema.js，#流水线:#31）：shangxinha bc3af050：「根据 yaml … 确定 flow 流程图，保证一致性的同时也能确定暴露了哪些参数」。
+ - 附：type: call 节点与连接器（#流水线:#30，shangxinha 649efd71）：- 只有一种新节点类型 call（没有独立的 http 类型）：connector: <name> 指向项目里的 connectors/<name>.yaml；with 给连接器的输入，outputs 声明它能提供什么（submit.outputs，下游用 {{<node>.<output>}} 取）。
+ - 附：开始节点与同流程并发上限（#流水线:#43 ②）：- flow 的第一个节点是 type: start，只承载 params/triggers/concurrency，不可执行、不是一步（没有 stage.start/stage.end，不计 iteration）；run 从它的唯一出边进入，run.start.payload.start 记配置摘要。目标与验收永远由
+ - 附：agent 节点的结构化输出（#流水线:#46）：块在 v<n>.yaml 里声明 outputs: {plan: {type: json}} 时，agent 节点的 $OUTPUT_SCHEMA 槽（在固定前缀之后、$MEMORY 之后）写出从声明生成的 JSON schema：{"type":"object","additionalProperties":fals
+ - 附：项目记忆的落盘与检索（#流水线:#35）：v2.4 §3.3.3 的四层里，L0 一直是事件流；这一节补 L1/L2 真正落盘：
+ - 附：跳过唤醒的复用（cache: reuse，#流水线:#40）：shangxinha 1bc25a30：同样输入不唤醒，按同一版本的上次结果再走一遍。默认关，节点写 cache: reuse 才生效。
+
+## docs/node-selection.md
+- 节点选型标准：shangxinha c94d3796 / d6dade5a：灵活多变的功能交给 agent 节点，稳定的交给非 agent 节点，避免换一个网站就重构流水线。
+ - 判据：按顺序问自己四个问题
+  - 1. 这一步的"输出形状"是否固定、可校验？：- 固定（JSON 字段、文件、页面、退出码）→ 非 agent（script / judge / call）。
+  - 2. 这一步对同一输入是否应该给出同一答案？：- 应一致（去重、计数、格式转换、抽取字段）→ 非 agent。确定性是资产。
+  - 3. 这一步是否需要"看情况自己想办法"？：- 要（"这个网站的列表页长什么样"、"这份数据里哪些是热点"）→ agent。
+  - 4. 这一步放错节点，会多久坏一次？：- 站点改版、写法改变会让它坏（易变）→ agent；agent 失败只需改提示词/重跑，不用改流水线。
+ - 落到我们的节点类型
+ - 三条硬规则（写进 prompt）：1. 能写死的不给 agent：任何可以用 judge 或 script 判定的，不进 agent 节点；agent 只做"必须理解内容"的事。
+ - 怎么自检一条流水线：拿两个目标站点（或同一流程的两个 params），把它们写成同一模板的两次运行，然后断言：
+
+## docs/runtime-binding.md
+- 接真实 agent 运行时：需要先定的边界（M2-B 第 1 步）：状态：提案，待拍板。本文只写「接真运行时要把哪些边界定死」和现有代码在这几处的实际行为，选哪家运行时、谁持有凭据、计费算谁的，留「待 shangxinha 定」。
+ - 0. 现状（已核实）：- 阶段执行器固定为仓库里的假程序：src/run.js:285（invokeRunner）里取 fixtures/fake-runner.js，src/run.js:290-294 用 spawnSync(process.execPath, [script, stage]) 同步跑一次；没有第二种执行器，没有超时、没
+ - 1. 接法（推荐形态）：保留现有 runner 契约不变，把「怎么执行」抽成一个执行器后端，按 AgentSpec 的 runtime.runner 选。
+ - 2. 六个待定边界
+ - 3. 两种形态的代价
+ - 4. 实测：接真运行时会暴露的现有三个缺口：探针都在 main（d9c8d356）的干净副本上跑，脚本 sha256 见下；只用本机 Node，没有网络、没有凭据。
+ - 5. 对 P0 / P0.5 范围的影响：- P0（M2 第 2 步，只换 design 阶段）：执行器后端抽一层 + 一个适配器 + 超时 + 四条新码；A4/A5 判据不改；node --test 与 acceptance 不得出现新 FAIL；新增一条「运行时失败 → 结构化错误 + 退出码非 0」的测试。输入墙（只读挂载或只传副本）与后代进程清理若不做
+ - 6. 待 shangxinha 定（三项，定了才能进第 2 步）：1. 运行时形态：本机进程还是远程 API；选后者，指出是哪家的接口或哪个网关。
+ - 附：本文引用的文件与行：src/run.js、src/eventlog.js、src/validate.js、protocol/v1/spec.json、blocks/design/v1.yaml、flows/main.yaml、docs/error-codes.md；文档条文 v2.4 §2.3、§3.1、§3.2、A4.4、A5.5、A5
+ - 附二：design 接 opencode（#流水线:#24，2026-12-01）：§6 的三件已由 shangxinha 拍定：运行时 = 本机 opencode，密钥放 18991 那台部署机（凭据对象 #23），只把 design 一个阶段接真模型。落在代码里的样子：
+ - 附三：节点可指定执行器 + 固定前缀（#流水线:#26，员工一号 06fde83b）：- 解析：node.runtime.executor（Flow）> AgentSpec runtime.runner > 平台默认 opencode；runtime.model 可随其一并给。不自动选；名字不在 opencode | claude-code | codex（加测试用的 fake）里 → E_RUNTIM
+
+## docs/sub-pipeline.md
+- 子流水线节点 type: pipeline（#流水线:#36）：一句话：一个节点 = 一次独立的子 run。父 run 在自己的事件链里只记这件事的结果摘要；
+ - 父里记了什么：- stage.start.payload.pipeline = { path, sha256, version, wait }：调用那一刻子 flow 的
+ - 失败：- 子 run 失败（blocking）→ 父 stage.end(failed)，错误码 E_SUBPIPELINE_FAILED，
+ - 版本：version: sha256:<hex> 钉的是「这次调用要跑的字节」。目前没有历史版本存储：只有
+ - 中止：人对父 run forge abort 时，在跑的子 run 会收到它自己的 abort 请求（同一份
+ - 校验：- wait 只接受 blocking / async，其它值是 E_SCHEMA_INVALID；
+ - 例子：test/fixtures/pipeline/ 下的 9 个小 flow 是测试用的（parent / child / fail / async / abort /
+
+## docs/triggers-and-finally.md
+- 触发、收尾与重试（#流水线:#39）：三件，都只作用于节点生命周期，不改"谁来推进"：推进仍然只有编排器。
+ - 1. Flow 顶层 triggers：yaml
+ - 2. 收尾：on: {always: true} 与节点 finally: true：- on: {always: true}（或 on: always）：一条兜底边——pass/fail/error 边都没匹配时走它；
+ - 3. 节点级 retry：yaml
+ - 4. script 节点也响应中止：type: script / type: judge 的节点现在与 agent 节点一样轮询中止请求：人中止后，脚本的整个进程组

@@ -1,0 +1,151 @@
+// #流水线:#58 (AG-1): the butler answers from this checkout, read-only, and says when
+// it cannot — a fake claude binary for the model, nothing leaves the machine.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawnSync } from 'node:child_process';
+import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe } from '../src/homer.js';
+
+const REPO = new URL('..', import.meta.url).pathname;
+const FORGE = path.join(REPO, 'bin', 'forge.js');
+
+// A project copy with a fake claude on PATH: it records the prompt it got and prints
+// one claude-shaped document whose `result` cites a real doc file.
+function project({ answer = '见 docs/node-selection.md 的「判据」：灵活多变的交给 agent。', delay = 0, exit = 0 } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-homer-'));
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'package.json', 'docs', 'examples', 'ui', 'tools']) {
+    fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
+  }
+  fs.writeFileSync(path.join(root, 'README.md'), fs.readFileSync(path.join(REPO, 'README.md'), 'utf8'));
+  const bindir = path.join(root, 'fake-bin');
+  fs.mkdirSync(bindir, { recursive: true });
+  // a shell wrapper execs a CommonJS script: the butler runs the binary from its own
+  // scratch dir (outside this package), so a bare `.cjs` is what keeps `require` valid
+  const script = path.join(bindir, 'claude.cjs');
+  fs.writeFileSync(script, `#!/usr/bin/env node
+const fs = require('fs');
+if (process.argv[2] === '--version') { console.log('2.1.335 (Claude Code)'); process.exit(0); }
+let input = '';
+process.stdin.on('data', (c) => (input += c));
+process.stdin.on('end', () => {
+  fs.writeFileSync(${JSON.stringify(path.join(root, 'last-prompt.txt'))}, input);
+  setTimeout(() => {
+    process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: ${JSON.stringify(answer)}, usage: { input_tokens: 120, output_tokens: 30 }, total_cost_usd: 0.001 }) + String.fromCharCode(10));
+    process.exit(${exit});
+  }, ${delay});
+});
+`, { mode: 0o644 });
+  const bin = path.join(bindir, 'claude');
+  fs.writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 });
+  return { root, bin, bindir };
+}
+
+// the real server; the butler's model is the fake binary (HOMER_BIN is read by
+// askHomer at call time, so each project's fake is set right before its server)
+async function serve(root, extra = {}) {
+  process.env.HOMER_BIN = extra.bin ?? path.join(root, 'fake-bin', 'claude');
+  const { createServer } = await import('../src/serve.js');
+  const s = createServer({ rootDir: root, scheduler: false, ...(extra.server ?? {}) });
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  return { s, port: s.address().port };
+}
+const get = async (port, p) => { const r = await fetch(`http://127.0.0.1:${port}${p}`); return { status: r.status, body: await r.json() }; };
+const post = async (port, p, body) => { const r = await fetch(`http://127.0.0.1:${port}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+
+test('#58 the generated context lists this version\'s headings and --check tells a stale file', () => {
+  const root = project().root;
+  const want = homerContextDoc(root);
+  assert.match(want, /## docs\/node-selection\.md/);
+  assert.match(want, /判据/);
+  assert.equal(contextIsCurrent(root), true, 'the committed prompts/homer-context.md is current');
+  fs.writeFileSync(path.join(root, 'docs', 'node-selection.md'), `${fs.readFileSync(path.join(root, 'docs', 'node-selection.md'), 'utf8')}\n## 新的一节\n新内容\n`);
+  assert.equal(contextIsCurrent(root), false, 'a docs change makes it stale until regenerated');
+  const r = spawnSync(process.execPath, [path.join(root, 'tools', 'homer-prompt.mjs'), '--root', root, '--check'], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  const w = spawnSync(process.execPath, [path.join(root, 'tools', 'homer-prompt.mjs'), '--root', root], { encoding: 'utf8' });
+  assert.equal(w.status, 0, w.stderr);
+  const c = spawnSync(process.execPath, [path.join(root, 'tools', 'homer-prompt.mjs'), '--root', root, '--check'], { encoding: 'utf8' });
+  assert.equal(c.status, 0, c.stderr);
+});
+
+test('#58 /homer/context is this version\'s facts; /homer/ask answers with sources and usage; the conversation is kept', async () => {
+  const { root } = project();
+  const { s, port } = await serve(root);
+  try {
+    const ctx = await get(port, '/homer/context');
+    assert.equal(ctx.status, 200);
+    assert.deepEqual(ctx.body.runs, [], 'no runs yet');
+    assert.ok(ctx.body.blocks.length > 5, 'the block list');
+    assert.ok(ctx.body.examples.some((e) => e.name === 'web-digest'), 'the examples');
+    assert.equal(ctx.body.promptCurrent, true);
+    assert.equal(typeof ctx.body.port, 'number');
+
+    const r = await post(port, '/homer/ask', { question: '什么时候该用 agent 节点？' });
+    assert.equal(r.status, 200);
+    assert.match(r.body.answer, /判据/);
+    assert.deepEqual(r.body.sources, [{ file: 'docs/node-selection.md', heading: '判据：按顺序问自己四个问题' }], 'the source is the file and the heading the answer cites');
+    assert.deepEqual(r.body.runtime.usage, { input_tokens: 120, output_tokens: 30, total_cost_usd: 0.001 });
+    assert.equal(r.body.promptCurrent, true);
+    // the model got the prompt with the question and the generated context
+    const prompt = fs.readFileSync(path.join(root, 'last-prompt.txt'), 'utf8');
+    assert.match(prompt, /什么时候该用 agent 节点/);
+    assert.match(prompt, /本版能力与限制/);
+
+    const chat = await get(port, `/homer/ask?session=${r.body.session}`);
+    assert.equal(chat.status, 200);
+    assert.deepEqual(chat.body.entries.map((e) => e.kind), ['question', 'answer']);
+    const sessions = await get(port, '/homer/chat');
+    assert.ok(sessions.body.sessions.some((x) => x.session === r.body.session));
+  } finally {
+    s.close();
+  }
+});
+
+test('#58 a runtime that times out or fails is E_HOMER_UNAVAILABLE with the reason, never an answer', async () => {
+  const slow = project({ delay: 3000 });
+  const s1 = await serve(slow.root, { server: { homer: { ask: (args) => import('../src/homer.js').then((m) => m.askHomer({ ...args, timeoutMs: 200 })) } } });
+  try {
+    const r = await post(s1.port, '/homer/ask', { question: 'anyone?' });
+    assert.equal(r.body.errors?.[0]?.code, 'E_HOMER_UNAVAILABLE');
+    assert.match(r.body.errors[0].fix.detail, /no answer within/);
+    assert.equal(r.body.answer, undefined);
+    assert.equal((await get(s1.port, '/homer/chat')).body.sessions[0].session, r.body.session, 'the failure is in the conversation, with its own kind');
+    assert.ok((await get(s1.port, `/homer/ask?session=${r.body.session}`)).body.entries.some((e) => e.kind === 'error'));
+  } finally {
+    s1.s.close();
+  }
+  const broken = project({ exit: 1 });
+  const s2 = await serve(broken.root);
+  try {
+    const r = await post(s2.port, '/homer/ask', { question: 'anyone?' });
+    assert.equal(r.body.errors?.[0]?.code, 'E_HOMER_UNAVAILABLE');
+    assert.match(r.body.errors[0].fix.detail, /exit 1/);
+  } finally {
+    s2.s.close();
+  }
+});
+
+test('#58 ask with a run id says which run; an unknown run is a 200-shaped refusal naming it', async () => {
+  const { root } = project();
+  const { s, port } = await serve(root);
+  try {
+    const bad = await post(port, '/homer/ask', { question: 'q', run: 'no-such-run' });
+    assert.equal(bad.body.errors?.[0]?.code, 'E_INVALID_ARGS');
+    assert.match(bad.body.errors[0].fix.action, /does not name a run/);
+  } finally {
+    s.close();
+  }
+});
+
+test('#58 helpers: session ids are safe; sources only name things that exist; a run digest reads its steps', () => {
+  assert.equal(sessionFileSafe('a-b.c_1'), 'a-b.c_1');
+  assert.throws(() => sessionFileSafe('../x'));
+  assert.equal(sessionFileSafe(''), 'default', 'an empty session means the default one');
+  assert.ok(headings('# A\nfirst\n### C').some((h) => h.title === 'A'));
+  const { root } = project();
+  assert.deepEqual(sourcesOf(root, { answer: '见 docs/nope.md' }), [], 'a file that does not exist is not a source');
+  assert.deepEqual(runDigest(root, 'x', { recordRun: () => null }), null);
+});
