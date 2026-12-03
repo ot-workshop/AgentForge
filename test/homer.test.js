@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
-import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe } from '../src/homer.js';
+import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe, PAGES, pageAnchors } from '../src/homer.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const FORGE = path.join(REPO, 'bin', 'forge.js');
@@ -148,4 +148,19 @@ test('#58 helpers: session ids are safe; sources only name things that exist; a 
   const { root } = project();
   assert.deepEqual(sourcesOf(root, { answer: '见 docs/nope.md' }), [], 'a file that does not exist is not a source');
   assert.deepEqual(runDigest(root, 'x', { recordRun: () => null }), null);
+});
+
+test('#58 the context describes the pages a reader sees, and every page it names still exists', () => {
+  const text = homerContextDoc(REPO);
+  assert.match(text, /## 页面/);
+  for (const page of Object.keys(PAGES)) assert.ok(text.includes(`### ${page}`), page);
+  assert.match(text, /底部「运行」/);
+  assert.match(text, /失败原因与修法/);
+  for (const a of pageAnchors()) {
+    if (a.file) {
+      const html = fs.readFileSync(path.join(REPO, a.file), 'utf8');
+      for (const id of a.ids) assert.ok(html.includes(`id="${id}"`), `${a.page}: ${a.file} has #${id}`);
+      for (const x of a.extra ?? []) assert.ok(fs.readFileSync(path.join(REPO, x.file), 'utf8').includes(x.ids[0]), `${a.page}: ${x.file} renders #${x.ids[0]}`);
+    }
+  }
 });
