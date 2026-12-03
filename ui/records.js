@@ -6,8 +6,14 @@
 import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge } from './records-live.js';
 import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 
-const page = (() => {
-  const $ = (id) => document.getElementById(id);
+// 员工一号 2026-12-03: the page used to be ONE self-invoking closure. Any error thrown
+// while painting (e.g. a non-node passed to appendChild) became an unhandled
+// rejection inside it and the module still evaluated, so the page looked empty with
+// nothing in the console. The body is now exported as `createPage(document)`: the
+// module itself runs on the browser's real document, and a test can hand it a fake
+// one that follows the browser's rule (appendChild takes a Node, nothing else).
+export function createPage(doc) {
+  const $ = (id) => doc.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const state = { version: null, runId: null, events: new Map(), source: null, lastSeq: 0 };
 
@@ -72,7 +78,7 @@ const page = (() => {
     tbody.innerHTML = '';
     for (const run of rows) {
       const t = endText(run.status === 'running' ? null : { payload: { status: run.status, code: run.code, reason: run.reason, loopId: run.loopId, iterations: run.iterations, fix: run.fix } });
-      const tr = document.createElement('tr');
+      const tr = doc.createElement('tr');
       tr.className = run.status === 'running' ? 'running' : ['failed', 'timeout', 'aborted', 'crashed'].includes(t.cls) ? t.cls : '';
       // A rerun row says what it continues, from its own run.start.payload (#流水线:#18);
       // a run without that value shows nothing extra.
@@ -113,7 +119,7 @@ const page = (() => {
     svg.removeAttribute?.('height');
     const NS = 'http://www.w3.org/2000/svg';
     const mk = (tag, attrs = {}) => {
-      const n = document.createElementNS(NS, tag);
+      const n = doc.createElementNS(NS, tag);
       for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
       return n;
     };
@@ -214,7 +220,7 @@ const page = (() => {
         const cell = facts && facts.querySelector?.('span.muted');
         if (perms && cell) cell.append(` · ${perms.label}：${perms.detail}`);
       }
-      const tr = document.createElement('tr');
+      const tr = doc.createElement('tr');
       // #45: the graph's square and this row are the same step
       if (tr.dataset) tr.dataset.step = `${c.stage}@${c.iteration ?? 1}`;
       tr.innerHTML = `<td>${esc(c.stage)}</td><td>@${esc(c.iteration)}</td>` +
@@ -222,8 +228,12 @@ const page = (() => {
         `<td><span class="seq" title="事件 seq ${esc(c.lastSeq)}，见 /events?run=${esc(state.runId)}">${esc(c.lastSeq)}</span></td>` +
         `<td>${io(start)}</td><td>${io(end)}</td>`;
       tbody.appendChild(tr);
-      if (facts) tbody.appendChild(facts);
-      if (tools) tbody.appendChild(tools);
+      // appendChild takes a Node in a real browser; a plain step has '' (facts or
+      // tools inserted as HTML text) — inserting that text, never appending it
+      if (facts && typeof facts === 'string') tbody.insertAdjacentHTML('beforeend', facts);
+      else if (facts) tbody.appendChild(facts);
+      if (tools && typeof tools === 'string') tbody.insertAdjacentHTML('beforeend', tools);
+      else if (tools) tbody.appendChild(tools);
     }
   }
 
@@ -232,7 +242,7 @@ const page = (() => {
   function stageFacts(c, start, end) {
     const line = stageFactsLine(start?.payload, end?.payload);
     if (!line) return '';
-    const tr = document.createElement('tr');
+    const tr = doc.createElement('tr');
     tr.className = 'facts';
     tr.dataset.for = `${c.stage}@${c.iteration}`;
     tr.innerHTML = `<td></td><td colspan="5"><span class="muted">${esc(line)}</span></td>`;
@@ -267,7 +277,7 @@ const page = (() => {
     const ol = $('timeline');
     ol.innerHTML = '';
     for (const ev of events) {
-      const li = document.createElement('li');
+      const li = doc.createElement('li');
       const seq = `<span class="seq" title="${esc(JSON.stringify(ev.payload ?? {}))}">#${esc(ev.seq)}</span> `;
       if (ev.type === 'flow.goto') li.innerHTML = seq + esc(gotoText(ev));
       else if (ev.type === 'run.end') {
@@ -412,20 +422,24 @@ const page = (() => {
     route();
   }
   return { renderCells, renderGraph, flashRow };
-})();
+}
+
+const page = typeof document === 'undefined' ? null : createPage(document);
 
 // `node --test` reaches the paint path through this: the same renderCells the page
 // uses, handed its own event set. Nothing runs at import time without a DOM.
-export const renderCellsForTest = (cells, events) => {
+export const renderCellsForTest = (cells, events, { doc = null } = {}) => {
   const map = new Map();
   for (const ev of events) map.set(ev.seq, ev);
-  return page.renderCells(cells, map);
+  const p = doc ? createPage(doc) : page;
+  return p.renderCells(cells, map);
 };
 
 // #45: the same graph paint path, for a test: it hands `renderGraph` the cells and
 // the event map and returns the graph it painted (null without a DOM).
-export const renderGraphForTest = (cells, events) => {
+export const renderGraphForTest = (cells, events, { doc = null } = {}) => {
   const map = new Map();
   for (const ev of events) map.set(ev.seq, ev);
-  return page.renderGraph(cells, map);
+  const p = doc ? createPage(doc) : page;
+  return p.renderGraph(cells, map);
 };
