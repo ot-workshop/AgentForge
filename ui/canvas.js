@@ -35,6 +35,11 @@ const state = {
   // facts (a rerun's `run.start.payload.resumed_from`); the progress panel read
   // `state.events` before this field existed and threw on every render (#54)
   events: new Map(),
+  // #59 (AG-2): which right-column tab the reader has (选中 / 流程 / 管家) and whether
+  // the column is folded away; the butler's conversation, as the server keeps it
+  tab: 'selection',
+  panelCollapsed: false,
+  homer: { session: null, entries: [], sending: false, since: null, error: null },
   // #32 step 3: the flow file and the run-panel values (a run's values, not the
   // flow's defaults); `save-path` is the project-relative path the page will run.
   flowFile: null,
@@ -305,6 +310,13 @@ async function liveTick() {
 async function selectRun(id) {
   stopLive();
   state.runId = id || null;
+  // #59 (员工一号): ?run= is the only place the picked run lives — a reload and the
+  // butler both read it; picking here writes it.
+  {
+    const u = new URL(location.href);
+    if (id) u.searchParams.set('run', id); else u.searchParams.delete('run');
+    history.replaceState(null, '', u);
+  }
   state.runEnd = null;
   state.lastSeq = 0;
   state.cells = [];
@@ -464,20 +476,188 @@ function field(label, input) {
   return l;
 }
 
+// ---------- right column: tabs, fold, the butler (#59, AG-2) ----------
+const HOMER_POLL_MS = 2000;
+const HOMER_LIMIT_MS = 90_000;
+
+function renderTabs() {
+  const tabs = { selection: el('tab-selection'), flow: el('tab-flow'), homer: el('tab-homer') };
+  const panes = { selection: el('pane-selection'), flow: el('pane-flow'), homer: el('pane-homer') };
+  if (!tabs.selection) return;
+  for (const [k, b] of Object.entries(tabs)) {
+    const on = state.tab === k && !state.panelCollapsed;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+    if (!b.dataset.wired) {
+      b.dataset.wired = '1';
+      b.addEventListener('click', () => { state.tab = k; state.panelCollapsed = false; render(); if (k === 'homer') homerOpen(); });
+    }
+  }
+  const fold = el('tab-fold');
+  if (fold && !fold.dataset.wired) {
+    fold.dataset.wired = '1';
+    fold.addEventListener('click', () => { state.panelCollapsed = !state.panelCollapsed; render(); });
+  }
+  if (fold) fold.textContent = state.panelCollapsed ? '»' : '«';
+  for (const [k, p] of Object.entries(panes)) if (p) p.hidden = state.panelCollapsed || state.tab !== k;
+  if (tabs.selection?.parentElement?.parentElement) tabs.selection.parentElement.parentElement.classList.toggle('collapsed', state.panelCollapsed);
+  // the flow tab's fields are the selection pane's (the same catalog form); they are
+  // rendered by renderInspector's own body below, so only their visibility is here
+  const selTitle = el('sel-title');
+  if (selTitle) selTitle.hidden = true;
+  if (state.tab === 'flow' && !state.panelCollapsed) {
+    const head = el('flow-head');
+    if (head) head.hidden = false;
+    const wrap = el('flow-wrap');
+    if (wrap) wrap.hidden = false;
+  }
+  if (state.tab === 'homer' && !state.panelCollapsed) renderHomer();
+}
+
+function homerEl(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+// The butler's pane: the conversation the server keeps, a question box, and the run
+// the reader is looking at (from ?run=, the one source of truth for it).
+async function homerOpen() {
+  const log = el('homer-log');
+  if (!log) return;
+  if (el('homer-form') && !log.dataset.wired) {
+    log.dataset.wired = '1';
+    const form = el('homer-form');
+    form?.addEventListener?.('submit', (ev) => { ev.preventDefault(); homerAsk(); });
+    el('homer-new')?.addEventListener?.('click', () => homerNewSession());
+    el('homer-session')?.addEventListener?.('change', () => { state.homer.session = el('homer-session').value || null; homerLoad(); });
+  }
+  const sessions = await fetch('/homer/chat').then((r) => (r.ok ? r.json() : { sessions: [] })).catch(() => ({ sessions: [] }));
+  const sel = el('homer-session');
+  if (sel) {
+    sel.replaceChildren();
+    for (const s of sessions.sessions ?? []) sel.append(new Option(`${s.session}${s.at ? ` · ${s.at.slice(5, 16)}` : ''}`, s.session));
+    if (state.homer.session) sel.value = state.homer.session;
+    else if (sel.options.length) state.homer.session = sel.options[0].value;
+    sel.value = state.homer.session ?? '';
+  }
+  await homerLoad();
+}
+
+async function homerLoad() {
+  const q = state.homer.session ? `?session=${encodeURIComponent(state.homer.session)}` : '';
+  const j = await fetch(`/homer/ask${q}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (j?.session) state.homer.session = j.session;
+  if (Array.isArray(j?.entries)) state.homer.entries = j.entries;
+  renderHomer();
+}
+
+async function homerNewSession() {
+  const j = await fetch('/homer/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (j?.session) { state.homer.session = j.session; state.homer.entries = j.entries ?? []; }
+  renderHomer();
+}
+
+function currentRunForHomer() {
+  return new URL(location.href).searchParams.get('run');
+}
+
+// #59 (员工一号 323df65b): the POST is synchronous — render its answer when it comes
+// back; a 2 s poll only covers "the POST failed but the server did write the answer".
+// The 90 s ceiling is the server's: the button shows the seconds used and is replaced
+// by the server's own error, not a second timeout of our own.
+async function homerAsk() {
+  if (state.homer.sending) return;
+  const box = el('homer-question');
+  const text = String(box?.value ?? '').trim();
+  if (!text) return;
+  const run = currentRunForHomer();
+  state.homer.sending = true;
+  state.homer.startedAt = Date.now();
+  state.homer.error = null;
+  if (box) box.value = '';
+  renderHomer();
+  const stopTick = setInterval(() => renderHomer(), 1000);
+  let j = null;
+  try {
+    const r = await fetch('/homer/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(run ? { run } : {}), ...(state.homer.session ? { session: state.homer.session } : {}) }) });
+    j = await r.json().catch(() => null);
+  } catch {
+    j = null;
+  }
+  clearInterval(stopTick);
+  state.homer.sending = false;
+  if (j?.session) state.homer.session = j.session;
+  // the question is shown at once, then the POST's own answer (or its refusal) — the
+  // conversation file is the store, but the reply is what the reader is waiting for
+  state.homer.entries = [...state.homer.entries, { kind: 'question', question: text }];
+  if (j && !j.errors && typeof j.answer === 'string') {
+    state.homer.entries.push({ kind: 'answer', answer: j.answer, sources: j.sources ?? [], runtime: j.runtime ?? {}, duration_ms: j.runtime?.duration_ms, usage: j.runtime?.usage });
+  } else {
+    state.homer.error = j?.errors?.[0] ?? { code: 'E_HOMER_UNAVAILABLE', fix: { action: '没有收到回答', detail: '网络或服务不可用' } };
+    // the fallback poll: the answer may still have been written even if the reply was lost
+    await new Promise((r) => setTimeout(r, HOMER_POLL_MS));
+    await homerLoad();
+    const last = [...state.homer.entries].reverse().find((e) => e.kind === 'answer' || e.kind === 'error');
+    if (last?.kind === 'answer') state.homer.error = null;
+    else if (last?.kind === 'error') state.homer.error = j?.errors?.[0] ?? { code: last.code ?? 'E_HOMER_UNAVAILABLE', fix: { action: '上次提问失败' } };
+  }
+  renderHomer();
+}
+
+function renderHomer() {
+  const log = el('homer-log');
+  if (!log) return;
+  const run = currentRunForHomer();
+  const rl = el('homer-run');
+  if (rl) {
+    rl.hidden = !run;
+    rl.textContent = run ? `问题会带上当前打开的运行 ${run}` : '';
+  }
+  log.replaceChildren();
+  for (const e of state.homer.entries) {
+    if (e.kind === 'question') log.append(homerEl('li', 'q', e.question));
+    else if (e.kind === 'answer') {
+      const li = homerEl('li', 'a', e.answer);
+      if (Array.isArray(e.sources) && e.sources.length) {
+        const d = document.createElement('details');
+        d.append(homerEl('summary', null, `来源（${e.sources.length}）`));
+        for (const s of e.sources) {
+          const row = s.run ? `运行 ${s.run}（见 /records#${s.run}）` : `${s.file}${s.heading ? ` · ${s.heading}` : ''}`;
+          d.append(homerEl('div', 'src', row));
+        }
+        li.append(d);
+      }
+      if (e.usage?.input_tokens !== undefined || e.duration_ms !== undefined) {
+        li.append(homerEl('p', 'meta', [e.duration_ms !== undefined ? `${(e.duration_ms / 1000).toFixed(1)} s` : null, e.usage?.input_tokens !== undefined ? `输入 ${e.usage.input_tokens} / 输出 ${e.usage.output_tokens ?? '?'}` : null, e.usage?.total_cost_usd !== undefined ? `$${e.usage.total_cost_usd.toFixed(4)}` : null].filter(Boolean).join(' · ')));
+      }
+      log.append(li);
+    }
+  }
+  const btn = el('homer-send');
+  if (btn) {
+    btn.disabled = state.homer.sending;
+    btn.textContent = state.homer.sending ? `回答中… ${Math.max(0, Math.floor((Date.now() - (state.homer.startedAt ?? Date.now())) / 1000))} s` : '问';
+  }
+  if (state.homer.error) {
+    const err = state.homer.error;
+    log.append(homerEl('li', 'err', `${err.code ?? 'E_HOMER_UNAVAILABLE'}：${err.fix?.action ?? ''}${err.fix?.detail ? `（${err.fix.detail}）` : ''}`));
+  }
+}
+
 // #56 (shangxinha 1d7a149a): picking a node is about that node — the panel shows
 // the node's own options and nothing else. The flow's fields and the run's picker
 // come back when nothing is selected.
 function renderInspector() {
   const selPane = el('inspector');
-  const flowH = el('flow-head');
   const hasNode = state.sel?.kind === 'node';
-  // the headings and panes that do not belong to the selection step aside; the run
-  // bar under the canvas describes the whole run, so it stays (#89)
-  flowH.hidden = hasNode;
-  el('flow-wrap').hidden = hasNode;
+  // #59 (AG-2): the column is three tabs (选中 / 流程 / 管家). Picking a node is the
+  // 选中 tab's business — it moves the reader there, so the #86/#91 rule (a node's
+  // options, not the flow's) keeps holding without a second set of show/hide rules.
+  if (hasNode && state.tab !== 'selection') state.tab = 'selection';
   if (selPane) selPane.classList.toggle('focus', hasNode);
-  const title = el('sel-title');
-  if (title) title.hidden = false;
+  renderTabs();
 
   const ff = el('flow-fields');
   ff.replaceChildren();
