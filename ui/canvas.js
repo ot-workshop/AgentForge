@@ -500,11 +500,43 @@ function renderInspector() {
   const box = el('selection');
   box.replaceChildren();
   if (!state.sel) {
-    box.append(elt('p', 'muted', '点节点或连线编辑；拖块库到画布添加节点；拖节点右圆点到另一节点左圆点连线。'));
+    // #55 (shangxinha 1d7a149a): with nothing selected the panel says what to do
+    // next, in the order a first visit needs it — and which step is done.
+    const empty = !state.flow.nodes.length;
+    box.append(renderSteps(empty));
+    if (!empty) box.append(elt('p', 'muted', '点节点或连线编辑；拖块库到画布添加节点；拖节点右圆点到另一节点左圆点连线。'));
+    queueMicrotask(paintSteps);
     return;
   }
   if (state.sel.kind === 'node') renderNodeInspector(box, state.flow.nodes.find((n) => n.id === state.sel.id));
   else renderEdgeInspector(box, state.sel.index);
+}
+
+// After the render has committed, the marks are recomputed from the state as it is
+// then (render() is called from inside event handlers; state.sel is set around them).
+function paintSteps() {
+  const box = el('selection');
+  const list = box?.querySelector('ol.steps');
+  if (!list) return;
+  const empty = !state.flow.nodes.length;
+  [...list.children].forEach((li, i) => {
+    const done = i === 0 ? !empty : i === 1 ? !empty && state.sel?.kind === 'node' : Boolean(state.runId);
+    li.className = done ? 'done' : 'todo';
+  });
+}
+
+// The three steps a first visit needs, each marked done or not from the page's own
+// state: a flow is open (or not), something is selected (or not), a run is watched.
+function renderSteps(empty) {
+  const ul = elt('ol', 'steps');
+  const item = (done, text) => {
+    const li = elt('li', done ? 'done' : 'todo', text);
+    return li;
+  };
+  ul.append(item(!empty, empty ? '第一步：在上方「样例」里选一个流程（或「打开 YAML」）' : '第一步：流程已打开'));
+  ul.append(item(!empty && state.sel?.kind === 'node', empty ? '第二步：点画布上的一个节点，右侧显示它的配置' : '第二步：点画布上的一个节点，看它的配置'));
+  ul.append(item(Boolean(state.runId), '第三步：点「运行」，结果显示在这里；真结果去「运行记录」页'));
+  return ul;
 }
 
 function textAreaFor(obj, onChange) {
