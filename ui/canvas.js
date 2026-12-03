@@ -470,13 +470,11 @@ function field(label, input) {
 function renderInspector() {
   const selPane = el('inspector');
   const flowH = el('flow-head');
-  const runH = el('run-head');
   const hasNode = state.sel?.kind === 'node';
-  // the headings and panes that do not belong to the selection step aside
+  // the headings and panes that do not belong to the selection step aside; the run
+  // bar under the canvas describes the whole run, so it stays (#89)
   flowH.hidden = hasNode;
   el('flow-wrap').hidden = hasNode;
-  runH.hidden = hasNode;
-  el('run-fields').hidden = hasNode;
   if (selPane) selPane.classList.toggle('focus', hasNode);
   const title = el('sel-title');
   if (title) title.hidden = false;
@@ -514,6 +512,13 @@ function renderInspector() {
     const empty = !state.flow.nodes.length;
     box.append(renderSteps(empty));
     if (!empty) box.append(elt('p', 'muted', '点节点或连线编辑；拖块库到画布添加节点；拖节点右圆点到另一节点左圆点连线。'));
+    // the page's own Run button lives where the flow settings are (the run panel):
+    // put it in the selection pane too, so it is reachable with a node selected
+    // (that is when the flow settings step aside, #56)
+    const run = elt('button', 'primary', '运行');
+    run.id = 'btn-run-empty';
+    run.addEventListener('click', () => runFlow());
+    box.append(run);
     queueMicrotask(paintSteps);
     return;
   }
