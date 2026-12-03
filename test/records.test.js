@@ -394,7 +394,7 @@ test('#22 四色：/records-live.js 与 records.js 都是 ESM，records.js 从 r
     const page = await get(port, '/records');
     assert.match(page.body, /<script type="module" src="\/records\.js"><\/script>/);
     const js = await get(port, '/records.js');
-    assert.match(js.body, /import \{ stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine \} from '\.\/records-live\.js';/);
+    assert.match(js.body, /import \{ stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine \} from '\.\/records-live\.js';/);
     assert.ok(!/window\.RecordsLive/.test(js.body));
   } finally {
     server.close();
