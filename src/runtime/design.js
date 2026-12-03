@@ -334,6 +334,18 @@ export function opencodeEnv(env) {
 //                     binary is not installed: `claude --version` errors), so the
 //                     adapter uses the documented `claude -p --output-format json`
 //                     and says so in the PR; a deployment must re-measure it.
+// The program's own name, from the binary the stage actually runs (#48):
+// basename only — `/home/raft/.local/bin/claude` → `claude` (a symlink is not
+// followed to its target's name). Null when the basename says nothing about the
+// program: `node`, a JS harness (`*.js|*.mjs|*.cjs`, e.g. the tests' fake
+// executors), or a shell wrapper (`*.sh`, `*.bat`); the caller then falls back to
+// the executor's name, as every earlier version reported.
+export function programName(binary) {
+  const base = String(binary ?? '').split(/[\\/]/).pop() ?? '';
+  if (!base || base === 'node' || /\.(?:js|mjs|cjs|sh|bat|exe)$/i.test(base)) return null;
+  return /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(base) ? base : null;
+}
+
 export function executorArgs(executor, task = {}) {
   if (executor === 'fake') {
     // Harness only: the binary is --runtime-bin and its dialect is opencode's.
@@ -427,12 +439,19 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     // (detaching would make it a new session that a group kill of the leader
     // misses, measured 2026-12-01). Not a leader -> keep our old own-group start.
     const executor = task.executor ?? 'opencode';
-    const argv = executorArgs(executor, task);
+    // #48: a pinned bare program name (`--runtime-bin claude`, not a path) whose
+    // executor is not the node's — e.g. main.yaml's design node, whose executor is
+    // the platform default — must still speak THAT program's dialect: claude got
+    // opencode's `--archived` and refused it (员工一号 84d9729f). argv and event
+    // parsing follow the program that actually runs.
+    const program = programName(binary);
+    const dialect = program === 'claude' ? 'claude-code' : program === 'codex' ? 'codex' : executor;
+    const argv = executorArgs(dialect, task);
     // A model pin, when the node names one (#26): same position for both CLIs that
     // take it as a flag (`-m` before the message/stdin marker).
     if (task.model) {
-      const at = executor === 'codex' ? argv.length - 1 : 0;
-      const flag = { codex: '-m', opencode: '-m', 'claude-code': '--model' }[executor] ?? '-m';
+      const at = dialect === 'codex' ? argv.length - 1 : 0;
+      const flag = { codex: '-m', opencode: '-m', 'claude-code': '--model' }[dialect] ?? '-m';
       argv.splice(at, 0, flag, String(task.model));
     }
     const child = spawn(binary, argv, {
@@ -477,7 +496,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       clearTimeout(timer);
       const elapsed = Date.now() - startedAt;
       const endsAt = new Date(startedAt + elapsed).toISOString();
-      const parsed = parseExecutorEvents(stdout, executor);
+      const parsed = parseExecutorEvents(stdout, dialect);
       if (executor === 'claude-code') {
         // A claude `--print` run reported a failure inside its JSON document.
         try {
@@ -557,7 +576,9 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
           return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the output line does not fit this node\'s schema — ${problemsText(problems)}`, problems, outputs: contract.schema, detail }));
         }
       }
-      const submit = buildSubmit({ reply, planPath, planText, runtime: { name: 'opencode', version }, startedAt, extras });
+      // #48: the program that ran (`claude`, from its basename), not a fixed label;
+      // `version` stays whatever that program printed, whole.
+      const submit = buildSubmit({ reply, planPath, planText, runtime: { name: programName(binary) ?? executor, version, program: binary }, startedAt, extras });
       resolve(submit);
     });
     child.stdin.on('error', () => { /* the child may exit before reading its input */ });

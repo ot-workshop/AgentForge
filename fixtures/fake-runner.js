@@ -18,6 +18,13 @@ const stage = process.argv[2] || process.env.FORGE_STAGE || 'stage';
 const mode = process.env.FORGE_FAKE || '1';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const base = { v: 1, artifacts: [{ path: `out/${stage}`, kind: 'tree' }], summary: `${stage} done`, evidence: [{ check: 'stub', cmd: 'noop', exit: 0 }] };
+// #48: a structured-output node's Submit carries `outputs`; the canvas runner has no
+// products to give, so it states the shape (not an empty one) — the node's own
+// contract still decides whether a value fits.
+if (process.env.FORGE_FAKE_STRUCTURED) {
+  const names = process.env.FORGE_FAKE_STRUCTURED.split(',').filter(Boolean);
+  base.outputs = Object.fromEntries(names.map((k) => [k, { kind: 'needs_login', allowed_host: 'unknown.invalid', fields: ['title'] }]));
+}
 // Credential probe (M3 block 4): `probe-<stage>` reports what this node could read
 // from the credential environment it was given. It names the KEY it saw, never the
 // value; a value that arrived is reported by length + sha256 prefix only after a

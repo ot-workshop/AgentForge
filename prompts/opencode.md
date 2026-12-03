@@ -18,7 +18,7 @@ Stage: $STAGE
 Flow nodes:
 $FLOW_NODES
 Run id: $RUN_ID
-Your working directory: $NODE_DIR
+Your working directory: the current directory (the process's cwd) — write plan.md here by its bare name
 Task: $TASK
 
 What this project remembers that bears on this stage (from earlier runs;

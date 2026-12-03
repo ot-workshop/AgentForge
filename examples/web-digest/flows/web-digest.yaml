@@ -12,8 +12,13 @@ nodes:
       feed_url: { type: string, default: "" }
       list_url: { type: string, default: "" }
       out_dir: { type: string, default: "site-web-digest" }
+  # #48: a real model answering analyze takes 30 s–2 min per call; the default
+  # stage limit (120 s) is too tight. Only runtime.timeout_s / the AgentSpec's
+  # limits.timeout_s are read here (--stage-timeout does not reach an agent node).
   - id: analyze
     uses: block:analyze@1
+    runtime:
+      timeout_s: 300
     with:
       request: "{{params.goal}}"
   # #47: 方案完整不完整看结构（与 fetch 同一份规则），不看模型有没有写 `ok:` 前缀；
@@ -56,7 +61,7 @@ nodes:
   # on --runtime naming it; a test points that binary at a fake.
   - id: digest
     uses: block:digest@1
-    runtime: { runner: opencode }
+    runtime: { runner: opencode, timeout_s: 300 }
     with:
       request: "{{params.goal}}"
       candidates: "{{dedup.unique}}"
