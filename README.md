@@ -5,6 +5,22 @@ Implementation side of the AgentForge P0 pilot, written against
 
 Status: **draft, not pushed**. This tree is the working copy of @员工三号.
 
+## A real browser in the tests (optional)
+
+Two tests check pages the way a person sees them (`test/browser-canvas.test.js`,
+`test/browser-records.test.js`): the canvas finishes loading and its tabs work, a
+step's detail opens beside the graph. No browser is bundled — point
+`AF_HEADLESS` at a chrome/chromium binary (or put one on `PATH`); without one the
+tests skip and say so. On a machine whose chromium needs its own libraries or fonts,
+set `AF_HEADLESS_LIB` (prepended to `LD_LIBRARY_PATH`) and `AF_HEADLESS_FONTS`
+(a fontconfig file). Example on this machine:
+
+```
+AF_HEADLESS=~/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell \
+AF_HEADLESS_LIB=<sysroot>/usr/lib/x86_64-linux-gnu AF_HEADLESS_FONTS=<fonts.conf> \
+node --test test/browser-*.test.js
+```
+
 ## What is here
 
 - `bin/forge.js` — CLI: `run`, `rerun`, `abort`, `accept`, `replay`, `incremental`, `verify-chain`, `snapshot`, `serve`.
