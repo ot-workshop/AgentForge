@@ -70,7 +70,15 @@ export async function runInPage(port, url, expression, { settleMs = 2000, readyM
   let id = 0;
   const pending = new Map();
   const errors = [];
-  const send = (method, params = {}) => new Promise((resolve) => { const i = ++id; pending.set(i, resolve); ws.send(JSON.stringify({ id: i, method, params })); });
+  // 员工一号 2026-12-03: a page that pins the renderer (the canvas page does on this
+  // headless build) never answers an evaluate; without a deadline the test hangs
+  // until the runner's own timeout. Every call gets one, and the error says which.
+  const send = (method, params = {}, timeoutMs = 10000) => new Promise((resolve) => {
+    const i = ++id;
+    const t = setTimeout(() => { pending.delete(i); resolve({ TIMEOUT: true, method }); }, timeoutMs);
+    pending.set(i, (v) => { clearTimeout(t); resolve(v); });
+    ws.send(JSON.stringify({ id: i, method, params }));
+  });
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
     if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); return; }
@@ -80,15 +88,17 @@ export async function runInPage(port, url, expression, { settleMs = 2000, readyM
   try {
     await send('Runtime.enable');
     await send('Page.enable');
-    await send('Page.navigate', { url });
+    const nav = await send('Page.navigate', { url }, 15000);
+    if (nav.TIMEOUT) throw new Error(`the page did not answer Page.navigate within 15 s: ${url}`);
     const deadline = Date.now() + readyMs;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 250));
-      const st = await send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true });
+      const st = await send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }, 5000);
+      if (st.TIMEOUT) throw new Error(`the page stopped answering (the renderer is stuck) within ${readyMs} ms: ${url}`);
       if (st.result?.result?.value === 'complete') break;
     }
     await new Promise((r) => setTimeout(r, settleMs));
-    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, 15000);
     return { value: r.result?.result?.value ?? null, exception: r.result?.exceptionDetails?.exception?.description ?? null, errors };
   } finally {
     ws.close();
