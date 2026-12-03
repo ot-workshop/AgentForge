@@ -26,7 +26,9 @@ export const feedPlan = (url, opts = {}) => ({
   ...(opts.memory ? { memory_writes: [opts.memory] } : {}),
 });
 export const listPlan = (url) => ({ outputs: { plan: { kind: 'ok:list_page', allowed_host: '127.0.0.1', list_url: url, item_selector: 'li.news', fields: ['title', 'url', 'heat'] } } });
-export const digest = (items = [{ title: 'alpha' }, { title: 'beta' }, { title: 'gamma' }]) => ({ outputs: { digest: { title: '今日摘要', items } } });
+// #50: the digest's shape is fixed ({title, items: [{title, url}]}); the fake items
+// carry real links, as a model's would.
+export const digest = (items = [{ title: 'alpha', url: 'https://example.com/alpha' }, { title: 'beta', url: 'https://example.com/beta' }, { title: 'gamma', url: 'https://example.com/gamma' }]) => ({ outputs: { digest: { title: '今日摘要', items } } });
 
 function argv(root, opts) {
   const agents = opts.agents ?? ['analyze', 'digest'];

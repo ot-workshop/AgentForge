@@ -1,0 +1,34 @@
+{
+  "outputs": {
+    "digest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "items"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "description": "one line: today's report's title" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "description": "the items this digest shows, best first",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "url"],
+            "properties": {
+              "title": { "type": "string", "minLength": 1, "description": "the item's title, Chinese or as published; no Markdown" },
+              "url": { "type": "string", "minLength": 1, "pattern": "^https?://[^\\s]+$", "description": "the item's original link, a directly openable http(s) address" }
+            }
+          }
+        },
+        "source": { "type": "string", "description": "optional: which site this digest came from" },
+        "summary": { "type": "string", "description": "optional: one short paragraph of what the day says" }
+      }
+    }
+  },
+  "x-contract": [
+    "items is what this digest shows, in the order you recommend; every item carries its own title and its original link",
+    "each url is the item's original link, directly openable (http or https)",
+    "a title is written for people (Chinese or as published), never with Markdown markup",
+    "source and summary are optional; write the prose report into plan.md, the JSON line carries the fields above only"
+  ]
+}

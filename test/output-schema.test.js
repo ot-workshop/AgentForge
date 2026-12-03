@@ -108,8 +108,31 @@ test('#46 analyze: the plan schema is generated from the block and its schema.js
   assert.equal(validate(c.schema, { plan: { kind: 'feed', allowed_host: 'News Example', fields: [] } }).length > 0, true);
 });
 
-test('#46 digest: its json output has no schema.json, so it stays an unconstrained object (no made-up shape)', () => {
+test('#50 digest: blocks/digest/schema.json fixes {title, items: [{title, url}]}; source/summary are optional', () => {
   const c = structuredOutputContract({ stage: 'digest', project_dir: ROOT, doc: { nodes: [{ id: 'digest', uses: 'block:digest@1' }] } });
+  assert.deepEqual(c.required, ['digest']);
+  const d = c.schema.properties.digest;
+  assert.equal(d.type, 'object');
+  assert.equal(d.additionalProperties, false);
+  assert.deepEqual(d.required, ['title', 'items']);
+  assert.deepEqual(Object.keys(d.properties).sort(), ['items', 'source', 'summary', 'title']);
+  assert.deepEqual(d.properties.items.items.required, ['title', 'url']);
+  assert.equal(d.properties.items.minItems, 1);
+  assert.deepEqual(validate(c.schema, { digest: { title: 'today', items: [{ title: 'a', url: 'https://example.com/a' }] } }), []);
+  assert.deepEqual(validate(c.schema, { digest: { title: 'today', items: [{ title: 'a', url: 'https://example.com/a' }], source: 'hn', summary: 's' } }), [], 'source/summary are accepted');
+  const bad = validate(c.schema, { digest: { title: 'today', items: [{ title: 'a' }] } }, 'outputs');
+  assert.deepEqual(bad.map((p) => p.path), ['outputs.digest.items[0].url']);
+  assert.deepEqual(validate(c.schema, { digest: { items: [] } }, 'outputs').map((p) => p.path).sort(), ['outputs.digest.items', 'outputs.digest.title']);
+});
+
+test('#46 a json output with no schema.json of its own stays an unconstrained object (no made-up shape)', () => {
+  // a block that types a json output but ships no schema.json (the web-digest sample
+  // used to be this case before #50 gave digest its shape)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-noschema-'));
+  fs.cpSync(path.join(ROOT, 'blocks'), path.join(root, 'blocks'), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'agents'), path.join(root, 'agents'), { recursive: true });
+  fs.rmSync(path.join(root, 'blocks', 'digest', 'schema.json'));
+  const c = structuredOutputContract({ stage: 'digest', project_dir: root, doc: { nodes: [{ id: 'digest', uses: 'block:digest@1' }] } });
   assert.deepEqual(c.required, ['digest']);
   assert.deepEqual(c.schema.properties.digest, { type: 'object' });
 });
@@ -146,6 +169,37 @@ test('#46 checkSubmit refuses a Submit whose outputs do not fit the schema, nami
   assert.match(bad.fix.action, /outputs\.plan\.fields/);
   const missing = checkSubmit({ ...ok, outputs: {} }, { stage: 'analyze', contract: c });
   assert.match(missing.fix.action, /plan: is required/);
+});
+
+// #50: the digest's shape, end to end through a real-runtime node: a reply that
+// misses items[].url fails with that path; one that fits passes.
+test('#50 a real-runtime digest whose item has no url fails E_RUNTIME_NO_ARTIFACT naming outputs.digest.items[0].url; one that fits passes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-digest-schema-'));
+  for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) {
+    fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
+  }
+  const flow = fs.readFileSync(path.join(ROOT, 'examples/web-digest/flows/web-digest.yaml'), 'utf8');
+  fs.mkdirSync(path.join(root, 'flows'), { recursive: true });
+  const head = flow.slice(0, flow.indexOf('\n  - id: digest'));
+  // digest on its own, reached from a start node
+  const nodes = head.replace(/  - id: (analyze|check|fetch|extract|dedup|enough)[\s\S]*$/, '');
+  fs.writeFileSync(path.join(root, 'flows', 'digest.yaml'), `${nodes.trimEnd()}\n  - id: digest\n    uses: block:digest@1\n    with:\n      request: x\nedges:\n  - from: start\n    to: digest\n`);
+  const writeBin = (name, product) => {
+    const f = path.join(root, name);
+    fs.writeFileSync(f, `#!/usr/bin/env node\nprocess.argv[2] === '--version' && (console.log('fake 1.0'), process.exit(0));\nconst fs = require('fs');\nlet input = '';\nprocess.stdin.on('data', (c) => (input += c));\nprocess.stdin.on('end', () => {\n  fs.writeFileSync('plan.md', '# report\\n');\n  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'done' } }) + String.fromCharCode(10));\n  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: JSON.stringify(${JSON.stringify(product)}) } }) + String.fromCharCode(10));\n});\n`, { mode: 0o755 });
+    return f;
+  };
+  const go = (bin, id) => spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--run', id, '--flow', 'flows/digest.yaml', '--runtime', 'digest', '--runtime-bin', bin], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
+  const noUrl = writeBin('nourl.cjs', { outputs: { digest: { title: 'today', items: [{ title: 'a' }] } } });
+  const r1 = go(noUrl, 'nourl');
+  assert.equal(r1.status, 1, r1.stdout + r1.stderr);
+  const end = readEvents(path.join(root, '.forge', 'runs', 'nourl', 'events.jsonl')).events.find((e) => e.type === 'stage.end');
+  assert.equal(end.payload.error.code, 'E_RUNTIME_NO_ARTIFACT');
+  assert.deepEqual(end.payload.error.fix.problems.map((p) => p.path), ['outputs.digest.items[0].url']);
+  assert.match(end.payload.error.fix.action, /outputs\.digest\.items\[0\]\.url/);
+  const ok = writeBin('ok.cjs', { outputs: { digest: { title: 'today', items: [{ title: 'a', url: 'https://example.com/a' }], source: 'hn' } } });
+  const r2 = go(ok, 'ok');
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
 });
 
 test('#46 a real-runtime reply whose product line does not fit fails E_RUNTIME_NO_ARTIFACT naming the fields; one that fits passes', () => {
