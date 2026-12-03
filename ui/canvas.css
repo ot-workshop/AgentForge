@@ -38,7 +38,18 @@ aside h2:first-child { margin-top: 0; }
 .port { position: absolute; width: 11px; height: 11px; border-radius: 50%; background: #fff; border: 2px solid #5b6472; top: 50%; margin-top: -6px; cursor: crosshair; }
 .port.in { left: -6px; }
 .port.out { right: -6px; }
-#output { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 8px 12px; border-top: 1px solid #d8dde3; background: #fff; }
+/* #89: the run picker and its status sit under the canvas — a compact bar, not a column */
+footer { background: #fff; border-top: 1px solid #d8dde3; }
+footer #run-head { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #5b6472; margin: 6px 12px 2px; }
+footer #run-fields { display: flex; gap: 10px; align-items: flex-start; padding: 0 12px 6px; }
+footer #run-fields select { width: 16rem; }
+footer #run-fields #run-info { flex: 1; min-width: 0; }
+footer #run-fields #run-info p { margin: 0; }
+footer #advanced { margin: 0 12px 6px; }
+footer #advanced summary { cursor: pointer; color: #5b6472; font-size: 12px; }
+footer #advanced button { font: inherit; padding: 3px 8px; margin: 4px 6px 4px 0; border: 1px solid #c4cad2; background: #fff; border-radius: 6px; cursor: pointer; }
+footer #advanced input[type=text] { display: inline-block; width: 14rem; }
+#output { margin: 0; max-height: 140px; overflow: auto; white-space: pre-wrap; font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 8px 12px; border-top: 1px solid #d8dde3; background: #fff; }
 #output.err { color: #b91c1c; }
 .muted { color: #6b7280; }
 .warn { color: #8a4b00; background: #fff4e0; padding: 4px 6px; border-radius: 4px; white-space: pre-wrap; }
