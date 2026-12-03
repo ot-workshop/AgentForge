@@ -70,6 +70,53 @@ export function startLine(readme) {
 // so the generated file never carries trailing whitespace (git diff --check, 员工一号)
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
+// The example's own first paragraph after its title: its headings are skipped (they
+// are the path, not the use), quoting folded, the first sentence block kept whole.
+// A head `#` title is the path (`# 每日新闻（examples/daily-news/）`) and repeats the
+// row; a `#` heading inside the paragraph is its sub-heading and stays as a label.
+export function examplePurpose(md, name = null) {
+  const text = String(md ?? '');
+  const lines = text.split('\n');
+  if (!text.trim()) return null;
+  // the first line is its title (a heading, or the name); the paragraph after it is
+  // the use. Headings inside the paragraph are sub-headings and stay as labels.
+  let start = 0;
+  if (/^\s*#/.test(lines[0] ?? '') || (name && oneLine(lines[0]) === name)) start = 1;
+  const out = [];
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) { if (out.length) break; continue; }
+    if (/^(?:---|\||>)/.test(line.trim())) { if (out.length) break; continue; }
+    out.push(line.trim());
+  }
+  // a heading that ends in '：' hands its own line over to the next one (join them with
+  // the heading's colon, not a '；')
+  const parts = out.map((l) => oneLine(l.replace(/\*\*/g, '').replace(/`/g, '').replace(/^[-*+]\s+/, '')));
+  const joined = [];
+  for (const part of parts) {
+    if (!part || (name && part === name)) continue;
+    const last = joined.length - 1;
+    if (last < 0) { joined.push(part); continue; }
+    if (joined[last].endsWith('：')) joined[last] = `${joined[last]}${part.replace(/^\s*[（(]\s*/, '')}`;
+    else if (/(?:[。！？；]|；)$/.test(joined[last])) joined[last] = `${joined[last]}${part}`;
+    else joined[last] = `${joined[last]}；${part}`;
+  }
+  return joined.length ? joined.at(-1) : null;
+}
+
+// The leading `#` comments of a flow file, joined to one line (its own words when the
+// example has no README).
+export function flowComment(yaml, name = null) {
+  const out = [];
+  for (const line of String(yaml ?? '').split('\n')) {
+    if (/^\s*$/.test(line)) { if (out.length) break; continue; }
+    if (!/^\s*#/.test(line)) break;
+    out.push(line.replace(/^\s*#\s?/, ''));
+  }
+  const lines = out.map((l) => oneLine(l.replace(/`/g, ''))).filter((l) => l && !(name && l === name));
+  return lines.join('；') || null;
+}
+
 export function homerContextDoc(rootDir) {
   const parts = [];
   parts.push('# 本版能力与限制（由 README.md 与 docs/*.md 生成；不要手改）');
@@ -94,6 +141,23 @@ export function homerContextDoc(rootDir) {
       parts.push('', `## docs/${f}`);
       for (const h of hs) parts.push(`${' '.repeat(h.level - 1)}- ${oneLine(h.title)}${h.first ? `：${oneLine(h.first)}` : ''}`);
     }
+  }
+  // #58 (AG-2.1, 员工一号 69383fbf): the examples, so "examples/web-digest 是做什么的"
+  // is answered from the example itself. Its README's first paragraph says it best
+  // (a heading and any quoting folds to one line); failing that, the first comment
+  // block of its first flow. The paths are listed either way.
+  const exRoot = path.join(rootDir, 'examples');
+  if (fs.existsSync(exRoot)) {
+    const rows = [];
+    for (const name of fs.readdirSync(exRoot).sort()) {
+      if (!fs.statSync(path.join(exRoot, name)).isDirectory()) continue;
+      const flowsDir = path.join(exRoot, name, 'flows');
+      const flows = fs.existsSync(flowsDir) ? fs.readdirSync(flowsDir).filter((f) => /\.ya?ml$/.test(f)).sort() : [];
+      const purpose = examplePurpose(read(path.join(exRoot, name, 'README.md')), name) ?? (flows[0] ? flowComment(read(path.join(flowsDir, flows[0])), name) : null);
+      if (purpose === null && !flows.length) continue;
+      rows.push(`### examples/${name}`, `- 用途：${purpose ?? '（没有说明）'}`, `- 文件：${flows.length ? flows.map((f) => `examples/${name}/flows/${f}`).join('、') : `examples/${name}/README.md`}`);
+    }
+    if (rows.length) parts.push('', '## 示例（examples/ 下的现成流水线）', ...rows);
   }
   // #58 (员工一号 db74fac5): the pages a reader is looking at, in their own words —
   // what it is, how to use it, where the result shows. Hand-written on purpose: a
@@ -211,7 +275,12 @@ export function sourcesOf(rootDir, { docs = null, answer = '', runId = null } = 
       // the heading it cites, when one is named
       // the heading the answer names — by its whole title or by the part before a
       // colon (`判据` for 「判据：按顺序问自己四个问题」)
-      const h = headings(read(path.join(rootDir, f))).find((x) => answer.includes(x.title) || (x.title.includes('：') && answer.includes(x.title.split('：')[0])));
+      // the first heading the answer names — the most specific one (its first line
+    // carries the claim), not whichever heading the answer happens to mention first
+    // in passing (`见 docs/node-selection.md` names the file, not its 「判据」)
+    const named = headings(read(path.join(rootDir, f))).filter((x) => answer.includes(x.title) || (x.title.includes('：') && answer.includes(x.title.split('：')[0])));
+    named.sort((a, b) => b.level - a.level);
+    const h = named[0];
       out.push({ file: f, ...(h ? { heading: h.title } : {}) });
     }
   }

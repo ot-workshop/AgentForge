@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
-import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe, PAGES, pageAnchors } from '../src/homer.js';
+import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe, PAGES, pageAnchors, extractFlowYaml, examplePurpose, flowComment } from '../src/homer.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const FORGE = path.join(REPO, 'bin', 'forge.js');
@@ -148,6 +148,7 @@ test('#58 helpers: session ids are safe; sources only name things that exist; a 
   const { root } = project();
   assert.deepEqual(sourcesOf(root, { answer: '见 docs/nope.md' }), [], 'a file that does not exist is not a source');
   assert.deepEqual(runDigest(root, 'x', { recordRun: () => null }), null);
+  assert.deepEqual(sourcesOf(root, { answer: '机制见 docs/node-selection.md，判据是\n## 判据：按顺序问自己四个问题\n里的四条' }), [{ file: 'docs/node-selection.md', heading: '判据：按顺序问自己四个问题' }], 'the heading the answer leans on, not the first file mention');
 });
 
 test('#58 the context describes the pages a reader sees, and every page it names still exists', () => {
@@ -163,4 +164,36 @@ test('#58 the context describes the pages a reader sees, and every page it names
       for (const x of a.extra ?? []) assert.ok(fs.readFileSync(path.join(REPO, x.file), 'utf8').includes(x.ids[0]), `${a.page}: ${x.file} renders #${x.ids[0]}`);
     }
   }
+});
+
+// ---- AG-2.1 (#58, 员工一号 69383fbf): the examples are in the butler's material -----
+test('#58 AG-2.1 the generated context says what each example is for, from the example itself', () => {
+  const text = homerContextDoc(REPO);
+  assert.match(text, /## 示例（examples\/ 下的现成流水线）/);
+  for (const m of text.matchAll(/### examples\/([\w-]+)\n- 用途：(.+)\n- 文件：(.+)/g)) {
+    const [, name, purpose, files] = m;
+    assert.ok(purpose.length > 10, `${name}: a purpose sentence`);
+    for (const f of files.split('、')) assert.ok(fs.existsSync(path.join(REPO, f)), `${name}: ${f} exists`);
+    // the purpose's opening is the example README's own words (markup folded)
+    const readme = fs.readFileSync(path.join(REPO, 'examples', name, 'README.md'), 'utf8');
+    const first = readme.split('\n').filter((l) => l.trim() && !/^#/.test(l))[0].trim().replace(/\*\*/g, '').replace(/`/g, '').replace(/^[-*+]\s+/, '').slice(0, 12);
+    assert.ok(purpose.includes(first), `${name}: "${first}" is in "${purpose}"`);
+  }
+  assert.match(text, /### examples\/web-digest\n- 用途：[^\n]*采一个网站/);
+  // no README -> the flow's leading comments
+  const root = project().root;
+  fs.rmSync(path.join(root, 'examples', 'daily-news', 'README.md'));
+  const t2 = homerContextDoc(root);
+  assert.match(t2, /### examples\/daily-news\n- 用途：每日新闻：抓取 → 去重/);
+  assert.equal(contextIsCurrent(root), false, 'the generated file no longer matches');
+});
+
+test('#58 AG-2.1 helpers: a README title is the path (dropped), its paragraph is the use', () => {
+  assert.equal(examplePurpose('# 每日新闻（`examples/daily-news/`）\n\n一网站：抓取 → 发布。\n', 'daily-news'), '一网站：抓取 → 发布。');
+  assert.equal(examplePurpose('web-digest\n\n采一个网站。\n', 'web-digest'), '采一个网站。');
+  assert.equal(examplePurpose('', 'x'), null);
+  assert.equal(examplePurpose('\n\n', 'x'), null);
+  assert.equal(examplePurpose('# 只标题\n', 'x'), null, 'a README with only a title says nothing');
+  assert.equal(flowComment('# 第一行\n# 第二行\n\n# 后面不是\nid: x\n'), '第一行；第二行');
+  assert.equal(flowComment('id: x\n'), null);
 });
