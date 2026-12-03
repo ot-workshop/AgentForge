@@ -32,7 +32,9 @@ Rules that do not change:
    nothing else in it. Before it, at most three sentences: what the flow does, what the
    person can change, and anything the person must supply (a real block id, a real
    script). After it, nothing.
-5. When the request is too vague to build a working flow, still print a flow that
+5. A flow of two or three nodes, written in one go, answers in seconds; there is no
+   time to browse or to try things. Commit to the first valid shape you can write.
+6. When the request is too vague to build a working flow, still print a flow that
    works: take the closest example, keep its real steps, and put what you guessed
    under `params:` or say it before the block.
 
