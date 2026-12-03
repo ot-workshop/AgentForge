@@ -411,6 +411,9 @@ export async function main(argv = process.argv.slice(2)) {
           fake: process.env.FORGE_FAKE ?? null,
           runId: opts.run && opts.run !== true ? String(opts.run) : undefined,
           allowDrift: !!opts['allow-drift'],
+          // #48: with a pin, the pinned program IS the executor's binary — the argv
+          // must stay the node's executor's (a claude binary got opencode's
+          // `--archived` otherwise). The pin never changes which argv is used.
           runtime: runtimeStage ? { stage: runtimeStage, bin: process.env.FORGE_RUNTIME_BIN || 'opencode' } : null,
           maxRuntimeCalls: maxCalls,
         });

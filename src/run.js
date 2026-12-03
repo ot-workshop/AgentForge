@@ -1007,6 +1007,22 @@ export function buildGraph(doc, stages) {
 // Such a node runs the runtime path by default — the template's `digest` agent has
 // its own executor — and `--runtime <stage>` can still name one node of a flow that
 // names none (the design-stage flow in fixtures).
+// The block's declared structured outputs (`plan: {type: json}`). A node's Submit
+// must carry them; the canvas runner has no products and states their SHAPE,
+// never an empty value (#48, 员工一号 0e151042).
+function structuredDeclaredOutputs(rootDir, doc, stage) {
+  const node = doc?.nodes?.find((n) => n.id === stage);
+  if (!node || isPlainNode(node) || node.type) return [];
+  const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(node.uses ?? ''));
+  if (!m) return [];
+  try {
+    const b = parseYaml(fs.readFileSync(path.join(rootDir, 'blocks', m[1], `v${m[2]}.yaml`), 'utf8'));
+    return Object.entries(b?.outputs ?? {}).filter(([, v]) => v?.type === 'json').map(([k]) => k);
+  } catch {
+    return [];
+  }
+}
+
 function nodeRunsRuntime(nodeDef, doc, rootDir, stage) {
   if (!nodeDef || isPlainNode(nodeDef) || nodeDef.type) return false;
   const fromNode = nodeDef.runtime && (nodeDef.runtime.executor !== undefined || typeof nodeDef.runtime.runner === 'string');
@@ -1054,7 +1070,7 @@ async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime,
         // Over the cap: stop here instead of calling the runtime again.
         res = { submit: null, submitError: structuredError({ code: 'E_RUNTIME_QUOTA', severity: 'block', locatable: false, path: `runs/${runId}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'stop; raise --max-runtime-calls only deliberately', used: runtimeCalls, limit: quota } }) };
       } else {
-        res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, checksFile, timeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S, abortWatch, credentialEnv: creds.env });
+        res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, checksFile, timeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S, abortWatch, credentialEnv: creds.env, doc });
       }
       abortWatch.now();
       await abortSeen;
@@ -2167,7 +2183,7 @@ function snapshotEvents(runDir, dir) {
   return copy;
 }
 
-async function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs, checksFile, timeoutS, abortWatch = null, credentialEnv = {} }) {
+async function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs, checksFile, timeoutS, abortWatch = null, credentialEnv = {}, doc = null }) {
   const script = path.join(rootDir, 'fixtures', 'fake-runner.js');
   if (!fs.existsSync(script)) {
     return { submit: { v: 1, status: 'ok', artifacts: [], summary: `stub ${stage}`, evidence: [{ check: 'stub', cmd: 'noop', exit: 0 }] } };
@@ -2177,7 +2193,7 @@ async function invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration,
   return new Promise((resolve) => {
     const child = spawnRuntime(process.execPath, [script, stage], {
       cwd: nodeDir,
-      env: { ...process.env, ...credentialEnv, FORGE_FAKE: fake ?? '1', FORGE_STAGE: stage, FORGE_ITERATION: String(iteration), FORGE_EVENTS: snapshotEvents(runDir, nodeDir), FORGE_CHECKS_FILE: checksFile, FORGE_PREV_SEQ: String(prevSeqs), FORGE_NODE_DIR: nodeDir },
+      env: { ...process.env, ...credentialEnv, FORGE_FAKE: fake ?? '1', FORGE_FAKE_STRUCTURED: structuredDeclaredOutputs(rootDir, doc, stage).join(','), FORGE_STAGE: stage, FORGE_ITERATION: String(iteration), FORGE_EVENTS: snapshotEvents(runDir, nodeDir), FORGE_CHECKS_FILE: checksFile, FORGE_PREV_SEQ: String(prevSeqs), FORGE_NODE_DIR: nodeDir },
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });

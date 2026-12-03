@@ -113,13 +113,19 @@ test('#41 the prompt names what the project remembers, last, and leaves the fixe
   assert.ok(prompt.startsWith(prefix), 'the fixed prefix is byte-identical');
   assert.ok(prompt.indexOf('l2-project-project-feed-aaaaaaaaaa') > prompt.indexOf('Task: 采新闻'), 'the remembered notes come after the task');
   assert.match(prompt, /allowed_host/);
+  // #48: the prompt never hands out an absolute node dir — claude refuses to write
+  // outside its cwd when it sees one (员工一号 84d9729f).
+  assert.ok(!prompt.includes('/n'), 'no absolute node dir in the prompt');
+  for (const ex of ['opencode', 'claude-code', 'codex']) {
+    assert.match(buildRuntimePrompt({ rootDir: REPO, executor: ex, task }), /working directory: the current directory/);
+  }
   const none = buildRuntimePrompt({ rootDir: REPO, executor: 'opencode', task: { ...task, memory: [] } });
   assert.match(none, /What this project remembers[^]*\(none\)/);
   // a note's text is what is shown: a credential-shaped value was masked at write time
   // (memory.js), so nothing here unmasks it.
 });
 
-test('#26 argv per executor (measured on this machine; claude not measurable here)', () => {
+test('#26 argv per executor (measured on this machine; claude measured 2026-12-03)', () => {
   assert.deepEqual(executorArgs('opencode', {}), ['run', '--archived', '--format', 'json']);
   // danger-full-access is the default because codex's own sandbox (bwrap) does not
   // start on this host (measured 2026-12-01); the node is confined by its cwd + env.
@@ -187,6 +193,32 @@ test("#26 the real adapter passes the resolved executor and routes a non-opencod
   const call = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', 'route1', 'node', 'design@1', 'calls', '0.json'), 'utf8'));
   assert.deepEqual(call.argv, ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'danger-full-access', '-']);
   assert.equal(designEnd(root, 'route1').payload.submit.runtime.name, 'codex');
+});
+
+test('#48 a bare pinned `claude` on a node whose executor is the platform default still speaks claude', () => {
+  const { root: raw } = workspace();
+  const root = withRunner(raw, 'opencode'); // main.yaml's design: no node runtime, spec says opencode
+  // a fake `claude` on PATH: it records argv + stdin, writes plan.md, speaks claude's
+  // one-document dialect, and refuses `--archived` the way the real claude did.
+  const dir = path.join(root, 'pin-bin');
+  fs.mkdirSync(dir, { recursive: true });
+  const claude = path.join(dir, 'claude');
+  fs.writeFileSync(claude, `#!/bin/sh
+case "$1" in --version) echo "2.1.335 (Claude Code)"; exit 0;; esac
+for a in "$@"; do case "$a" in --archived) echo "error: unknown option '--archived'" >&2; exit 1;; esac; done
+mkdir -p calls
+n=$(ls calls 2>/dev/null | wc -l | tr -d ' ')
+{ printf '%s\\n' "$*"; cat; } > "calls/$n.txt"
+printf '# plan\\n' > plan.md
+printf '%s\\n' '{"type":"result","is_error":false,"result":"wrote plan.md"}'
+`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, [FORGE, 'run', '--run', 'bare1', '--flow', 'flows/main.yaml', '--runtime', 'design', '--runtime-bin', 'claude'], {
+    cwd: root, env: { ...process.env, FORGE_ROOT: root, PATH: `${dir}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8', timeout: 120000,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const call = fs.readFileSync(path.join(root, '.forge', 'runs', 'bare1', 'node', 'design@1', 'calls', '0.txt'), 'utf8');
+  assert.equal(call.split('\n')[0], '-p --output-format json', 'not opencode\'s run --archived');
+  assert.equal(designEnd(root, 'bare1').payload.submit.runtime.name, 'claude');
 });
 
 test('#26 an unknown executor name is refused, never replaced by the default', () => {

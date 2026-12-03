@@ -52,7 +52,10 @@ export function buildRuntimePrompt({ rootDir, executor, task }) {
     STAGE: task?.stage ?? 'design',
     FLOW_NODES: nodes,
     TASK: task?.request ?? '',
-    NODE_DIR: task?.node_dir ?? 'the current directory',
+    // #48: never an absolute path — claude treats a path outside its cwd as outside
+    // the session and refuses to write there (员工一号 84d9729f); the cwd is the node
+    // dir, so "the current directory" is both true and writable.
+    NODE_DIR: 'the current directory',
     RUN_ID: task?.run_id ?? '',
     MEMORY: memoryBlock(task?.memory ?? []),
     // #46: the node's declared output schema, field by field; empty when the block
