@@ -455,7 +455,23 @@ function field(label, input) {
   return l;
 }
 
+// #56 (shangxinha 1d7a149a): picking a node is about that node — the panel shows
+// the node's own options and nothing else. The flow's fields and the run's picker
+// come back when nothing is selected.
 function renderInspector() {
+  const selPane = el('inspector');
+  const flowH = el('flow-head');
+  const runH = el('run-head');
+  const hasNode = state.sel?.kind === 'node';
+  // the headings and panes that do not belong to the selection step aside
+  flowH.hidden = hasNode;
+  el('flow-wrap').hidden = hasNode;
+  runH.hidden = hasNode;
+  el('run-fields').hidden = hasNode;
+  if (selPane) selPane.classList.toggle('focus', hasNode);
+  const title = el('sel-title');
+  if (title) title.hidden = false;
+
   const ff = el('flow-fields');
   ff.replaceChildren();
   const id = document.createElement('input');

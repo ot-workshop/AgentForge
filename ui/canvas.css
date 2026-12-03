@@ -9,6 +9,8 @@ header button:hover { background: #eef1f5; }
 main { flex: 1; display: flex; min-height: 0; }
 aside { width: 250px; overflow: auto; background: #fff; border-right: 1px solid #d8dde3; padding: 10px; }
 #inspector { border-right: 0; border-left: 1px solid #d8dde3; width: 300px; }
+/* #56: a selected node owns the panel — a quiet left rule marks the change */
+#inspector.focus { border-left: 3px solid #2563eb; }
 aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #5b6472; margin: 12px 0 6px; }
 aside h2:first-child { margin-top: 0; }
 #palette ul { list-style: none; margin: 0; padding: 0; }
