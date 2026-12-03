@@ -173,6 +173,35 @@ test('#46 checkSubmit refuses a Submit whose outputs do not fit the schema, nami
 
 // #50: the digest's shape, end to end through a real-runtime node: a reply that
 // misses items[].url fails with that path; one that fits passes.
+test('#50 a real-runtime digest missing `items` or a title fails E_RUNTIME_NO_ARTIFACT naming the field (as well as a missing url)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-digest-fields-'));
+  for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) {
+    fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
+  }
+  const flow = fs.readFileSync(path.join(ROOT, 'examples/web-digest/flows/web-digest.yaml'), 'utf8');
+  fs.mkdirSync(path.join(root, 'flows'), { recursive: true });
+  const nodes = flow.slice(0, flow.indexOf('\n  - id: digest')).replace(/  - id: (analyze|check|fetch|extract|dedup|enough)[\s\S]*$/, '');
+  fs.writeFileSync(path.join(root, 'flows', 'digest.yaml'), `${nodes.trimEnd()}\n  - id: digest\n    uses: block:digest@1\n    with:\n      request: x\nedges:\n  - from: start\n    to: digest\n`);
+  const writeBin = (name, product) => {
+    const f = path.join(root, name);
+    fs.writeFileSync(f, `#!/usr/bin/env node\nprocess.argv[2] === '--version' && (console.log('fake 1.0'), process.exit(0));\nconst fs = require('fs');\nlet input = '';\nprocess.stdin.on('data', (c) => (input += c));\nprocess.stdin.on('end', () => {\n  fs.writeFileSync('plan.md', '# report\\n');\n  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'done' } }) + String.fromCharCode(10));\n  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: JSON.stringify(${JSON.stringify(product)}) } }) + String.fromCharCode(10));\n});\n`, { mode: 0o755 });
+    return f;
+  };
+  const go = (bin, id) => spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--run', id, '--flow', 'flows/digest.yaml', '--runtime', 'digest', '--runtime-bin', bin], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
+  const cases = [
+    ['noitems', { outputs: { digest: { title: 'today' } } }, ['outputs.digest.items']],
+    ['notitle', { outputs: { digest: { title: 'today', items: [{ url: 'https://example.com/a' }] } } }, ['outputs.digest.items[0].title']],
+    ['emptylist', { outputs: { digest: { title: 'today', items: [] } } }, ['outputs.digest.items']],
+  ];
+  for (const [id, product, paths] of cases) {
+    const r = go(writeBin(`${id}.cjs`, product), id);
+    assert.equal(r.status, 1, `${id}: ${r.stdout}${r.stderr}`);
+    const end = readEvents(path.join(root, '.forge', 'runs', id, 'events.jsonl')).events.find((e) => e.type === 'stage.end');
+    assert.equal(end.payload.error.code, 'E_RUNTIME_NO_ARTIFACT', id);
+    assert.deepEqual(end.payload.error.fix.problems.map((p) => p.path), paths, id);
+  }
+});
+
 test('#50 a real-runtime digest whose item has no url fails E_RUNTIME_NO_ARTIFACT naming outputs.digest.items[0].url; one that fits passes', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-digest-schema-'));
   for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) {
