@@ -41,13 +41,17 @@ export function headings(md) {
 }
 
 // The generated context text: deterministic from the files, so `--check` can compare.
+// a first line is one line: literal newlines are joined and runs of blanks folded,
+// so the generated file never carries trailing whitespace (git diff --check, 员工一号)
+const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
 export function homerContextDoc(rootDir) {
   const parts = [];
   parts.push('# 本版能力与限制（由 README.md 与 docs/*.md 生成；不要手改）');
   const readme = read(path.join(rootDir, 'README.md'));
   if (readme) {
     parts.push('', '## README.md');
-    for (const h of headings(readme)) parts.push(`${' '.repeat(h.level - 1)}- ${h.title}${h.first ? `：${h.first}` : ''}`);
+    for (const h of headings(readme)) parts.push(`${' '.repeat(h.level - 1)}- ${oneLine(h.title)}${h.first ? `：${oneLine(h.first)}` : ''}`);
   }
   const docs = path.join(rootDir, 'docs');
   if (fs.existsSync(docs)) {
@@ -55,7 +59,7 @@ export function homerContextDoc(rootDir) {
       const hs = headings(read(path.join(docs, f)));
       if (!hs.length) continue;
       parts.push('', `## docs/${f}`);
-      for (const h of hs) parts.push(`${' '.repeat(h.level - 1)}- ${h.title}${h.first ? `：${h.first}` : ''}`);
+      for (const h of hs) parts.push(`${' '.repeat(h.level - 1)}- ${oneLine(h.title)}${h.first ? `：${oneLine(h.first)}` : ''}`);
     }
   }
   return parts.join('\n') + '\n';

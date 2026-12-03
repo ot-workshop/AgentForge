@@ -26,7 +26,7 @@
   - 3. 中止：谁能停、停下留什么事件：现状：没有用户可用的中止入口；编排器进程收到 SIGINT/SIGTERM 才会杀真运行时进程组（src/run.js:611-612），假执行器在同进程同步调用时收不到处理，也就没有任何事件落盘。
   - 4. 残留进程：节点返回后子进程一起收，收不掉算不干净退出：现状：假执行器同步且自身不派生；真运行时以 detached:true 起、按进程组杀（:597、:606），但没有在正常返回之后核对进程组是否清空；docs/runtime-binding.md §4 实测过"阶段返回后后代进程仍能追加事件文件"。FORGE_EVENTS 直接把自己这次的事件文件路径交给假执行器（:
   - 5. 输入墙（第二层）：读不到本次运行的事件文件、改不了检查文件：现状（2026-12-01，#22 ①②，两条执行器路径都落地）：
-  - 6. 人开启 / 人验收：现状：Flow 里 gate 字段已在 schema（protocol/v1/flow-graph.json:22），校验器只认 human/human 并直接报 E_GATE_NO_APPROVER（src/validate.js:400-402）——即目前写人工闸门就会被拒；生成一次运行的"开启"只有 forge 
+  - 6. 人开启 / 人验收：现状：Flow 里 gate 字段已在 schema（protocol/v1/flow-graph.json:22），校验器只认 human/human 并直接报 E_GATE_NO_APPROVER（src/validate.js:400-402）——即目前写人工闸门就会被拒；生成一次运行的"开启"只有 forge
   - 7. 节点的工具调用清单（看得见）：现状：Submit 里只有 summary + evidence[{check, cmd, exit}]（src/run.js 的 judgeSubmit、fixtures/fake-runner.js 尾部），没有"调了哪些工具、各自参数与结果"；真有内容要等接真运行时。
  - 附：本节结论对现有判据的影响：- 不改 A4/A5 的任何判据；第 2、4、5 条是给现有行为补"分得清 / 看得出来"的判定。
  - 落地顺序（员工一号 2018d9cc / 33edbede 排的，三步，每步一个 PR、带反例测试，不合并着推）：1. 第 1 + 2 条（单节点时限 + 四类退出分清）：假执行器路径也能被时限掐断，这是"停不下来"的根。
