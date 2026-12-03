@@ -1,5 +1,9 @@
 # 本版能力与限制（由 README.md 与 docs/*.md 生成；不要手改）
 
+## 启动
+- node bin/forge.js serve, then open http://127.0.0.1:8787/ui (the static page can also be opened directly from ui/, but then only export works).
+- 然后浏览器打开 `http://127.0.0.1:8787/ui`（画布）或 `/records`（运行记录）。
+
 ## README.md
 - AgentForge (implementation, M1 draft)：Implementation side of the AgentForge P0 pilot, written against
  - What is here：- bin/forge.js — CLI: run, rerun, abort, accept, replay, incremental, verify-chain, snapshot, serve.

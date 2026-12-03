@@ -41,6 +41,31 @@ export function headings(md) {
 }
 
 // The generated context text: deterministic from the files, so `--check` can compare.
+// The README's own sentence about starting the project: the paragraph (a bullet, or
+// a wrapped line) that names `forge.js serve`, folded to one line.
+export function startLine(readme) {
+  const lines = String(readme ?? '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!/node\s+bin\/forge\.js\s+serve/.test(lines[i])) continue;
+    // the README wraps each bullet in a list; a continuation line is one that is
+    // indented past the bullet (a new bullet or a heading starts with `- ` or `#`)
+    const parts = [lines[i]];
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j].trim()) break;
+      if (/^\s*(?:[-*+]\s+|#|\d+\.\s+)/.test(lines[j])) break;
+      parts.push(lines[j]);
+    }
+    // up to the end of the sentence that names the command — the rest of the bullet
+    // is about the canvas, not about starting (one line, still the README's words)
+    const text = parts.join(' ').replace(/`/g, '').replace(/\s+/g, ' ').trim();
+    const at = text.indexOf('node bin/forge.js serve');
+    const tail = text.slice(Math.max(0, at));
+    const stop = tail.search(/\.\s/);
+    return stop > 0 ? tail.slice(0, stop + 1) : tail;
+  }
+  return null;
+}
+
 // a first line is one line: literal newlines are joined and runs of blanks folded,
 // so the generated file never carries trailing whitespace (git diff --check, 员工一号)
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -48,6 +73,14 @@ const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 export function homerContextDoc(rootDir) {
   const parts = [];
   parts.push('# 本版能力与限制（由 README.md 与 docs/*.md 生成；不要手改）');
+  // #59: a line the reader will ask for first — how the project starts. It is the
+  // README's own sentence, quoted, so it is true of the version it was generated
+  // from rather than a second place to keep the truth.
+  const start = startLine(read(path.join(rootDir, 'README.md')));
+  if (start) {
+    parts.push('', '## 启动', `- ${start}`);
+    if (/serve/.test(start)) parts.push('- 然后浏览器打开 `http://127.0.0.1:8787/ui`（画布）或 `/records`（运行记录）。');
+  }
   const readme = read(path.join(rootDir, 'README.md'));
   if (readme) {
     parts.push('', '## README.md');
