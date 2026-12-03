@@ -246,6 +246,30 @@ export function createPage(doc) {
         `<table class="nd-tools"><thead><tr><th>工具</th><th>参数</th><th>结果</th><th>耗时</th></tr></thead><tbody>` +
         ts.items.map((x) => `<tr><td>${esc(x.name)}</td><td class="raw">${esc(x.args)}</td><td class="raw">${esc(x.result)}</td><td>${esc(x.duration_ms ?? '')}</td></tr>`).join('') + '</tbody></table>');
     }
+    // 员工一号 0b7923cc: 失败/中止的步骤给一条可复制的重跑命令（只展示，不执行）
+    const stopped = end && end.payload && (end.payload.status === 'failed' || end.payload.status === 'aborted');
+    if (stopped && state.runId) {
+      const cmd = `forge rerun --run ${state.runId} --from ${c.stage}`;
+      const h = doc.createElement('h4');
+      h.textContent = '重跑（由人执行）';
+      d.appendChild(h);
+      const box = doc.createElement('div');
+      box.className = 'nd-sec';
+      const row = doc.createElement('div');
+      row.className = 'nd-rerun';
+      const code = doc.createElement('code');
+      code.textContent = cmd;
+      const copy = doc.createElement('button');
+      copy.type = 'button';
+      copy.className = 'nd-copy';
+      copy.textContent = '复制';
+      copy.addEventListener?.('click', () => {
+        try { void navigator?.clipboard?.writeText?.(cmd); copy.textContent = '已复制'; } catch { copy.textContent = '请手动选中复制'; }
+      });
+      row.append(code, copy);
+      box.append(row);
+      d.appendChild(box);
+    }
     section('原始事件', evs.map((e) => `<details><summary>#${esc(e.seq)} ${esc(e.type)}</summary><pre>${esc(JSON.stringify(e.payload ?? {}, null, 2))}</pre></details>`).join(''));
     host.appendChild(d);
     host.querySelector?.('.nd-close')?.addEventListener?.('click', (ev) => { ev.preventDefault(); closeNodeDetail(); });
@@ -253,12 +277,18 @@ export function createPage(doc) {
   }
 
   function selectNode(stepKey) {
+    picked = stepKey;
+    return openDetail(stepKey);
+  }
+
+  function openDetail(stepKey, opts) {
     for (const grp of $('graph')?.querySelectorAll?.('g.node.sel') ?? []) grp.classList.remove('sel');
     for (const grp of $('graph')?.querySelectorAll?.('g.node') ?? []) if (grp.dataset?.step === stepKey) grp.classList.add('sel');
-    return renderNodeDetail(stepKey);
+    return renderNodeDetail(stepKey, opts);
   }
 
   function closeNodeDetail() {
+    picked = null;
     const host = $('node-detail');
     if (!host) return;
     host.replaceChildren();
@@ -279,6 +309,10 @@ export function createPage(doc) {
     }
     return false;
   }
+
+  // the step whose detail the reader opened (kept across redraws; the live tick
+  // redraws the cells every 2 s, and an open detail must not vanish under the reader)
+  let picked = null;
 
   function renderCells(cells, events = state.events) {
     const tbody = $('steps').querySelector('tbody');
@@ -320,6 +354,8 @@ export function createPage(doc) {
       if (tools && typeof tools === 'string') tbody.insertAdjacentHTML('beforeend', tools);
       else if (tools) tbody.appendChild(tools);
     }
+    // re-open the detail the reader had open (a redraw replaces the rows, not the pick)
+    if (picked && cells.some((c) => c.key === picked)) openDetail(picked, { cells, events });
   }
 
   // #32 ④: what the step ran with and what it said it decided — the deadline
@@ -507,7 +543,11 @@ export function createPage(doc) {
     window.addEventListener('hashchange', route);
     route();
   }
-  return { renderCells, renderGraph, flashRow, renderNodeDetail, selectNode, closeNodeDetail };
+  return {
+    renderCells, renderGraph, flashRow, renderNodeDetail, selectNode, closeNodeDetail,
+    // 0b7923cc: 重跑命令要写清是哪次运行；测试用它设置页面自己的 state（与 loadRun 同一处）
+    __setRunId: (id) => { state.runId = id; },
+  };
 }
 
 const page = typeof document === 'undefined' ? null : createPage(document);
