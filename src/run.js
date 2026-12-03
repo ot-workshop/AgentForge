@@ -1628,7 +1628,10 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
       const submitContract = structuredOutputContract({ stage, doc: task.doc, project_dir: task.project_dir });
       const bad = checkRuntimeSubmit(submit, stage, { executor: exec.executor, bin: runtime.bin, contract: submitContract });
       if (bad) return finish({ submitError: bad, submit: null, procLeft });
-      submit.runtime = { ...(submit.runtime ?? {}), ...(exec.executor !== 'opencode' ? { name: exec.executor } : {}), ...(exec.model ? { model: exec.model } : {}), duration_ms: Date.now() - started };
+      // #48: only fill what the runtime did not report about itself — it names the
+      // program it ran (`claude`), so the executor label must not overwrite it.
+      const reported = submit.runtime && typeof submit.runtime === 'object' ? submit.runtime : {};
+      submit.runtime = { ...reported, ...(reported.name ? {} : { name: exec.executor }), ...(exec.model ? { model: exec.model } : {}), duration_ms: Date.now() - started };
       finish({ submit, procLeft });
     });
   });

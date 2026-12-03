@@ -63,6 +63,8 @@ test('design runs on the real runtime, build/verify on the fake runner, chain ve
   // §5: plan.md now sits in the node's own directory, named from the root.
   assert.equal(designEnd.payload.submit.artifacts[0].path, '.forge/runs/rt1/node/design@1/plan.md');
   assert.match(designEnd.payload.submit.summary, /wrote plan.md for rt1/);
+  // #48: this binary is `fake-exec.cjs` (a JS harness): programName is null, so the
+  // name falls back to the executor — it must never become `node`.
   assert.equal(designEnd.payload.submit.runtime.name, 'opencode');
   const buildEnd = ev.find((e) => e.type === 'stage.end' && e.stage === 'build');
   assert.equal(buildEnd.payload.submit.summary, 'build done'); // fake runner's wording

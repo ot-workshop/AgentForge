@@ -175,7 +175,12 @@ test('#26 a codex- and a claude-code-dialect reply both end in a normal design r
     assert.equal(r.status, 0, executor + ': ' + r.stderr);
     const end = designEnd(root, runId);
     assert.equal(end.payload.status, 'ok', executor);
+    // #48: the name is the program that ran (the fake's basename `fake-exec.cjs`
+    // is a JS harness -> programName null -> the executor, as before); `version` is
+    // what that program printed for `--version`, whole (an sh shim may see the flag
+    // itself — `--version 1.0` here), never parsed or replaced.
     assert.equal(end.payload.submit.runtime.name, executor);
+    assert.match(end.payload.submit.runtime.version, /1\.0$/, 'the program\'s own --version output');
     const call = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', runId, 'node', 'design@1', 'calls', '0.json'), 'utf8'));
     assert.deepEqual(call.argv, executorArgs(executor, {}), 'the recorded argv is the executor\'s');
   }
