@@ -211,6 +211,26 @@ function checkRefError(file, e, target) {
 }
 
 // Resolve a `{{node.output}}` value against the graph (null when it is not one).
+// #48: a `{{node.output}}` in a `with:` is judged the way the run binds it: the
+// output exists when the node that provides it — the named one downstream, or any
+// upstream node of the taker (a back edge) — declares it on its block (an agent
+// node's structured output) or on itself (a script / judge / pipeline). Which
+// inputs the taking node declares does not decide it (#47 made `check` a script
+// whose `analyze.plan` was then read as "nobody produces it").
+function withRefResolvable(id, ids, edges, outputsOf, ref) {
+  const [nodeId, ...rest] = String(ref).split('.');
+  const out = rest.join('.');
+  if (!nodeId || !out || nodeId === 'input') return null;
+  const candidates = [nodeId, ...upstreamOf(id, edges)];
+  const want = out.split('.')[0];
+  for (const nid of candidates) {
+    const n = ids.get(nid);
+    const info = n && outputsOf(n);
+    if (info?.outputs?.includes(want)) return { nodeId, out };
+  }
+  return null;
+}
+
 function resolveRef(ids, blockOutputs, ref) {
   const parts = String(ref).split('.');
   const nodeId = parts[0];
@@ -446,7 +466,11 @@ export function validateFlow(flow, opts = {}) {
         // a literal value means the target fills this input itself (718294d7).
         const ref = String(withObj[req]).match(/^\{\{\s*([^}]+?)\s*\}\}$/);
         if (!ref) continue;
-        const got = resolveRef(ids, blockOutputs, ref[1]);
+        // #48: a reference that names its node but not one of its declared outputs
+        // (`{{analyze.items_that_do_not_exist}}`) is still a shape a node cannot
+        // produce — on its block or on itself, whichever the node declares.
+        const named = [...ids.keys()].includes(ref[1].split('.')[0]) && ref[1].split('.').length > 1;
+        const got = resolveRef(ids, blockOutputs, ref[1]) ?? (named ? null : withRefResolvable(e.to, ids, edges, outputsOf, ref[1]));
         if (!got) {
           // 员工一号 845e5c84: a {{...}} value that names no output is a seam error,
           // not a silently filled input.
