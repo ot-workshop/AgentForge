@@ -67,3 +67,8 @@ button.danger { color: #b91c1c; }
 #run-info .rounds li.status-failed { color: #b91c1c; }
 #run-info .rounds li.status-running { color: #2563eb; }
 #run-info p.run-end { margin: .3rem 0; font-weight: 600; }
+
+/* #55: the empty selection's three steps — done ones quiet, the next one marked */
+ol.steps { margin: 0; padding-left: 1.2em; font-size: 13px; }
+ol.steps li.done { color: #5b6472; }
+ol.steps li.todo { color: #1f2937; font-weight: 600; }
