@@ -72,3 +72,7 @@ button.danger { color: #b91c1c; }
 ol.steps { margin: 0; padding-left: 1.2em; font-size: 13px; }
 ol.steps li.done { color: #5b6472; }
 ol.steps li.todo { color: #1f2937; font-weight: 600; }
+
+/* #57: a folded group in the node panel — the summary is its own heading */
+details.group-fold { border: 1px solid #e3e7ec; border-radius: 6px; padding: 4px 8px; margin: 8px 0; }
+details.group-fold > summary { cursor: pointer; font-weight: 600; font-size: 13px; color: #374151; }

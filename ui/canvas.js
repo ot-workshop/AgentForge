@@ -474,16 +474,28 @@ function renderInspector() {
 
   const ff = el('flow-fields');
   ff.replaceChildren();
+  // #58: the flow's own fields are the rare edit — they sit folded under a summary,
+  // opened only when the flow is still empty (its id/version/entry are the first
+  // thing a new flow needs).
+  const fold = document.createElement('details');
+  fold.className = 'flow-fold';
+  fold.open = !state.flow.nodes.length;
+  const sum = document.createElement('summary');
+  sum.textContent = '流程设置（id / 版本 / 入口 / 参数）';
+  fold.append(sum);
+  ff.append(fold);
+  const fbody = document.createElement('div');
+  fold.append(fbody);
   const id = document.createElement('input');
   id.type = 'text';
   id.value = state.flow.id ?? '';
   id.addEventListener('input', () => (state.flow.id = id.value));
-  ff.append(field('id', id));
+  fbody.append(field('id', id));
   const ver = document.createElement('input');
   ver.type = 'number';
   ver.value = String(state.flow.version ?? 1);
   ver.addEventListener('input', () => (state.flow.version = Number(ver.value) || 1));
-  ff.append(field('version', ver));
+  fbody.append(field('version', ver));
   const entry = document.createElement('select');
   entry.append(new Option('（未设）', ''));
   for (const n of state.flow.nodes) entry.append(new Option(n.id, n.id));
@@ -492,10 +504,10 @@ function renderInspector() {
     state.flow.entry = entry.value || null;
     render();
   });
-  ff.append(field('entry', entry));
+  fbody.append(field('entry', entry));
   const hint = elt('p', 'muted', `${state.flow.nodes.length} 个节点，${state.flow.edges.length} 条边。双击节点标题把它设为 entry。`);
-  ff.append(hint);
-  ff.append(renderParamsTable());
+  fbody.append(hint);
+  fbody.append(renderParamsTable());
 
   const box = el('selection');
   box.replaceChildren();
@@ -591,6 +603,9 @@ function panelMakers(node) {
     group: (label, children) => {
       const wrap = elt('fieldset', 'group');
       wrap.append(elt('legend', '', label));
+      // #57: the catalog's `ui` group (canvas position only) is never edited here;
+      // it stays hidden so a fold does not advertise a field with no meaning
+      if (!children.length) wrap.hidden = true;
       for (const c of children) wrap.append(c);
       return wrap;
     },
@@ -644,8 +659,25 @@ function renderNodeInspector(box, n) {
     }
   }
   const form = panelSpec(n, panelMakers(n));
-  // (some builders return their own wrapper — textareas — so no instanceof gate)
-  for (const c of [...form.fields, ...form.extra]) box.append(c);
+  // #57: a control that is a `<fieldset class="group">` (the runtime's executor /
+  // model / timeout / permissions) starts folded — open it when this node already
+  // carries one of its fields, so an edited value is never hidden.
+  for (const c of [...form.fields, ...form.extra]) {
+    // #57: the `ui` group (canvas position only) has nothing to edit — leave it out
+    if (c.tagName === 'FIELDSET' && c.querySelector('legend')?.textContent === 'ui') continue;
+    if (c.tagName === 'FIELDSET') {
+      const open = Boolean(n.runtime && Object.keys(n.runtime).length);
+      const det = document.createElement('details');
+      det.className = 'group-fold';
+      if (open) det.open = true;
+      const sum = document.createElement('summary');
+      const legend = c.querySelector('legend');
+      sum.textContent = legend ? legend.textContent : '组';
+      if (legend) legend.remove();
+      det.append(sum, ...[...c.childNodes]);
+      box.append(det);
+    } else box.append(c);
+  }
   const row = elt('div', 'row');
   const setEntry = elt('button', '', '设为 entry');
   setEntry.addEventListener('click', () => {
