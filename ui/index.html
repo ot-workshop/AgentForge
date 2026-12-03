@@ -13,9 +13,6 @@
   <input type="file" id="open-file" accept=".yaml,.yml" hidden>
   <button id="btn-open" type="button">打开 YAML</button>
   <select id="sample" aria-label="样例流程"></select>
-  <button id="btn-export" type="button">导出 YAML</button>
-  <button id="btn-validate" type="button">校验</button>
-  <input id="save-path" type="text" placeholder="flows/main.yaml" title="这个 Flow 在项目里的路径（运行用；接受 flows/*.yaml 或 examples/*/flows/*.yaml）" style="width:14rem" />
   <button id="btn-zoom-out" type="button" title="缩小">−</button>
   <button id="btn-zoom-in" type="button" title="放大">+</button>
 </header>
@@ -37,16 +34,24 @@
   <aside id="inspector">
     <h2 id="sel-title">选中</h2>
     <div id="selection"><p class="muted">点节点或连线编辑；拖块库到画布添加节点。</p></div>
-    <h2 id="run-head">运行进度</h2>
-    <div id="run-fields">
-      <select id="run-select" aria-label="选择一次运行"></select>
-      <div id="run-info"><p class="muted">选一次运行后，节点上会显示它的状态。</p></div>
-    </div>
     <h2 id="flow-head">流程</h2>
     <div id="flow-wrap"><div id="flow-fields"></div></div>
   </aside>
 </main>
 <footer>
+  <!-- #89 (员工一号): the run picker and what a run says sit under the canvas — they
+       describe the whole run, not the selected node, so they leave the right column. -->
+  <h2 id="run-head">运行进度</h2>
+  <div id="run-fields">
+    <select id="run-select" aria-label="选择一次运行"></select>
+    <div id="run-info"><p class="muted">选一次运行后，节点上会显示它的状态。</p></div>
+  </div>
+  <details id="advanced">
+    <summary>高级：导出 / 校验 / 运行用路径</summary>
+    <button id="btn-export" type="button">导出 YAML</button>
+    <button id="btn-validate" type="button">校验</button>
+    <input id="save-path" type="text" placeholder="flows/main.yaml" title="这个 Flow 在项目里的路径（运行用；接受 flows/*.yaml 或 examples/*/flows/*.yaml）" style="width:14rem" />
+  </details>
   <pre id="output" aria-live="polite">拖块库里的块到画布，或从「打开 YAML / 样例」开始。</pre>
 </footer>
 <script type="module" src="/ui/canvas.js"></script>

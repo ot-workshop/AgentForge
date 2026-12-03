@@ -49,6 +49,15 @@ const state = {
 const STATUS_LABEL = { pending: '未开始', running: '运行中', ok: '成功', failed: '失败' };
 
 // ---------- small helpers ----------
+function link(href, text) {
+  const a = document.createElement('a');
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = text;
+  return a;
+}
+
 function say(text, isErr = false) {
   output.textContent = text;
   output.classList.toggle('err', !!isErr);
@@ -892,7 +901,8 @@ function openText(text, name) {
     state.sel = null;
     state.nextId = 1;
     render();
-    say(`已打开 ${name}：${flow.nodes.length} 个节点、${flow.edges.length} 条边。导出后请再跑一次「校验」。`);
+    // #89: what to do next, in words a first visit can follow
+    say(`已打开 ${state.flowFile ? state.flowFile : name}：${flow.nodes.length} 个节点、${flow.edges.length} 条边。下一步：点画布上的一个节点看它的配置，点右侧的「运行」跑一次（演示执行器），真结果去运行记录看。`);
   } catch (err) {
     say(`打开失败：${err.message}`, true);
   }
@@ -1121,7 +1131,13 @@ async function runFlow() {
       say(`运行被拒：${(j.errors ?? []).map((e) => `${e.code} ${e.fix?.action ?? ''}`).join('；') || r.status}`, true);
       return;
     }
-    say(`已开跑：${j.run_id}`);
+    // #89: next steps are links, not a run id the reader has to retype
+    say('');
+    output.append(
+      document.createTextNode(`已开跑 ${j.run_id}。`),
+      link('/records#' + encodeURIComponent(j.run_id), '在「运行记录」里看结果与过程'),
+      document.createTextNode('（页面上的运行是演示执行器；真结果以运行记录为准。）'),
+    );
     state.runPicked = j.run_id;
     await loadRuns();
     selectRun(j.run_id);
