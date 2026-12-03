@@ -4,6 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { verifyChain } from '../../../src/eventlog.js';
 import { project, run, runAsync, eventsOf, starts, endOf, site, rss, listHtml, feedPlan, listPlan, digest } from '../../../test/fixtures/web-digest/run.mjs';
 import { planNote } from '../../../test/fixtures/web-digest/plan-note.mjs';
@@ -176,6 +178,34 @@ test('#41 一次真实重跑也不吞掉新方案的版本：读回的旧笔记�
     // note ids are the only memory that rides `payload.memory`.
     const memPayload = JSON.stringify(eventsOf(root, 'v2').map((e) => e.payload?.memory));
     assert.ok(!memPayload.includes('feed_url') && !memPayload.includes('allowed_host:'), 'the note text stays on disk; only ids and the hit ride `payload.memory`');
+  } finally {
+    await s.close();
+  }
+});
+
+test('#50 发布把每条做成可点的原文链接；缺 url 的条目按名字拒、不生成网页', async () => {
+  const root = project();
+  const s = await site({ '/feed.xml': [200, rss(['alpha', 'beta', 'gamma']), 'application/rss+xml'] });
+  try {
+    const plan = feedPlan(s.url('/feed.xml'));
+    const withLinks = digest([{ title: 'alpha', url: 'https://example.com/a?x=1&y=2' }, { title: 'beta', url: 'https://example.com/b' }, { title: 'gamma', url: 'https://example.com/c' }]);
+    const r1 = await runAsync(root, { runId: 'links', products: { analyze: plan, digest: withLinks }, params: { feed_url: s.url('/feed.xml'), out_dir: 'site-links' } });
+    assert.equal(r1.status, 0, r1.stdout + r1.stderr);
+    const page = fs.readFileSync(path.join(root, 'site-links', 'index.html'), 'utf8');
+    assert.match(page, /<li><a href="https:\/\/example\.com\/a\?x=1&amp;y=2">alpha<\/a><\/li>/, 'the link is clickable and escaped');
+    // a missing link is refused by the digest's own schema (#50), with its path
+    const noLink = digest([{ title: 'alpha' }, { title: 'beta', url: 'https://example.com/b' }, { title: 'gamma', url: 'https://example.com/c' }]);
+    const r2 = await runAsync(root, { runId: 'nolink', products: { analyze: plan, digest: noLink }, params: { feed_url: s.url('/feed.xml'), out_dir: 'site-nolink' } });
+    assert.equal(r2.status, 1);
+    const end = endOf(eventsOf(root, 'nolink'), 'digest');
+    assert.equal(end.payload.error.code, 'E_RUNTIME_NO_ARTIFACT');
+    assert.deepEqual(end.payload.error.fix.problems.map((x) => x.path), ['outputs.digest.items[0].url']);
+    assert.ok(!fs.existsSync(path.join(root, 'site-nolink')));
+    // publish itself also refuses a digest that skipped the schema (a unit check)
+    const node = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-publish-'));
+    const p = spawnSync(process.execPath, [path.join(root, 'examples', 'web-digest', 'scripts', 'publish.mjs')], { cwd: node, env: { ...process.env, FORGE_ROOT: root, FORGE_SCRIPT_INPUTS: JSON.stringify({ out_dir: 'site-direct', digest: { title: 't', items: [{ title: 'a' }] } }) }, encoding: 'utf8' });
+    assert.equal(p.status, 2);
+    assert.match(p.stderr, /items\[0\]\.url/);
   } finally {
     await s.close();
   }
