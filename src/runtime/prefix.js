@@ -47,7 +47,9 @@ export function memoryBlock(notes = []) {
 export function buildRuntimePrompt({ rootDir, executor, task }) {
   const f = promptFile(rootDir, executor);
   if (!fs.existsSync(f)) return null;
-  const nodes = (task?.doc?.nodes ?? []).map((n) => `- ${n.id} (${n.uses})`).join('\n') || '(none)';
+  // A plain node (`type: start|script|judge|call|pipeline`) has no `uses`; name its
+  // type instead of printing "(undefined)" at the model (员工一号 84d9729f).
+  const nodes = (task?.doc?.nodes ?? []).map((n) => `- ${n.id} (${n.uses ?? n.type ?? 'node'})`).join('\n') || '(none)';
   return fillTemplate(fs.readFileSync(f, 'utf8'), {
     STAGE: task?.stage ?? 'design',
     FLOW_NODES: nodes,
