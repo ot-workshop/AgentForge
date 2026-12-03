@@ -80,7 +80,9 @@ export function buildSubmit({ reply, planPath, planText, runtime, startedAt, ext
     // outputs on a line of its own; the same line may carry `memory_writes`.
     ...(extras.outputs !== undefined ? { outputs: extras.outputs } : {}),
     ...(extras.memory_writes !== undefined ? { memory_writes: extras.memory_writes } : {}),
-    runtime: { name: runtime.name, version: runtime.version, duration_ms: Date.now() - startedAt },
+    // #55: what the program said it used is pass-through numbers — nothing is
+    // estimated here, and the whole `runtime` object is what the caller handed in
+    runtime: { ...runtime, duration_ms: Date.now() - startedAt },
   };
 }
 
@@ -304,7 +306,34 @@ export function parseExecutorEvents(stdout, executor = 'opencode') {
       if (ev.type === 'text' && typeof ev.part?.text === 'string') text.push(ev.part.text);
     }
   }
-  return { events, bad, text: text.join('\n').trim() };
+  return { events, bad, text: text.join('\n').trim(), usage: usageOf(lines, executor) };
+}
+
+// #55: what each executor says about tokens and cost, as NUMBERS only (a reply is
+// never stored): claude's document carries `usage` and `total_cost_usd`; codex's
+// `turn.completed` carries `usage`. opencode's event format has neither here. A
+// missing piece stays absent — nothing is estimated.
+export function usageOf(lines, executor) {
+  let doc = null;
+  for (const line of lines ?? []) {
+    let ev;
+    try { ev = JSON.parse(line); } catch { continue; }
+    if (!ev || typeof ev !== 'object') continue;
+    if (executor === 'claude-code' && typeof ev.result === 'string' && ev.usage) doc = ev;
+    if (executor === 'codex' && (ev.usage || ev.type === 'turn.completed' || ev.type === 'turn.failed')) doc = ev;
+  }
+  if (!doc) return null;
+  const u = doc.usage ?? {};
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const out = {};
+  for (const [to, from] of [
+    ['input_tokens', u.input_tokens], ['output_tokens', u.output_tokens],
+    ['cache_read_tokens', u.cache_read_input_tokens], ['cache_creation_tokens', u.cache_creation_input_tokens],
+    ['reasoning_tokens', u.output_tokens_details?.reasoning_tokens],
+  ]) if (n(from) !== undefined) out[to] = n(from);
+  const cost = n(doc.total_cost_usd);
+  if (cost !== undefined) out.total_cost_usd = cost;
+  return Object.keys(out).length ? out : null;
 }
 
 // The command line is a product decision (员工一号 7d5e5805 的核实意见): the message
@@ -581,7 +610,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       }
       // #48: the program that ran (`claude`, from its basename), not a fixed label;
       // `version` stays whatever that program printed, whole.
-      const submit = buildSubmit({ reply, planPath, planText, runtime: { name: programName(binary) ?? executor, version, program: binary, ...(task.full_permissions === true && dialect === 'claude-code' ? { permissions: 'full' } : {}) }, startedAt, extras });
+      const submit = buildSubmit({ reply, planPath, planText, runtime: { name: programName(binary) ?? executor, version, program: binary, ...(task.full_permissions === true && dialect === 'claude-code' ? { permissions: 'full' } : {}), ...(parsed.usage ? { usage: parsed.usage } : {}) }, startedAt, extras });
       resolve(submit);
     });
     child.stdin.on('error', () => { /* the child may exit before reading its input */ });

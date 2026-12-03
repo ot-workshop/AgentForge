@@ -3,7 +3,7 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge } from './records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine } from './records-live.js';
 import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 
 // 员工一号 2026-12-03: the page used to be ONE self-invoking closure. Any error thrown
@@ -407,7 +407,8 @@ export function createPage(doc) {
     const end = [...state.events.values()].find((e) => e.type === 'run.end');
     const t = endText(end, [...state.events.values()]);
     $('detail-state').textContent = end ? `${t.label}${t.code ? ` · ${t.code}` : ''}` : '进行中（实时更新）';
-    $('detail-why').textContent = [reusedLine(end), runParamsLine([...state.events.values()]), end && t.detail ? `依据：${t.detail}` : ''].filter(Boolean).join(' · ');
+    // #55: the run's usage total sits with the run's other one-line facts
+    $('detail-why').textContent = [reusedLine(end), runParamsLine([...state.events.values()]), runUsageLine([...state.events.values()]), end && t.detail ? `依据：${t.detail}` : ''].filter(Boolean).join(' · ');
     if (!end) connectLive(runId);
   }
 

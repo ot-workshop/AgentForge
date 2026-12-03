@@ -76,13 +76,66 @@ export function runParamsLine(events) {
   return `参数：${keys.map((k) => `${k}=${JSON.stringify(p[k])}`).join(' · ')}`;
 }
 
+// #55: the tokens and cost a step's runtime reported, as numbers it wrote (nothing
+// is estimated). '输入 29,581 · 输出 1,780 · 缓存读 205,440 · 费用 $0.0492 · 154 s';
+// empty when the runtime reported no usage (an older record, or opencode here).
+export function usageLine(runtime) {
+  const u = runtime?.usage;
+  if (!u || typeof u !== 'object') return '';
+  const fmt = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US') : null);
+  const parts = [];
+  const pair = (label, n) => { const v = fmt(n); if (v !== null) parts.push(`${label} ${v}`); };
+  pair('输入', u.input_tokens);
+  pair('输出', u.output_tokens);
+  pair('缓存读', u.cache_read_tokens);
+  pair('缓存写', u.cache_creation_tokens);
+  pair('思考', u.reasoning_tokens);
+  if (typeof u.total_cost_usd === 'number' && Number.isFinite(u.total_cost_usd)) parts.push(`费用 $${u.total_cost_usd.toFixed(4)}`);
+  const d = fmt(runtime?.duration_ms);
+  if (d !== null) parts.push(`${d} ms`);
+  return parts.join(' · ');
+}
+
+// #55: one run's total: the sum over its steps of what they reported, with how many
+// steps reported (a step that reported nothing is not counted as zero).
+export function usageTotals(events = []) {
+  const totals = { steps: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, reasoning_tokens: 0, total_cost_usd: 0, with_cost: 0 };
+  for (const ev of events) {
+    if (ev?.type !== 'stage.end') continue;
+    const u = ev.payload?.submit?.runtime?.usage;
+    if (!u || typeof u !== 'object') continue;
+    totals.steps += 1;
+    for (const k of ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens', 'reasoning_tokens']) if (typeof u[k] === 'number' && Number.isFinite(u[k])) totals[k] += u[k];
+    if (typeof u.total_cost_usd === 'number' && Number.isFinite(u.total_cost_usd)) { totals.total_cost_usd += u.total_cost_usd; totals.with_cost += 1; }
+  }
+  return totals;
+}
+
+// #55: the run's own one-line total: '用量 输入 31,361 · 输出 2,329 · 缓存读 292,992 ·
+// 费用 $0.0984（2 步报用量）'; '' when no step reported usage.
+export function runUsageLine(events = []) {
+  const t = usageTotals(events);
+  if (!t.steps) return '';
+  const fmt = (n) => n.toLocaleString('en-US');
+  const parts = [];
+  if (t.input_tokens) parts.push(`输入 ${fmt(t.input_tokens)}`);
+  if (t.output_tokens) parts.push(`输出 ${fmt(t.output_tokens)}`);
+  if (t.cache_read_tokens) parts.push(`缓存读 ${fmt(t.cache_read_tokens)}`);
+  if (t.cache_creation_tokens) parts.push(`缓存写 ${fmt(t.cache_creation_tokens)}`);
+  if (t.reasoning_tokens) parts.push(`思考 ${fmt(t.reasoning_tokens)}`);
+  if (t.with_cost) parts.push(`费用 $${t.total_cost_usd.toFixed(4)}`);
+  return `用量 ${parts.join(' · ')}（${t.steps} 步报用量）`;
+}
+
 // #32 ④: per-step facts from the two payloads: the deadline, and what a judge or
-// script/call step reported (judge.rule/fact, outputs summary).
+// script/call step reported (judge.rule/fact, outputs summary); #55 adds the usage.
 export function stageFactsLine(startPayload, endPayload) {
   const out = [];
   if (startPayload && startPayload.timeout_s !== undefined) out.push(startPayload.timeout_s === null ? '时限：执行器默认' : `时限 ${startPayload.timeout_s}s`);
   const sub = submitFactsLine(endPayload?.submit);
   if (sub) out.push(sub);
+  const usage = usageLine(endPayload?.submit?.runtime);
+  if (usage) out.push(`用量 ${usage}`);
   return out.join(' · ');
 }
 
