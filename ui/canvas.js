@@ -31,6 +31,10 @@ const state = {
   // the page never derives a status. `runs` is in `/snapshot` order.
   runs: [],
   runId: null,
+  // the events the live tick has folded so far (seq -> event), for the panel's own
+  // facts (a rerun's `run.start.payload.resumed_from`); the progress panel read
+  // `state.events` before this field existed and threw on every render (#54)
+  events: new Map(),
   // #32 step 3: the flow file and the run-panel values (a run's values, not the
   // flow's defaults); `save-path` is the project-relative path the page will run.
   flowFile: null,
@@ -246,6 +250,7 @@ function stopLive() {
 }
 
 function foldEvents(events) {
+  for (const e of events) if (e && Number.isInteger(e.seq)) state.events.set(e.seq, e);
   const next = mergeEvents({ lastSeq: state.lastSeq, runEnd: state.runEnd }, events);
   state.lastSeq = next.lastSeq;
   state.runEnd = next.runEnd;
@@ -294,6 +299,7 @@ async function selectRun(id) {
   state.runEnd = null;
   state.lastSeq = 0;
   state.cells = [];
+  state.events = new Map();
   if (!id) {
     render();
     return;
@@ -909,11 +915,14 @@ function highlightErrors(errs) {
   for (const s of samples?.samples ?? []) {
     const o = new Option(s.name, s.file);
     o.dataset.yaml = s.yaml;
+    // the sample's own file, so "已打开 …" says which one (it read `dataset.file`,
+    // which no option carried, and said "已打开 undefined")
+    o.dataset.file = s.file;
     sel.append(o);
   }
   sel.addEventListener('change', () => {
     const opt = sel.options[sel.selectedIndex];
-    if (opt?.dataset.yaml) openText(opt.dataset.yaml, opt.dataset.file);
+    if (opt?.dataset.yaml) openText(opt.dataset.yaml, opt.dataset.file ?? opt.value);
   });
   render();
   if (srv) {
@@ -933,6 +942,7 @@ function highlightErrors(errs) {
   // open a flow, add blocks, connect, export.
   window.__canvas = {
     state,
+    ready: true,
     openText,
     exportText: () => exportFlow(state.flow),
     // #42: the path a run will name for the opened flow (null when it is not one)

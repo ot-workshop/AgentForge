@@ -138,3 +138,24 @@ test('#42 ③ depth is the shortest path from the entry; a cycle or a back edge 
   assert.equal(pos.y.row, 1);
   assert.deepEqual(backEdgeFlags(loose, pos), [false]);
 });
+
+// #54: the canvas hands the router bare {x, y} boxes (its positions are dragged, not
+// laid out); before this a box without `row` made every segment `null`, the canvas
+// wrote `L-Infinity` into the SVG path and never finished loading. A route must be a
+// real route from x/y alone.
+test('#54 routeEdges routes boxes that carry only x and y (no row/col), and never yields null or NaN', () => {
+  const pos = { start: { x: 30, y: 30 }, analyze: { x: 30, y: 160 }, check: { x: 30, y: 290 }, publish: { x: 30, y: 420 } };
+  const flow = { nodes: Object.keys(pos).map((id) => ({ id })), edges: [{ from: 'start', to: 'analyze' }, { from: 'analyze', to: 'check' }, { from: 'check', to: 'publish' }] };
+  const { back, segs } = routeEdges(flow, pos);
+  assert.deepEqual(back, [false, false, false], 'top to bottom is a forward route');
+  for (const [i, s] of segs.entries()) {
+    assert.ok(s.length >= 1, `edge ${i} has a route`);
+    for (const seg of s) {
+      for (const k of ['x1', 'y1', 'x2', 'y2', 'mx', 'my']) assert.ok(Number.isFinite(seg[k]), `edge ${i}: ${k} is finite (${seg[k]})`);
+    }
+  }
+  // a back edge (a hop upward) gets the dashed return without a row either
+  const up = routeEdges({ edges: [{ from: 'publish', to: 'analyze' }] }, pos);
+  assert.deepEqual(up.back, [true]);
+  assert.ok(up.segs[0].every((seg) => ['x1', 'y1', 'x2', 'y2'].every((k) => Number.isFinite(seg[k]))));
+});
