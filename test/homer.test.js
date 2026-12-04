@@ -578,6 +578,10 @@ test('#58 a chat question asking for a flow is answered with the generation box 
 test('#61 chat questions that ask for a flow are recognised; ordinary questions are not', () => {
   for (const q of ['帮我建一条打印 hi 的流程', '生成一个抓 HN 的流水线', '写一条流程', '帮我做一套流水线', '建一条每天抓新闻的流水线']) assert.equal(wantsFlow(q), true, q);
   for (const q of ['这个流水线怎么跑', '失败时去哪里看', '写一条命令怎么跑', 'examples/web-digest 是做什么的', '流水线为什么会超时', '']) assert.equal(wantsFlow(q), false, q);
+  // 员工一号 2026-12-04 review: the everyday phrasings 弄/搞/来个 are a request too ...
+  for (const q of ['能帮我弄一个抓新闻的流程吗', '帮我弄个流程', '给我来个两步的流水线', '我想做一个网页摘要流程']) assert.equal(wantsFlow(q), true, q);
+  // ... and a question about a flow is not one, whatever verb it opens with
+  for (const q of ['为什么生成的流程超时', '帮我看看这个流程为什么失败', '清单里有哪些流程', '我想让流水线每天自动跑']) assert.equal(wantsFlow(q), false, q);
   // a missed guess only points at the box; a wrong guess would turn an answer into a generation
 });
 

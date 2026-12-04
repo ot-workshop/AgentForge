@@ -571,11 +571,15 @@ const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
 // backstop only needs to be a little later: it answers before the page's deadline.
 // A flow request in the chat: an imperative that names a flow ("建/做/生成/写…一条流程")
 // and 流程 or 流水线. "这个流水线怎么跑" is not one (询问, no flow verb).
+// 弄/搞/来个 are as common as 建/做 ("帮我弄一个抓新闻的流程") and are still a
+// flow verb in front of 流程/流水线, so the narrow test does not miss them.
 export function wantsFlow(question) {
   const q = String(question ?? '');
   if (!/(流程|流水线)/.test(q)) return false;
-  return /(帮我|帮忙|给我|替我|请|能不能|可不可以)?\s*(建|创建|新建|做|生成|写|搭|构造|设计)一?\s*(条|个|套|份)?[^。！？\n]{0,20}(流程|流水线)/.test(q)
-    || /^(建|创建|新建|做|生成|写|搭)/.test(q.trim());
+  // a question about a flow is not a request for one ("为什么生成的流程超时")
+  if (/(为什么|怎么|是否|哪些|什么)/.test(q)) return false;
+  return /(帮我|帮忙|给我|替我|请|能不能|可不可以)?\s*(建|创建|新建|做|生成|写|搭|构造|设计|弄|搞|来个)一?\s*(条|个|套|份)?[^。！？\n]{0,20}(流程|流水线)/.test(q)
+    || /^(建|创建|新建|做|生成|写|搭|弄|搞)/.test(q.trim());
 }
 
 const pipelineMs = (env) => (Number(env?.HOMER_HTTP_MS) > 0 ? Number(env.HOMER_HTTP_MS) : 110_000);
