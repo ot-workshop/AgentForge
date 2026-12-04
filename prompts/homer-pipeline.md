@@ -25,7 +25,8 @@ Rules that do not change:
      `outputs: { name: { type: json } }` records what it prints as an artifact the next
      node can read. A script without `run:` is invalid. The command is NOT run through a
      shell: quotes, `-e "..."` code, pipes, redirections, globs, `$(...)` and `&&` are all
-     refused, and so is naming `sh`/`bash`. Right: `run: node $PROJECT/scripts/x.mjs`;
+     refused, and so is naming `sh`/`bash`; so is inline code — `-e`, `--eval` or `-c` as
+     an argument. Right: `run: node $PROJECT/scripts/x.mjs`;
      wrong: `run: node -e "console.log(1)"` (the validator refuses it — no inline code);
    - a check is `type: judge` with `test:` (see the examples).
 3. Inputs are bound with `{{<node>.<output>}}` or `{{params.<name>}}`; every input a
