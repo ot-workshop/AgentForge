@@ -176,7 +176,7 @@ export function blockInventory(projectDir) {
 // was not enough — a model needs the literal field names).
 export const JUDGE_SHAPES = [
   '- 数列表长度：`type: judge` + `test: { from: <上游>.<输出>, count: { gte: 3 } }`（也接受 gt/lt/lte/eq）',
-  '- 数字符串/数组长度：`test: { from: <上游>.<输出>, len: { gte: 30 } }`',
+  '- 长度恰为 N：`test: { from: <上游>.<输出>, len: N }`（`len` 只接受一个整数，没有范围写法；要「至少 N」对列表用 `count: { gte: N }`、对数值用 `number: { gte: N }`）',
   '- 看是否包含某段文字：`test: { from: <上游>.<输出>, includes: "agent" }`',
   '- 相等：`test: { from: <上游>.<输出>, equals: "ok" }`；对阶段序号：`test: { from: stage.iteration, gte: 2 }`',
   '- 判定是「成立 → 通过、不成立 → 失败」（`E_JUDGE_FALSE`）；`from` 只认普通节点的输出或 `stage.iteration`',

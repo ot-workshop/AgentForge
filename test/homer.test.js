@@ -671,7 +671,8 @@ test('#63 the generated context lists every block with its inputs/outputs, from 
   }
   assert.match(text, /\`block:design@1\`.+输入：request:text\(必填\) \+?·*.*输出：plan:tree/);
   // judge shapes are literal
-  for (const shape of ['count: { gte: 3 }', 'len: { gte: 30 }', 'includes: "agent"']) assert.ok(text.includes(shape), shape);
+  for (const shape of ['count: { gte: 3 }', 'len: N', 'includes: "agent"']) assert.ok(text.includes(shape), shape);
+  assert.equal(text.includes('len: { gte'), false, 'len takes one integer; the range form is refused by the validator');
   // 员工一号 review: the example's own steps are labelled as such — without that the
   // flow maker picks block:build@1 / block:verify@1 (real, but for code work) for a
   // web digest, because nothing says analyze/digest belong to the example
@@ -709,7 +710,9 @@ test('#63 the generation prompt points at the block list and the judge shapes (n
   assert.match(prompt, /Copy the ref EXACTLY from the "块" list/);
   assert.match(prompt, /Every input the list marks \(必填\) must be a key in/);
   assert.match(prompt, /count: \{ gte: 3 \}/);
-  assert.match(prompt, /len: \{ gte: 30 \}/);
+  assert.match(prompt, /len: 30/);
+  assert.match(prompt, /never a range/);
+  assert.equal(prompt.includes('len: { gte'), false, 'the prompt must not teach a form the validator refuses');
   assert.match(prompt, /includes: "text"/);
 });
 
@@ -733,4 +736,29 @@ test('#63 the block inventory marks the example a block is used by, and a relati
   const ctx = (await import('../src/homer.js')).homerContext(REPO, {});
   assert.deepEqual(ctx.blocks.find((b) => b.ref === 'block:analyze@1').usedBy, ['web-digest']);
   assert.deepEqual(ctx.blocks.find((b) => b.ref === 'block:build@1').usedBy, []);
+});
+
+// ---- #63 (8-sentence rerun): the judge shapes in the material must be forms the validator accepts ----
+test('#63 every judge shape the material teaches actually validates (len: {gte} was taught and refused)', async () => {
+  const { checkJudgeTest } = await import('../src/plain.js');
+  const text = homerContextDoc(REPO);
+  const prompt = pipelinePrompt(REPO, { version: 'v', context: '', question: 'q' });
+  // a `test: {…}` written in YAML flow style → JSON (bare keys and bare words quoted)
+  const toJson = (body) => {
+    const q = body.replace(/([{,]\s*)([a-z_]+)\s*:/g, '$1"$2":').replace(/^\s*([a-z_]+)\s*:/, '"$1":');
+    return `{${q.replace(/(:|-|\[|,)\s*([a-z_][\w.]*)\s*(?=[,}\]])/g, '$1 "$2"').replace(/'/g, '"')}}`;
+  };
+  const shapes = new Set();
+  for (const src of [text, prompt]) for (const m of String(src).matchAll(/test: (\{[^`\n]+?\})/g)) shapes.add(m[1]);
+  const shown = [...shapes].filter((x) => !x.includes('<'));
+  assert.ok(shown.length >= 1, `the material shows at least one concrete shape: ${[...shapes]}`);
+  for (const shape of shown) {
+    // the first `}` closes a nested object (count: { gte: 3 }); take the balanced span
+    let depth = 0; let end = -1;
+    for (let k = 0; k < shape.length; k++) { if (shape[k] === '{') depth++; else if (shape[k] === '}') { depth--; if (!depth) { end = k + 1; break; } } }
+    const one = end > 0 ? shape.slice(0, end) : shape;
+    const test = JSON.parse(toJson(one.slice(1, -1)));
+    assert.deepEqual(checkJudgeTest(test), [], `the taught shape validates: ${one}`);
+  }
+  assert.equal(/len: \{/.test(text), false, 'no range form for len');
 });
