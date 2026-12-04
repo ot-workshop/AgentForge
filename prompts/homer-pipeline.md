@@ -16,6 +16,11 @@ Rules that do not change:
      change as `name: { type: string|number|boolean, default: ..., }`;
    - `edges: [{ from: <id>, to: <id> }]` making one path from the entry onward
      (branches need a judge; a linear path needs nothing else);
+   - **an edge out of a judge must carry `on:`** — the plain `{ from: judge, to: x }` is a
+     cycle the moment `x` can reach the judge again (`E_CYCLE`). Copy these two shapes:
+     pass: `- { from: <judge>, to: <the next step>, on: { status: pass } }`;
+     back edge: `- { from: <judge>, to: <the step to redo>, on: { status: fail }, max_iterations: 1, on_exhausted: fail }`
+     (a back edge without a positive `max_iterations` is `E_CYCLE`);
    - an agent step is a node whose FIRST field is `uses: block:<id>@<n>` — never
      `type: agent`. Copy the ref EXACTLY from the "块" list in the material below (that
      list is generated from this checkout's `blocks/`; a made-up ref is `E_UNKNOWN_REF`).
