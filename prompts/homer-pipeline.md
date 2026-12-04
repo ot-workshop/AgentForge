@@ -43,7 +43,9 @@ Rules that do not change:
    - a check is `type: judge` with `test:` — copy one of these shapes exactly (the
      "检查节点" section below has the same list):
      `test: { from: <node>.<output>, count: { gte: 3 } }` (a list's length),
-     `test: { from: <node>.<output>, len: { gte: 30 } }` (a string's length),
+     `test: { from: <node>.<output>, len: 30 }` (a string/array's length is EXACTLY 30 —
+     `len` takes a single integer, never a range; for "at least N" use `count: { gte: N }`
+     on a list or `number: { gte: N }` on a number),
      `test: { from: <node>.<output>, includes: "text" }`, or
      `test: { from: <node>.<output>, equals: "ok" }`. `from` names an output of an
      earlier plain (script) node, or `stage.iteration`.
