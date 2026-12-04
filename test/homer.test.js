@@ -7,7 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
-import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe, PAGES, pageAnchors, extractFlowYaml, examplePurpose, flowComment } from '../src/homer.js';
+import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe, PAGES, pageAnchors, extractFlowYaml, examplePurpose, flowComment, pipelinePrompt } from '../src/homer.js';
+import { parseYaml } from '../src/yamlish.js';
+import { validateFlow } from '../src/validate.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const FORGE = path.join(REPO, 'bin', 'forge.js');
@@ -297,4 +299,31 @@ test('#58 pipeline: the body needs a question; an unknown session is refused', a
   } finally {
     s.close();
   }
+});
+
+// ---- 员工一号 1d91e9ce: the pipeline prompt carries a skeleton that only needs filling --
+function skeletonOf(prompt) {
+  const m = /```yaml\n([\s\S]*?)```/.exec(prompt);
+  assert.ok(m, 'the pipeline prompt has a yaml skeleton');
+  return m[1];
+}
+
+test('#58 the pipeline prompt\'s skeleton, filled in, passes the same validator; an invented block does not', () => {
+  const root = REPO;
+  const prompt = pipelinePrompt(root, { version: 'v', context: 'c', question: 'q' });
+  assert.match(prompt, /Version: v/);
+  assert.match(prompt, /What the person asks for[^\n]*\nq/);
+  const filled = skeletonOf(prompt)
+    .replace('<short-name>', 'demo')
+    .replace('<what the person changes>', '看站点')
+    .replace('<one from the list below>@<n>', 'analyze@1')
+    .replace('<every input the block declares>', 'request')
+    .replace('node $PROJECT/<an existing script, as in the examples>', 'node $PROJECT/examples/web-digest/scripts/extract.mjs')
+    .replace('"{{step1.<its output>}}"', '"{{step1.plan}}"');
+  const flow = parseYaml(filled, 'skel');
+  assert.deepEqual(validateFlow(flow, { file: 'skel', p0: true, projectDir: root }), [], 'the filled skeleton is a valid flow');
+  const bad = filled.replace('block:analyze@1', 'block:site-analyzer@1');
+  assert.ok(validateFlow(parseYaml(bad, 'b'), { file: 'b', projectDir: root }).some((e) => e.code === 'E_UNKNOWN_REF'), 'a made-up block is refused');
+  // every block named in the skeleton is one this checkout has
+  for (const b of skeletonOf(prompt).matchAll(/block:([\w-]+@\d+)/g)) assert.ok(fs.existsSync(path.join(root, 'blocks', b[1].split('@')[0], `v${b[1].split('@')[1]}.yaml`)), `the skeleton's block ${b[1]} exists`);
 });
