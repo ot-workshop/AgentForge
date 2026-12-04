@@ -712,3 +712,25 @@ test('#63 the generation prompt points at the block list and the judge shapes (n
   assert.match(prompt, /len: \{ gte: 30 \}/);
   assert.match(prompt, /includes: "text"/);
 });
+
+// ---- #63 (员工三号, reviewing pr107-final): every reader of the block list gets the example marker ----
+test('#63 the block inventory marks the example a block is used by, and a relative projectDir reads the same list', async () => {
+  const { blockInventory, blocksByExample } = await import('../src/homer.js');
+  const abs = blockInventory(REPO).join('\n');
+  // the same list from a relative path (tests pass '.') and from the absolute one
+  const prev = process.cwd();
+  process.chdir(REPO);
+  try {
+    assert.equal(blockInventory('.').join('\n'), abs, 'a relative projectDir reads the same inventory');
+    assert.equal(JSON.stringify([...blocksByExample('.')]), JSON.stringify([...blocksByExample(REPO)]));
+  } finally {
+    process.chdir(prev);
+  }
+  assert.match(abs, /`block:analyze@1`[^\n]*用于示例 web-digest/);
+  assert.match(abs, /`block:digest@1`[^\n]*用于示例 web-digest/);
+  assert.doesNotMatch(abs.split('\n').find((l) => l.startsWith('- `block:build@1`')), /用于示例/, 'a code-work block belongs to no example');
+  // /homer/context says it the same way
+  const ctx = (await import('../src/homer.js')).homerContext(REPO, {});
+  assert.deepEqual(ctx.blocks.find((b) => b.ref === 'block:analyze@1').usedBy, ['web-digest']);
+  assert.deepEqual(ctx.blocks.find((b) => b.ref === 'block:build@1').usedBy, []);
+});
