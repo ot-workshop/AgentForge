@@ -221,6 +221,12 @@ async function saveCanvasFlow(overwrite = false) {
     state.openedSignature = flowSignature(state.flow);
     state.saveStatus = { text: `已保存 ${j.saved}：校验通过。` };
     say(`已保存 ${j.saved}（校验通过）。`);
+    // 员工一号 review: the run uses the file, so read the list again — the saved
+    // version is now what "选择样例…" offers and what a run will load
+    try {
+      const samples = await fetch('/samples').then((x) => (x.ok ? x.json() : null));
+      if (samples) refreshSamples(samples.samples ?? []);
+    } catch { /* the file is saved; the sample list is a convenience */ }
   } else if (r.status === 409) {
     state.saveStatus = { text: `${state.flowFile} 已经存在。点「覆盖」才会替换它。`, conflict: true };
     const row = el('save-row');

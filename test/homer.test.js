@@ -873,6 +873,9 @@ test('#65 the canvas has a save that goes through /save-flow (validated, no sile
   for (const id of ['btn-save', 'save-state', 'save-status']) assert.ok(html.includes(`id="${id}"`), `ui/index.html has #${id}`);
   const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
   assert.match(js, /fetch\('\/save-flow'/, 'the canvas save calls the validated route');
+  // 员工一号 review: a saved file is what the run loads, so the samples are read again
+  const at = js.indexOf("fetch('/save-flow'");
+  assert.ok(js.indexOf("fetch('/samples')", at) > at, 'after a save the sample list is read again');
   assert.match(js, /覆盖/, 'an existing name asks before replacing');
   assert.match(js, /有未保存的修改/, 'the unsaved mark is shown');
   // the panel's write-back: a catalog `checkbox` used to fall into a text input
