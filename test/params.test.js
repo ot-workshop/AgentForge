@@ -165,3 +165,53 @@ test('#28 a param value is literal: a template in it is refused (CLI), before an
   assert.match(r.stdout + r.stderr, /literal/);
   assert.equal(fs.existsSync(path.join(root, '.forge', 'runs', 'bad-tpl')), false);
 });
+
+// ---- #63 (员工一号, from the #62 rerun): a param may feed an agent block's input ----
+// "每天从 HN 抓…" produced `digest.with.request: "{{params.goal}}"` behind an analyze
+// node whose output is JSON; the validator said E_CONTRACT_MISMATCH "(unresolved)" for
+// look->summarize, because `params.x` was never resolved as a value at all.
+const PARAM_SEAM_FLOW = (type, name = 'goal') => `id: p63
+version: 1
+entry: start
+nodes:
+  - id: start
+    type: start
+    params:
+      goal: { type: ${type}, default: ${type === 'string' ? '"x"' : type === 'number' ? '1' : 'true'} }
+  - id: look
+    uses: block:analyze@1
+    with:
+      request: "{{params.goal}}"
+  - id: summarize
+    uses: block:digest@1
+    with:
+      request: "{{params.${name}}}"
+edges:
+  - { from: start, to: look }
+  - { from: look, to: summarize }
+`;
+
+test('#63 a {{params.x}} in an agent block\'s with: is a value of its declared type, not an unresolved reference', () => {
+  const REPO = path.join(new URL('..', import.meta.url).pathname);
+  const ok = validateFlow(parseYamlText(PARAM_SEAM_FLOW('string'), 'p63'), { file: 'p63', projectDir: REPO });
+  assert.deepEqual(ok, [], 'string -> text is a match, and the seam is not "unresolved"');
+  // #63 (员工三号 review): the seam types are the whole contract — a boolean param is a
+  // text value too (it prints as true/false); only a number/path/tree is another family
+  assert.ok(validateFlow(parseYamlText(PARAM_SEAM_FLOW('boolean'), 'p63'), { file: 'p63', projectDir: REPO }).some((e) => e.code === 'E_CONTRACT_MISMATCH'), 'boolean -> text is a typed mismatch (found, not "(unresolved)")');
+
+  // a number feeding a text input is a real mismatch, and it says so by type
+  const seam = validateFlow(parseYamlText(PARAM_SEAM_FLOW('number'), 'p63'), { file: 'p63', projectDir: REPO }).find((e) => e.code === 'E_CONTRACT_MISMATCH');
+  assert.ok(seam, 'number -> text is a mismatch');
+  assert.equal(seam.fix.actual, 'goal', 'the param was found; its type is what does not fit');
+  assert.notEqual(seam.fix.actual, '(unresolved)');
+
+  // an undeclared param is a declared-name error (E_UNKNOWN_REF with refKind param) that
+  // reaches the caller; the seam for the same edge says "(unresolved)", never a wrong type
+  const unknown = validateFlow(parseYamlText(PARAM_SEAM_FLOW('string', 'nope'), 'p63'), { file: 'p63', projectDir: REPO });
+  const refErr = unknown.find((e) => e.code === 'E_UNKNOWN_REF' && e.fix?.refKind === 'param');
+  const seamUnknown = unknown.find((e) => e.code === 'E_CONTRACT_MISMATCH');
+  assert.ok(refErr || (seamUnknown && seamUnknown.fix.actual === '(unresolved)'), JSON.stringify(unknown));
+  // a param of a type the seam does not model (json) is a stated refusal, not unresolved
+  const rich = validateFlow(parseYamlText(PARAM_SEAM_FLOW('json'), 'p63'), { file: 'p63', projectDir: REPO });
+  assert.ok(rich.length > 0, 'a json param feeding text is refused somehow (typed mismatch or the param schema)');
+});
