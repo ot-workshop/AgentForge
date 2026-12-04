@@ -122,6 +122,66 @@ export function flowComment(yaml, name = null) {
   return lines.join('；') || null;
 }
 
+// #63 (员工一号): the real material the flow maker needs — every block's ref, title,
+// declared inputs (with type) and outputs, from the same `scanBlocks` the canvas uses,
+// plus the blocks the examples' own flows actually use (their ref resolves inside the
+// example; named here so the flow maker can say "this is the example's step" instead of
+// reaching for block:build@1 / block:verify@1, which are real but for code work).
+// The example flows a block is a step of (`examples/<name>/flows/*.yaml` naming it) — what
+// the inventory marks `用于示例 <name>`, and what `/homer/context` says the same way.
+export function blocksByExample(projectDir) {
+  const out = new Map();
+  const exRoot = path.join(path.resolve(projectDir), 'examples');
+  if (!fs.existsSync(exRoot)) return out;
+  for (const name of fs.readdirSync(exRoot).sort()) {
+    const flows = path.join(exRoot, name, 'flows');
+    if (!fs.existsSync(flows)) continue;
+    for (const f of fs.readdirSync(flows).filter((x) => /\.ya?ml$/.test(x)).sort()) {
+      let text = '';
+      try { text = fs.readFileSync(path.join(flows, f), 'utf8'); } catch { continue; }
+      for (const m of text.matchAll(/^\s*-?\s*uses:\s*(block:[a-z][a-z0-9-]*@[0-9]+)\s*$/gm)) {
+        if (!out.has(m[1])) out.set(m[1], []);
+        if (!out.get(m[1]).includes(name)) out.get(m[1]).push(name);
+      }
+    }
+  }
+  return out;
+}
+
+export function blockInventory(projectDir) {
+  // `projectDir` may be relative (a test passes '.'); path.join then gives a relative
+  // path, and every lookup below would silently find nothing
+  const root = path.resolve(projectDir);
+  let blocks = [];
+  try { blocks = scanBlocks(root)?.blocks ?? []; } catch { blocks = []; }
+  const usedBy = blocksByExample(root);
+  const lines = [];
+  const seen = new Set();
+  const row = (b) => {
+    const ins = Object.entries(b.inputs ?? {}).map(([k, v]) => `${k}${v?.type ? `:${v.type}` : ''}${v?.required === false ? '(可省)' : '(必填)'}`);
+    const outs = Object.entries(b.outputs ?? {}).map(([k, v]) => `${k}${v?.type ? `:${v.type}` : ''}`);
+    const ex = usedBy.get(b.ref) ?? [];
+    return `- \`${b.ref}\`${b.title ? `（${b.title}）` : ''}${b.agent ? ` · agent ${b.agent}` : ''}${ex.length ? ` · 用于示例 ${ex.join('、')}` : ''}`
+      + ` · 输入：${ins.length ? ins.join('、') : '（无，可多带一个键）'}`
+      + ` · 输出：${outs.length ? outs.join('、') : '（无）'}`;
+  };
+  for (const b of blocks) { seen.add(b.ref); lines.push(row(b)); }
+  // a ref an example uses that this checkout's blocks/ does not hold (an example may
+  // carry its own blocks dir) is still named, so the flow maker does not invent one
+  for (const [ref, names] of usedBy) if (!seen.has(ref)) lines.push(`- \`${ref}\` · 用于示例 ${names.join('、')}（该示例自带的块）`);
+  return lines;
+}
+
+// The judge's three shapes, with what the validator accepts (员工一号: "see the examples"
+// was not enough — a model needs the literal field names).
+export const JUDGE_SHAPES = [
+  '- 数列表长度：`type: judge` + `test: { from: <上游>.<输出>, count: { gte: 3 } }`（也接受 gt/lt/lte/eq）',
+  '- 数字符串/数组长度：`test: { from: <上游>.<输出>, len: { gte: 30 } }`',
+  '- 看是否包含某段文字：`test: { from: <上游>.<输出>, includes: "agent" }`',
+  '- 相等：`test: { from: <上游>.<输出>, equals: "ok" }`；对阶段序号：`test: { from: stage.iteration, gte: 2 }`',
+  '- 判定是「成立 → 通过、不成立 → 失败」（`E_JUDGE_FALSE`）；`from` 只认普通节点的输出或 `stage.iteration`',
+];
+
 export function homerContextDoc(rootDir) {
   const parts = [];
   parts.push('# 本版能力与限制（由 README.md 与 docs/*.md 生成；不要手改）');
@@ -164,6 +224,11 @@ export function homerContextDoc(rootDir) {
     }
     if (rows.length) parts.push('', '## 示例（examples/ 下的现成流水线）', ...rows);
   }
+  // #63 (员工一号): the blocks a flow can use, with the keys each one declares, and the
+  // judge's literal shapes — both generated from the same sources the validator reads
+  const inv = blockInventory(rootDir);
+  if (inv.length) parts.push('', `## 块（agent 节点的 uses 只能从这里选；共 ${inv.length} 个）`, ...inv);
+  if (JUDGE_SHAPES.length) parts.push('', '## 检查节点（type: judge）的写法', ...JUDGE_SHAPES);
   // #58 (员工一号 db74fac5): the pages a reader is looking at, in their own words —
   // what it is, how to use it, where the result shows. Hand-written on purpose: a
   // heading scrape of the UI code says nothing a person asks about.
@@ -232,12 +297,23 @@ export function homerContext(rootDir, deps = {}) {
     }
   }
   const runs = list.map((r) => ({ run_id: r.run_id, run_started_at: r.run_started_at, status: r.status, code: r.code ?? null, steps: (r.cells ?? []).length }));
+  const usedBy = blocksByExample(rootDir);
   return {
     version,
     port: null, // the caller fills the port it is served on
     nodeKinds: ['agent (uses: block:<id>@<n>)', 'start', 'script', 'judge', 'call', 'pipeline'],
     examples,
-    blocks: blocks.map((b) => ({ ref: b.ref, title: b.title ?? null, agent: b.agent ?? null })),
+    // #63: the inputs/outputs a flow has to bind (the flow maker reads this)
+    blocks: blocks.map((b) => ({
+      ref: b.ref,
+      title: b.title ?? null,
+      agent: b.agent ?? null,
+      inputs: Object.fromEntries(Object.entries(b.inputs ?? {}).map(([k, v]) => [k, { type: v?.type ?? null, required: v?.required !== false }])),
+      outputs: Object.fromEntries(Object.entries(b.outputs ?? {}).map(([k, v]) => [k, { type: v?.type ?? null }])),
+      // #63 (员工一号): which example's flow uses it — block:design@1 and block:build@1
+      // are both real, and only this says which one a web-digest step wants
+      usedBy: usedBy.get(b.ref) ?? [],
+    })),
     runs,
     promptCurrent: contextIsCurrent(rootDir),
   };
