@@ -532,7 +532,9 @@ function methodNotAllowed(res, allow) {
 const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
 
 // 90 s is the model call's own limit; this is the route's backstop (HOMER_HTTP_MS, tests).
-const pipelineMs = (env) => (Number(env?.HOMER_HTTP_MS) > 0 ? Number(env.HOMER_HTTP_MS) : 120_000);
+// 员工一号 2026-12-04: the page gives up at 95 s (ui/canvas.js), so the server's own
+// backstop only needs to be a little later: it answers before the page's deadline.
+const pipelineMs = (env) => (Number(env?.HOMER_HTTP_MS) > 0 ? Number(env.HOMER_HTTP_MS) : 110_000);
 function withDeadline(promise, ms, onLate) {
   return new Promise((resolve) => {
     const t = setTimeout(() => resolve(onLate()), ms);

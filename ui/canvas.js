@@ -612,6 +612,10 @@ async function homerAsk() {
 // validator's errors verbatim, and the YAML to copy or download. It never writes to
 // the project: the file is the person's to save.
 const PIPELINE_SUGGEST = '说得更短、更具体一些：要什么输入、几步、最后产出什么（例如「先由 agent 分析站点，再用脚本抓取，最后 agent 写一份摘要」）。';
+// 员工一号 2026-12-04: the server's own backstop is 120 s (src/serve.js), so a page
+// that only "waits for the fetch" can spin past its 90 s story. The page stops at 95 s
+// with the same code the server would send, and ignores a late answer.
+const PIPELINE_GIVE_UP_MS = 95_000;
 
 function wirePipeline() {
   const form = el('pipeline-form');
@@ -635,10 +639,15 @@ async function pipelineGenerate() {
   st.yaml = null;
   renderPipeline();
   const tick = setInterval(() => renderPipeline(), 1000);
+  const abort = new AbortController();
+  const giveUp = setTimeout(() => abort.abort(), PIPELINE_GIVE_UP_MS);
+  const gaveUp = () => abort.signal.aborted;
   let r = null;
   try {
-    r = await fetch('/homer/pipeline', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(state.homer.session ? { session: state.homer.session } : {}) }) });
+    r = await fetch('/homer/pipeline', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(state.homer.session ? { session: state.homer.session } : {}) }), signal: abort.signal });
+    if (gaveUp()) return;
     const j = await r.json().catch(() => null);
+    if (gaveUp()) return;
     const seconds = ((Date.now() - st.startedAt) / 1000).toFixed(1);
     if (!j) {
       st.status = { kind: 'error', code: 'E_HOMER_UNAVAILABLE', action: '没有收到回答', detail: '网络或服务不可用', suggest: true, seconds };
@@ -654,6 +663,7 @@ async function pipelineGenerate() {
     st.status = { kind: 'error', code: 'E_HOMER_UNAVAILABLE', action: '没有收到回答', detail: '网络或服务不可用', suggest: true, seconds: ((Date.now() - st.startedAt) / 1000).toFixed(1) };
   } finally {
     clearInterval(tick);
+    clearTimeout(giveUp);
     st.sending = false;
     renderPipeline();
   }
