@@ -165,3 +165,44 @@ test('#28 a param value is literal: a template in it is refused (CLI), before an
   assert.match(r.stdout + r.stderr, /literal/);
   assert.equal(fs.existsSync(path.join(root, '.forge', 'runs', 'bad-tpl')), false);
 });
+
+// ---- #63 (员工一号, from the #62 rerun): a param may feed an agent block's input ----
+// "每天从 HN 抓…" produced `digest.with.request: "{{params.goal}}"` behind an analyze
+// node whose output is JSON; the validator said E_CONTRACT_MISMATCH "(unresolved)" for
+// look->summarize, because `params.x` was never resolved as a value at all.
+const PARAM_SEAM_FLOW = (type) => `id: p63
+version: 1
+entry: start
+nodes:
+  - id: start
+    type: start
+    params:
+      goal: { type: ${type}, default: ${type === 'string' ? '"x"' : '1'} }
+  - id: look
+    uses: block:analyze@1
+    with:
+      request: "{{params.goal}}"
+  - id: summarize
+    uses: block:digest@1
+    with:
+      request: "{{params.goal}}"
+edges:
+  - { from: start, to: look }
+  - { from: look, to: summarize }
+`;
+
+test('#63 a {{params.x}} in an agent block\'s with: is a value of its declared type, not an unresolved reference', () => {
+  const REPO = path.join(new URL('..', import.meta.url).pathname);
+  const ok = validateFlow(parseYamlText(PARAM_SEAM_FLOW("string"), 'p63'), { file: 'p63', projectDir: REPO });
+  assert.deepEqual(ok, [], 'string -> text is a match, and the seam is not "unresolved"');
+
+  // a number feeding a text input is a real mismatch, and it says so by type
+  const seam = validateFlow(parseYamlText(PARAM_SEAM_FLOW("number"), 'p63'), { file: 'p63', projectDir: REPO }).find((e) => e.code === 'E_CONTRACT_MISMATCH');
+  assert.ok(seam, 'number -> text is a mismatch');
+  assert.equal(seam.fix.actual, 'goal', 'the param was found; its type is what does not fit');
+  assert.notEqual(seam.fix.actual, '(unresolved)');
+
+  // an undeclared param is still E_UNKNOWN_REF (the fix is to declare it, not a seam)
+  const unknown = validateFlow(parseYamlText(PARAM_SEAM_FLOW("string").replace('{{params.goal}}', '{{params.nope}}'), 'p63'), { file: 'p63', projectDir: REPO });
+  assert.ok(unknown.some((e) => e.code === 'E_UNKNOWN_REF' && e.fix?.refKind === 'param'), JSON.stringify(unknown));
+});
