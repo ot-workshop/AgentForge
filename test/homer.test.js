@@ -475,3 +475,65 @@ test('#59 the butler prompts say a node with outputs must write <name>.json (wit
   assert.match(pipe, /echo \{\{params\.msg\}\}[\s\S]*missing outputs: result/);
   assert.match(pipe, /never use echo\/print for an output/);
 });
+
+// ---- AG-4 (#流水线:#60): a generated flow becomes a file — validated, under flows/, never over ----
+const GOOD = ['id: saved-one', 'version: 1', 'entry: start', 'nodes:', '  - id: start', '    type: start', '  - id: say', '    type: script', '    run: echo hi', 'edges:', '  - { from: start, to: say }'].join('\n');
+
+test('#60 /save-flow writes a validating flow under flows/, refuses an invalid one, an existing one, and anything outside flows/', async () => {
+  const { root } = project();
+  const { s, port } = await serve(root);
+  try {
+    const save = (body) => fetch(`http://127.0.0.1:${port}/save-flow`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    // invalid: the validator's own errors, and no file
+    const bad = await save({ flow: GOOD.replace('type: start', 'type: nope'), path: 'flows/gen.yaml' });
+    assert.equal(bad.status, 422);
+    assert.ok(bad.body.errors.some((e) => e.fix?.field === 'type'));
+    assert.equal(fs.existsSync(path.join(root, 'flows', 'gen.yaml')), false, 'nothing is written for an invalid flow');
+    // a path outside flows/ (the examples are not writable here)
+    for (const p of ['examples/web-digest/flows/x.yaml', '../x.yaml', 'flows/../x.yaml', 'regions/a.yaml', '/tmp/x.yaml', 'a.yml']) {
+      const r = await save({ flow: GOOD, path: p });
+      assert.equal(r.status, 400, p);
+    }
+    // saved, with a trailing newline, exactly as sent otherwise
+    const ok = await save({ flow: GOOD, path: 'flows/gen.yaml' });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(ok.body.saved, 'flows/gen.yaml');
+    assert.equal(fs.readFileSync(path.join(root, 'flows', 'gen.yaml'), 'utf8'), `${GOOD}\n`);
+    // a second save of the same name is refused until the reader says overwrite
+    const again = await save({ flow: GOOD.replace('saved-one', 'saved-two'), path: 'flows/gen.yaml' });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.errors[0].code, 'E_FILE_EXISTS');
+    assert.ok(fs.readFileSync(path.join(root, 'flows', 'gen.yaml'), 'utf8').includes('saved-one'), 'the file is untouched');
+    const over = await save({ flow: GOOD.replace('saved-one', 'saved-two'), path: 'flows/gen.yaml', overwrite: true });
+    assert.equal(over.status, 200);
+    assert.ok(fs.readFileSync(path.join(root, 'flows', 'gen.yaml'), 'utf8').includes('saved-two'));
+    // YAML that does not parse is 422 with the text still in hand (the error says where)
+    const broken = await save({ flow: 'nodes: [unclosed', path: 'flows/broken.yaml' });
+    assert.equal(broken.status, 422);
+    assert.equal(broken.body.errors[0].code, 'E_SCHEMA_INVALID');
+    // the saved file is now a sample the canvas can open, and POST /run accepts its path
+    const samples = await get(port, '/samples');
+    assert.ok(samples.body.samples.some((x) => x.file === 'flows/gen.yaml'));
+  } finally {
+    s.close();
+  }
+});
+
+test('#60 /save-flow needs the two fields; the page shows save, overwrite and run', async () => {
+  const { root } = project();
+  const { s, port } = await serve(root);
+  try {
+    for (const body of [{}, { flow: GOOD }, { flow: '', path: 'flows/a.yaml' }, { flow: 'x', path: '' }]) {
+      const r = await fetch(`http://127.0.0.1:${port}/save-flow`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      assert.equal(r.status, 400, JSON.stringify(body));
+    }
+  } finally {
+    s.close();
+  }
+  const html = fs.readFileSync(path.join(REPO, 'ui', 'index.html'), 'utf8');
+  for (const id of ['pipeline-save', 'pipeline-path', 'pipeline-apply', 'pipeline-overwrite', 'pipeline-run', 'pipeline-save-status']) assert.ok(html.includes(`id="${id}"`), id);
+  const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
+  assert.match(js, /fetch\('\/save-flow'/, 'the page calls the save route');
+  assert.match(js, /fetch\('\/run'/, 'and runs the saved file through the existing run route');
+  assert.match(js, /409|exists/, 'an existing name needs the overwrite button');
+});

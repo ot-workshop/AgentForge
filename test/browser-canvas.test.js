@@ -207,3 +207,52 @@ test(`#58 the pipeline box gives up at its own deadline, with the server's code 
     close();
   }
 });
+
+// #60 (AG-4): a generated flow becomes a file from the page — saved only when valid,
+// under flows/, an existing name asks first — and 保存并运行 starts it.
+test(`#60 a generated flow is saved from the page (only when valid, never over an existing name) and run${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${port}/ui`, `(async () => {
+      const wait = async (cond) => { for (let i = 0; i < 80; i++) { await new Promise((res) => setTimeout(res, 150)); if (cond()) return true; } return false; };
+      document.getElementById('tab-homer').click();
+      document.getElementById('homer-pipeline').open = true;
+      document.getElementById('pipeline-question').value = '一个最小流程';
+      document.getElementById('pipeline-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await wait(() => !document.getElementById('pipeline-send').disabled);
+      const pathBox = document.getElementById('pipeline-path');
+      const suggested = pathBox.value;
+      // a second generated flow would be the same name: first save, then the conflict
+      document.getElementById('pipeline-apply').click();
+      await wait(() => !document.getElementById('pipeline-save-status').textContent.startsWith('正在保存'));
+      const saved1 = document.getElementById('pipeline-save-status').textContent;
+      const runShown = !document.getElementById('pipeline-run').hidden;
+      // saving again with the same name asks before replacing
+      document.getElementById('pipeline-apply').click();
+      await wait(() => !document.getElementById('pipeline-save-status').textContent.startsWith('正在保存'));
+      const second = document.getElementById('pipeline-save-status').textContent;
+      const overwriteShown = !document.getElementById('pipeline-overwrite').hidden;
+      // now run it
+      document.getElementById('pipeline-run').click();
+      await wait(() => !document.getElementById('pipeline-save-status').textContent.startsWith('正在保存'));
+      const ran = document.getElementById('pipeline-save-status').textContent;
+      const inSamples = [...document.getElementById('sample').options].some((o) => o.value === suggested);
+      return JSON.stringify({ suggested, saved1, runShown, second, overwriteShown, ran, inSamples });
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    const v = JSON.parse(r.value);
+    assert.match(v.suggested, /^flows\/greet\.yaml$/, 'the name comes from the flow id');
+    assert.match(v.saved1, /已保存 flows\/greet\.yaml：校验通过/, v.saved1);
+    assert.equal(v.runShown, true, '保存并运行 appears once saved');
+    assert.match(v.second, /已经存在/, v.second);
+    assert.equal(v.overwriteShown, true, 'an existing name needs the overwrite button');
+    assert.match(v.ran, /已开始运行|没有启动/, v.ran);
+    assert.equal(fs.readFileSync(path.join(root, 'flows', 'greet.yaml'), 'utf8').includes('id: greet'), true, 'the file is on disk');
+    assert.equal(v.inSamples, true, 'and the canvas sample list has it');
+  } finally {
+    b.close();
+    close();
+  }
+});

@@ -40,7 +40,7 @@ const state = {
   tab: 'selection',
   panelCollapsed: false,
   homer: { session: null, entries: [], sending: false, since: null, error: null },
-  pipeline: { sending: false, startedAt: null, status: null, errors: [], yaml: null, suggested: false },
+  pipeline: { sending: false, startedAt: null, status: null, errors: [], yaml: null, suggested: false, saved: null, saveMsg: null, overwrite: false },
   // #32 step 3: the flow file and the run-panel values (a run's values, not the
   // flow's defaults); `save-path` is the project-relative path the page will run.
   flowFile: null,
@@ -629,6 +629,9 @@ function wirePipeline() {
   form.addEventListener('submit', (ev) => { ev.preventDefault(); pipelineGenerate(); });
   el('pipeline-copy')?.addEventListener('click', () => pipelineCopy());
   el('pipeline-download')?.addEventListener('click', () => pipelineDownload());
+  el('pipeline-apply')?.addEventListener('click', () => pipelineSave(false));
+  el('pipeline-overwrite')?.addEventListener('click', () => pipelineSave(true));
+  el('pipeline-run')?.addEventListener('click', () => pipelineRun());
 }
 
 async function pipelineGenerate() {
@@ -663,6 +666,12 @@ async function pipelineGenerate() {
       st.yaml = j.yaml ?? null;
       st.errors = j.errors ?? [];
       st.status = { kind: st.errors.length ? 'invalid' : 'valid', seconds };
+      st.saved = null;
+      st.saveMsg = null;
+      st.overwrite = false;
+      const p = el('pipeline-path');
+      const id = /^id:\s*([\w.-]+)/m.exec(st.yaml ?? '')?.[1];
+      if (p) p.value = `flows/${id ?? 'generated'}.yaml`;
     }
   } catch {
     st.status = { kind: 'error', code: 'E_HOMER_UNAVAILABLE', action: '没有收到回答', detail: '网络或服务不可用', suggest: true, seconds: ((Date.now() - st.startedAt) / 1000).toFixed(1) };
@@ -743,6 +752,83 @@ function renderPipeline() {
   }
   const actions = el('pipeline-actions');
   if (actions) actions.hidden = !st.yaml;
+  const save = el('pipeline-save');
+  if (save) save.hidden = !st.yaml;
+  const ow = el('pipeline-overwrite');
+  if (ow) ow.hidden = !st.overwrite;
+  const run = el('pipeline-run');
+  if (run) run.hidden = !st.saved;
+  const stt = el('pipeline-save-status');
+  if (stt) {
+    const m = st.saveMsg;
+    const why = m?.kind === 'invalid' ? (m.errors ?? []).map((e) => `${e.code} ${e.path ?? ''}${e.fix?.action ? ` — ${e.fix.action}` : ''}`).join('；') : '';
+    stt.hidden = !m;
+    stt.textContent = m ? (m.kind === 'working' ? `正在保存 ${m.path}…` : `${m.text ?? ''}${why ? ` ${why}` : ''}`) : '';
+  }
+}
+
+// AG-4 (#流水线:#60, 员工一号): the generated YAML becomes a file — the server validates it
+// with the same validator `forge validate` uses and only writes under flows/; an
+// existing name is refused unless the reader says so; then "保存并运行" starts it.
+async function pipelineSave(overwrite) {
+  const st = state.pipeline;
+  const text = String(el('pipeline-yaml')?.value ?? st.yaml ?? '');
+  const path = String(el('pipeline-path')?.value ?? '').trim();
+  if (!text || !path) return;
+  st.saveMsg = { kind: 'working', path };
+  renderPipeline();
+  let r = null;
+  let j = null;
+  try {
+    r = await fetch('/save-flow', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flow: text, path, overwrite: overwrite === true }) });
+    j = await r.json().catch(() => null);
+  } catch {
+    st.saveMsg = { kind: 'error', text: '没有连接服务：保存需要 forge serve 在跑（直接打开的文件没有这条接口）。' };
+    renderPipeline();
+    return;
+  }
+  if (r.status === 200 && j?.saved) {
+    st.saved = j.saved;
+    st.overwrite = false;
+    const warn = j.runnable === false ? '（这台服务不启动运行：保存后再用 forge run 跑）' : '';
+    st.saveMsg = { kind: 'saved', text: `已保存 ${j.saved}：校验通过。${warn}` };
+    try {
+      const samples = await fetch('/samples').then((x) => (x.ok ? x.json() : null));
+      if (samples) refreshSamples(samples.samples ?? []);
+    } catch { /* the file is saved; the sample list is a convenience */ }
+  } else if (r.status === 409) {
+    st.overwrite = true;
+    st.saveMsg = { kind: 'exists', text: `${path} 已经存在。点「覆盖已有文件」才会替换它。` };
+  } else if (r.status === 422) {
+    const errs = j?.errors ?? [];
+    st.overwrite = false;
+    st.saveMsg = { kind: 'invalid', text: `没有保存：校验没过（${errs.length} 条），逐条见上。改好 YAML 再存。`, errors: errs };
+  } else {
+    st.overwrite = false;
+    st.saveMsg = { kind: 'error', text: `${j?.errors?.[0]?.code ?? `HTTP_${r.status}`}：${j?.errors?.[0]?.fix?.action ?? '保存失败'}` };
+  }
+  renderPipeline();
+}
+
+async function pipelineRun() {
+  const st = state.pipeline;
+  if (!st.saved) return;
+  st.saveMsg = { kind: 'working', path: st.saved };
+  renderPipeline();
+  try {
+    const r = await fetch('/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flowPath: st.saved }) });
+    const j = await r.json().catch(() => null);
+    if (r.ok && j?.run_id) {
+      st.saveMsg = { kind: 'ran', text: `已开始运行 ${j.run_id}；可以在下方运行条里选它，或去 /records#${j.run_id} 看。`, run: j.run_id };
+      refreshRuns();
+    } else {
+      const e = j?.errors?.[0];
+      st.saveMsg = { kind: 'error', text: `没有启动：${e?.code ?? `HTTP_${r.status}`}${e?.fix?.action ? ` — ${e.fix.action}` : ''}` };
+    }
+  } catch {
+    st.saveMsg = { kind: 'error', text: '没有连接服务：运行需要 forge serve。' };
+  }
+  renderPipeline();
 }
 
 function renderHomer() {
@@ -1281,6 +1367,27 @@ function highlightErrors(errs) {
   for (const node of nodesLayer.children) if (ids.has(node.dataset.id)) node.style.outline = '2px solid #b91c1c';
 }
 
+// The sample list, filled the same way at boot and after a generated flow is saved.
+function refreshSamples(list) {
+  const sel = el('sample');
+  if (!sel) return;
+  const picked = sel.value;
+  sel.replaceChildren(new Option('选择样例…', ''));
+  for (const s of list) {
+    const o = new Option(s.name, s.file);
+    o.dataset.yaml = s.yaml;
+    // the sample's own file, so "已打开 …" says which one (it read `dataset.file`,
+    // which no option carried, and said "已打开 undefined")
+    o.dataset.file = s.file;
+    sel.append(o);
+  }
+  if (picked && [...sel.options].some((o) => o.value === picked)) sel.value = picked;
+}
+
+function refreshRuns() {
+  loadRuns().catch(() => {});
+}
+
 // ---------- boot ----------
 (async function boot() {
   const srv = await serverAvailable();
@@ -1294,14 +1401,7 @@ function highlightErrors(errs) {
   }
   const sel = el('sample');
   sel.append(new Option('选择样例…', ''));
-  for (const s of samples?.samples ?? []) {
-    const o = new Option(s.name, s.file);
-    o.dataset.yaml = s.yaml;
-    // the sample's own file, so "已打开 …" says which one (it read `dataset.file`,
-    // which no option carried, and said "已打开 undefined")
-    o.dataset.file = s.file;
-    sel.append(o);
-  }
+  refreshSamples(samples?.samples ?? []);
   sel.addEventListener('change', () => {
     const opt = sel.options[sel.selectedIndex];
     if (opt?.dataset.yaml) openText(opt.dataset.yaml, opt.dataset.file ?? opt.value);

@@ -74,6 +74,15 @@
           <button id="pipeline-copy" type="button">复制 YAML</button>
           <button id="pipeline-download" type="button">下载 flow.yaml</button>
         </div>
+        <!-- AG-4 (#60): the generated flow becomes a file — after the same validator, and
+             only under flows/; then one click runs it (when this server runs flows). -->
+        <div id="pipeline-save" hidden>
+          <label>存到 <input id="pipeline-path" type="text" placeholder="flows/&lt;name&gt;.yaml" /></label>
+          <button id="pipeline-apply" type="button">校验并保存</button>
+          <button id="pipeline-overwrite" type="button" hidden>覆盖已有文件</button>
+          <button id="pipeline-run" type="button" hidden>保存并运行</button>
+          <p id="pipeline-save-status" class="hint" hidden></p>
+        </div>
       </details>
     </div>
   </aside>

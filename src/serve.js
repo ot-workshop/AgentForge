@@ -262,7 +262,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     }
     // Canvas prototype routes (M2-A). They are additive and last: /healthz,
     // /snapshot and /events above are evaluated exactly as before.
-    if (!canvasRoute(req, res, url, { rootDir, uiDir, strictStart: strict })) sendJson(res, 404, { error: 'not found' });
+    if (!canvasRoute(req, res, url, { rootDir, uiDir, strictStart: strict, allowRun })) sendJson(res, 404, { error: 'not found' });
   });
   // #39: a `schedule` trigger is served by the same process, on a one-minute tick
   // (the tick itself is injectable, so a test advances a clock instead of waiting).
@@ -416,7 +416,7 @@ export function sampleFlows(rootDir) {
   return out;
 }
 
-function canvasRoute(req, res, url, { rootDir, uiDir, strictStart = undefined }) {
+function canvasRoute(req, res, url, { rootDir, uiDir, strictStart = undefined, allowRun = undefined }) {
   if (url.pathname === '/ui' || url.pathname.startsWith('/ui/')) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       methodNotAllowed(res, ['GET', 'HEAD']);
@@ -444,6 +444,37 @@ function canvasRoute(req, res, url, { rootDir, uiDir, strictStart = undefined })
       return true;
     }
     return sendJson(res, 200, scanBlocks(rootDir));
+  }
+  // AG-4 (#流水线:#60): a flow the butler generated becomes a file — only after it
+  // passes the same validator `forge validate` uses, only under flows/ (never the
+  // examples), and never over an existing file unless the caller says `overwrite`.
+  if (url.pathname === '/save-flow') {
+    if (req.method !== 'POST') return methodNotAllowed(res, ['POST']);
+    return readBody(req).then((body) => {
+      let input = null;
+      try { input = JSON.parse(body); } catch { input = null; }
+      const bad = (status, action, where = 'POST /save-flow') => sendJson(res, status, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: where, ids: [], fix: { action } })] });
+      if (!input || typeof input !== 'object' || Array.isArray(input)) return bad(400, 'send {"flow": "<yaml>", "path": "flows/<name>.yaml", "overwrite": false}');
+      if (typeof input.flow !== 'string' || !input.flow.trim()) return bad(400, 'flow is the YAML text', 'POST /save-flow flow');
+      if (pathProblem(input.path) !== null) return bad(400, 'path is a project-relative file name', 'POST /save-flow path');
+      const rel = String(input.path).replace(/\\/g, '/');
+      if (!/^flows\/[^/]+\.ya?ml$/.test(rel)) return bad(400, 'a generated flow is saved under flows/<name>.yaml (examples are not writable here)', 'POST /save-flow path');
+      const target = path.resolve(rootDir, rel);
+      const within = path.relative(path.resolve(rootDir), target);
+      if (within.startsWith('..') || path.isAbsolute(within)) return bad(400, 'path must stay inside the project root', 'POST /save-flow path');
+      let doc;
+      try { doc = parseYaml(input.flow, rel); } catch (e) {
+        return sendJson(res, 422, { saved: null, errors: [structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: rel, ids: [], fix: { action: 'fix-syntax', detail: String(e?.message ?? e).slice(0, 300) } })] });
+      }
+      const errors = validateFlow(doc, { file: rel, p0: true, projectDir: rootDir, strictStart: strictStart === true });
+      if (errors.length) return sendJson(res, 422, { saved: null, errors });
+      if (fs.existsSync(target) && input.overwrite !== true) {
+        return sendJson(res, 409, { saved: null, exists: true, errors: [structuredError({ code: 'E_FILE_EXISTS', severity: 'block', locatable: false, path: rel, ids: [], fix: { action: 'a flow file with this name exists; choose another name, or save with overwrite: true', path: rel } })] });
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, input.flow.endsWith('\n') ? input.flow : `${input.flow}\n`);
+      return sendJson(res, 200, { saved: rel, errors: [], runnable: runsAllowed(allowRun) });
+    }).catch((e) => sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /save-flow', ids: [], fix: { action: 'the request body could not be read', detail: String(e?.message ?? e).slice(0, 200) } })] }));
   }
   if (url.pathname === '/validate') {
     if (req.method !== 'POST') {
