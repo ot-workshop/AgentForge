@@ -22,7 +22,11 @@ Rules that do not change:
      It may carry `runtime: { timeout_s: 300 }` (a model call) and
      `with: { <input>: <how> }`. **Every input the list marks (必填) must be a key in
      `with:`** — the validator refuses a missing one with `E_UNBOUND_INPUT`; one extra
-     key the block does not declare is allowed;
+     key the block does not declare is allowed. **Pick what feeds each key by the type
+     the list gives it**: a `text` input takes `{{params.<a string param>}}` or a `text`
+     output of an earlier node; a `json`/`tree`/`file` input takes exactly that kind of
+     output from an earlier step — never a string param (`{{params.goal}}` feeding a
+     `tree` input is `E_CONTRACT_MISMATCH`);
    - a script step is a node with `type: script` and `run:` — a command that exists on
      this machine (the "示例" files under `examples/` are real ones), never a program you
      make up; `with:` gives it its inputs;
@@ -75,7 +79,7 @@ Rules that do not change:
        uses: block:<one from the list below>@<n>
        runtime: { timeout_s: 300 }
        with:
-         <every input the block declares>: "{{params.goal}}"
+         <every input the block declares>: "<see the type rule: a text input with {{params.goal}}, a tree/file/json input with an earlier step's output>"
      - id: step2
        type: script
        run: node $PROJECT/<an existing script, as in the examples>

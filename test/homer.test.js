@@ -762,3 +762,25 @@ test('#63 every judge shape the material teaches actually validates (len: {gte} 
   }
   assert.equal(/len: \{/.test(text), false, 'no range form for len');
 });
+
+// ---- #63 (8-sentence rerun, r2): the prompt tells the model to feed each input by its declared type ----
+test('#63 the generation prompt says a tree/file/json input cannot take a string param (E_CONTRACT_MISMATCH)', async () => {
+  const prompt = pipelinePrompt(REPO, { version: 'v', context: '', question: 'q' });
+  assert.match(prompt, /Pick what feeds each key by the type/);
+  assert.match(prompt, /a `json`\/`tree`\/`file` input takes exactly that kind of\s+output from an earlier step/);
+  assert.match(prompt, /never a string param/);
+  // the skeleton no longer shows a string param under every input (r2's failure)
+  const skel = /```yaml\n([\s\S]*?)```/.exec(prompt)[1];
+  assert.equal(skel.includes('"{{params.goal}}"'), false, 'the skeleton does not teach params.goal for every input');
+  // r2's exact shape: params.goal feeding an analyze (text) step, then a digest step behind
+  // it also binding params.goal — the seam is look->summarize, and the prompt now says why
+  const { validateFlow } = await import('../src/validate.js');
+  const { parseYaml } = await import('../src/yamlish.js');
+  const flow = parseYaml('id: t\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n    params:\n      goal: { type: string, default: "x" }\n  - id: look\n    uses: block:analyze@1\n    with:\n      request: "{{params.goal}}"\n  - id: summarize\n    uses: block:digest@1\n    with:\n      request: "{{params.goal}}"\nedges:\n  - { from: start, to: look }\n  - { from: look, to: summarize }\n', 't');
+  const errs = validateFlow(flow, { file: 't', projectDir: REPO });
+  assert.deepEqual(errs, [], 'a string param at two text inputs is fine (the #109 fix) — r2 was not this');
+  // a string param at a tree input behind a step: E_CONTRACT_MISMATCH, naming the param
+  const tree = parseYaml('id: t2\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n    params:\n      goal: { type: string, default: "x" }\n  - id: plan0\n    uses: block:design@1\n    with:\n      request: "{{params.goal}}"\n  - id: b\n    uses: block:build@1\n    with:\n      plan: "{{params.goal}}"\nedges:\n  - { from: start, to: plan0 }\n  - { from: plan0, to: b }\n', 't2');
+  const e2 = validateFlow(tree, { file: 't2', projectDir: REPO });
+  assert.ok(e2.some((e) => e.code === 'E_CONTRACT_MISMATCH' && e.fix?.actual === 'goal'), `a tree input fed by a string param is refused by name: ${JSON.stringify(e2)}`);
+});
