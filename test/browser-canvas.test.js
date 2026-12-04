@@ -33,7 +33,7 @@ process.stdin.on('data', (c) => (input += c));
 process.stdin.on('end', () => {
   const F = String.fromCharCode(96, 96, 96);
   const flow = 'id: greet\\nversion: 1\\nentry: start\\nnodes:\\n  - id: start\\n    type: start\\n  - id: say\\n    type: script\\n    run: node $PROJECT/fixtures/say.mjs\\nedges:\\n  - { from: start, to: say }';
-  const answer = input.includes('writing a flow')
+  const answer = input.includes('writing a flow') || input.includes('asking for a FLOW')
     ? '一个最小流程。\\n' + F + 'yaml\\n' + flow + '\\n' + F
     : '用 node bin/forge.js serve 启动。\\n依据：README.md 的「启动」。';
   process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: answer, usage: { input_tokens: 10, output_tokens: 5 } }) + String.fromCharCode(10));
@@ -251,6 +251,45 @@ test(`#60 a generated flow is saved from the page (only when valid, never over a
     assert.match(v.ran, /已开始运行|没有启动/, v.ran);
     assert.equal(fs.readFileSync(path.join(root, 'flows', 'greet.yaml'), 'utf8').includes('id: greet'), true, 'the file is on disk');
     assert.equal(v.inSamples, true, 'and the canvas sample list has it');
+  } finally {
+    b.close();
+    close();
+  }
+});
+
+// #60 (员工一号's 2): asking the chat for a flow gives the same result in the box —
+// shown, validated, and savable — without a second question from the reader.
+test(`#60 the chat answers "build me a flow" with the generation box filled and savable${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${port}/ui`, `(async () => {
+      const wait = async (c) => { for (let i = 0; i < 120; i++) { await new Promise((res) => setTimeout(res, 150)); if (c()) return true; } return false; };
+      document.getElementById('tab-homer').click();
+      document.getElementById('homer-question').value = '帮我建一条打印 hi 的流程';
+      document.getElementById('homer-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      // the chat's own answer IS the generation result: the box fills, no second request
+      await wait(() => document.getElementById('pipeline-yaml').value.includes('id: greet'));
+      const boxOpen = document.getElementById('homer-pipeline').open;
+      const status = document.getElementById('pipeline-status').textContent;
+      document.getElementById('pipeline-apply').click();
+      await wait(() => !document.getElementById('pipeline-save-status').textContent.startsWith('正在保存'));
+      return JSON.stringify({
+        boxOpen, status,
+        saveShown: !document.getElementById('pipeline-save').hidden,
+        saved: document.getElementById('pipeline-save-status').textContent,
+        chat: [...document.querySelectorAll('#homer-log li')].map((x) => x.className + ':' + x.textContent.slice(0, 30)),
+      });
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    const v = JSON.parse(r.value);
+    assert.equal(v.boxOpen, true, 'the box opens by itself');
+    assert.match(v.status, /校验通过/, v.status);
+    assert.ok(v.chat.some((x) => x.startsWith('a:') && /最小流程/.test(x)), `the chat keeps the answer: ${v.chat}`);
+    assert.equal(v.saveShown, true);
+    assert.match(v.saved, /已保存 flows\/greet\.yaml/, v.saved);
+    assert.ok(fs.existsSync(path.join(root, 'flows', 'greet.yaml')), 'the chat-made flow is a file');
   } finally {
     b.close();
     close();

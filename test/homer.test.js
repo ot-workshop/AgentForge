@@ -8,6 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe, PAGES, pageAnchors, extractFlowYaml, examplePurpose, flowComment, pipelinePrompt } from '../src/homer.js';
+import { wantsFlow } from '../src/serve.js';
 import { parseScriptCommand } from '../src/plain.js';
 import { parseYaml } from '../src/yamlish.js';
 import { validateFlow } from '../src/validate.js';
@@ -536,4 +537,80 @@ test('#60 /save-flow needs the two fields; the page shows save, overwrite and ru
   assert.match(js, /fetch\('\/save-flow'/, 'the page calls the save route');
   assert.match(js, /fetch\('\/run'/, 'and runs the saved file through the existing run route');
   assert.match(js, /409|exists/, 'an existing name needs the overwrite button');
+});
+
+// ---- #58 (员工一号 员工一号 #60 的第 2 条): the chat can be asked for a flow ------------
+test('#58 a chat question asking for a flow is answered with the generation box result (the chat prompt, then the flow rules)', async () => {
+  const flowText = ['id: chat-one', 'version: 1', 'entry: start', 'nodes:', '  - id: start', '    type: start', '  - id: say', '    type: script', '    run: echo hi', 'edges:', '  - { from: start, to: say }'].join('\n');
+  const p = project({ answer: `给你一条。\n\`\`\`yaml\n${flowText}\n\`\`\`` });
+  const { s, port } = await serve(p.root);
+  try {
+    const r = await post(port, '/homer/pipeline', { kind: 'question', question: '帮我建一条只打印 hi 的流程' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.kind, 'question');
+    assert.equal(r.body.flow.id, 'chat-one');
+    assert.equal(r.body.errors.length, 0);
+    assert.match(r.body.answer, /给你一条/);
+    const prompt = fs.readFileSync(path.join(p.root, 'last-prompt.txt'), 'utf8');
+    assert.match(prompt, /帮我建一条只打印 hi 的流程/, 'the chat question');
+    assert.match(prompt, /asking for a FLOW/, 'with the instruction to write one');
+    assert.match(prompt, /You answer questions about THIS AgentForge checkout/, 'the chat prompt is the base');
+    assert.match(prompt, /must run a program that writes each output/, 'and the flow rules come after');
+    assert.ok(prompt.indexOf('You answer questions') < prompt.indexOf('You turn what a person asks for'), 'chat first, then the flow rules');
+    // the conversation says it came through the chat
+    const chat = await get(port, '/homer/ask?session=default');
+    assert.equal(chat.body.entries[0].via, 'question');
+  } finally {
+    s.close();
+  }
+  // the kind is checked; anything else is 400
+  const s2 = await serve(project().root);
+  try {
+    const bad = await post(s2.port, '/homer/pipeline', { kind: 'nope', question: 'x' });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.errors[0].path, 'POST /homer/pipeline kind');
+  } finally {
+    s2.s.close();
+  }
+});
+
+// ---- #61 (员工一号's 2): the chat recognises a flow request, narrowly ------------------
+test('#61 chat questions that ask for a flow are recognised; ordinary questions are not', () => {
+  for (const q of ['帮我建一条打印 hi 的流程', '生成一个抓 HN 的流水线', '写一条流程', '帮我做一套流水线', '建一条每天抓新闻的流水线']) assert.equal(wantsFlow(q), true, q);
+  for (const q of ['这个流水线怎么跑', '失败时去哪里看', '写一条命令怎么跑', 'examples/web-digest 是做什么的', '流水线为什么会超时', '']) assert.equal(wantsFlow(q), false, q);
+  // a missed guess only points at the box; a wrong guess would turn an answer into a generation
+});
+
+test('#61 /homer/ask on a flow request answers with the generation result and keeps the chat', async () => {
+  const flowText = ['id: chat-two', 'version: 1', 'entry: start', 'nodes:', '  - id: start', '    type: start', '  - id: say', '    type: script', '    run: echo hi', 'edges:', '  - { from: start, to: say }'].join('\n');
+  const p = project({ answer: `给你一条。\n\`\`\`yaml\n${flowText}\n\`\`\`` });
+  const { s, port } = await serve(p.root);
+  try {
+    const r = await post(port, '/homer/ask', { question: '帮我建一条打印 hi 的流程' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.kind, 'flow');
+    assert.equal(r.body.flow.id, 'chat-two');
+    assert.equal(r.body.errors.length, 0);
+    const prompt = fs.readFileSync(path.join(p.root, 'last-prompt.txt'), 'utf8');
+    assert.match(prompt, /asking for a FLOW/);
+    // the conversation file: the chat's question, then the flow's answer — both marked
+    // as the chat's, so the page (which renders them itself) does not show them twice
+    const { readChat } = await import('../src/homer.js');
+    const rows = readChat(p.root, 'default');
+    assert.deepEqual(rows.map((e) => e.kind), ['question', 'answer'], 'one question, one answer');
+    assert.equal(rows[0].via, 'chat');
+    assert.ok(rows[1].yaml.includes('id: chat-two'));
+    const shown = await get(port, '/homer/ask?session=default');
+    assert.deepEqual(shown.body.entries, [], 'the reload fetch leaves the chat rows to the page');
+    // an ordinary question is still answered the ordinary way (this project's fake claude
+    // answers with the same prose either way; the routing is what changes: no flow rows)
+    const before = readChat(p.root, 'default').length;
+    const normal = await post(port, '/homer/ask', { question: '这个流水线怎么跑' });
+    assert.equal(normal.body.kind, undefined);
+    const after = readChat(p.root, 'default').slice(before);
+    assert.deepEqual(after.map((e) => e.kind), ['question', 'answer'], 'the chat path, not the generation path');
+    assert.equal(after.every((e) => e.via === undefined), true);
+  } finally {
+    s.close();
+  }
 });
