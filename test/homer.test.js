@@ -672,6 +672,16 @@ test('#63 the generated context lists every block with its inputs/outputs, from 
   assert.match(text, /\`block:design@1\`.+输入：request:text\(必填\) \+?·*.*输出：plan:tree/);
   // judge shapes are literal
   for (const shape of ['count: { gte: 3 }', 'len: { gte: 30 }', 'includes: "agent"']) assert.ok(text.includes(shape), shape);
+  // 员工一号 review: the example's own steps are labelled as such — without that the
+  // flow maker picks block:build@1 / block:verify@1 (real, but for code work) for a
+  // web digest, because nothing says analyze/digest belong to the example
+  const analyze = text.split('\n').find((l) => l.startsWith('- `block:analyze@1`'));
+  assert.ok(analyze.includes('用于示例 web-digest'), analyze);
+  assert.ok(text.split('\n').find((l) => l.startsWith('- `block:digest@1`')).includes('用于示例 web-digest'));
+  assert.equal(text.split('\n').find((l) => l.startsWith('- `block:build@1`')).includes('用于示例'), false, 'a block/ block is not an example one');
+  // a relative projectDir reads the same list (the refs must be found either way)
+  const { blockInventory } = await import('../src/homer.js');
+  assert.deepEqual(blockInventory(path.relative(process.cwd(), REPO)), blockInventory(REPO));
   // /homer/context carries the inputs/outputs too (the flow maker's other source)
   const ctx = (await import('../src/homer.js')).homerContext(REPO, {});
   const design = ctx.blocks.find((b) => b.ref === 'block:design@1');

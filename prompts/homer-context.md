@@ -95,12 +95,12 @@
 - 文件：examples/web-digest/flows/web-digest.yaml
 
 ## 块（agent 节点的 uses 只能从这里选；共 11 个）
-- `block:analyze@1`（分析站点） · agent site-analyst@1 · 输入：request:text(必填) · 输出：plan:json
+- `block:analyze@1`（分析站点） · agent site-analyst@1 · 输入：request:text(必填) · 输出：plan:json · 用于示例 web-digest
 - `block:bad-check@1`（坏检查（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
 - `block:build@1`（编码实现） · agent coder@1 · 输入：plan:tree(必填) · 输出：patch:tree
 - `block:checker-missing@1`（缺检查（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
 - `block:design@1`（需求拆解） · agent architect@1 · 输入：request:text(必填) · 输出：plan:tree
-- `block:digest@1`（写摘要） · agent news-editor@1 · 输入：request:text(必填) · 输出：digest:json
+- `block:digest@1`（写摘要） · agent news-editor@1 · 输入：request:text(必填) · 输出：digest:json · 用于示例 web-digest
 - `block:needs-network@1`（需联网（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
 - `block:ops@1`（运维收尾） · agent reviewer@1 · 输入：report:file(可省) · 输出：merged:file
 - `block:subflow@1`（子流程） · agent architect@1 · 输入：（无，可多带一个键） · 输出：out:tree
