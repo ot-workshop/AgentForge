@@ -386,3 +386,38 @@ test('#58 the pipeline prompt shows what a script command may not be, and the va
   const skel = /```yaml\n([\s\S]*?)```/.exec(prompt)[1];
   assert.equal(skel.includes('-e'), false, 'the skeleton has no quoted command');
 });
+
+// ---- 员工一号's review of #102: the inline-code rule is node/python's, not every program's --
+test('#58 the inline-code refusal stays inside node and python (docker run -e, find -exec pass)', () => {
+  for (const bad of ['node -e "console.log(1)"', 'node --eval 1', 'node -c x', 'python -c "print(1)"', 'python3 --eval 2']) {
+    assert.ok(parseScriptCommand(bad).problems.some((p) => /inline code/.test(p.action)), bad);
+  }
+  for (const ok of ['node --check a.mjs', 'node -v', 'docker run -e FOO=1 alpine', 'find . -name x -type f', 'node $PROJECT/scripts/x.mjs']) {
+    assert.deepEqual(parseScriptCommand(ok).problems, [], ok);
+  }
+});
+
+test('#58 the page gives up before the server: 95 s vs the route 110 s backstop', () => {
+  const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
+  const line = js.split('\n').find((l) => l.startsWith('const PIPELINE_GIVE_UP_MS'));
+  assert.ok(line, 'the page has its own give-up time');
+  const serveSrc = fs.readFileSync(path.join(REPO, 'src', 'serve.js'), 'utf8');
+  const m = serveSrc.split('\n').find((l) => l.startsWith('const pipelineMs'));
+  assert.ok(m, 'the route has its own backstop');
+  const num = (t) => {
+    const digits = [];
+    for (let i = t.length - 1; i >= 0; i--) {
+      const c = t[i];
+      if (/[0-9_]/.test(c)) digits.unshift(c);
+      else if (digits.length) break;
+    }
+    return Number(digits.join('').replace(/_/g, ''));
+  };
+  const page = num(line);
+  const serve = num(m);
+  assert.equal(page, 95000, 'the page stops at 95 s');
+  assert.equal(serve, 110000, 'the route answers at 110 s');
+  assert.ok(page < serve, 'the server answers before the page gives up');
+  assert.ok(js.includes('abort.abort()'), 'the fetch is aborted, not left running');
+  assert.ok(js.includes('if (gaveUp()) return'), 'a late answer is ignored');
+});

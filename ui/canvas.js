@@ -616,6 +616,11 @@ const PIPELINE_SUGGEST = '说得更短、更具体一些：要什么输入、几
 // that only "waits for the fetch" can spin past its 90 s story. The page stops at 95 s
 // with the same code the server would send, and ignores a late answer.
 const PIPELINE_GIVE_UP_MS = 95_000;
+// A test can shorten it (an aborted fetch cannot be told from a slow one otherwise).
+const pipelineGiveUpMs = () => {
+  const n = Number(globalThis.__forgePipelineGiveUpMs);
+  return Number.isFinite(n) && n > 0 ? n : PIPELINE_GIVE_UP_MS;
+};
 
 function wirePipeline() {
   const form = el('pipeline-form');
@@ -640,7 +645,7 @@ async function pipelineGenerate() {
   renderPipeline();
   const tick = setInterval(() => renderPipeline(), 1000);
   const abort = new AbortController();
-  const giveUp = setTimeout(() => abort.abort(), PIPELINE_GIVE_UP_MS);
+  const giveUp = setTimeout(() => abort.abort(), pipelineGiveUpMs());
   const gaveUp = () => abort.signal.aborted;
   let r = null;
   try {

@@ -163,3 +163,47 @@ test(`#58 the butler tab generates a flow: valid -> YAML + download, invalid -> 
     close();
   }
 });
+
+// #58 (AG-3 UI, 员工一号's review of #102): the page gives up on its own at 95 s — the
+// server's own words still arrive first when it can, and a late answer is ignored. The
+// deadline is shortened here (__forgePipelineGiveUpMs) because an aborted fetch cannot be
+// told from a slow one otherwise; the code path is the same as the 95 s one.
+test(`#58 the pipeline box gives up at its own deadline, with the server's code and the suggestion${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${port}/ui`, `(async () => {
+      globalThis.__forgePipelineGiveUpMs = 600;
+      document.getElementById('tab-homer').click();
+      document.getElementById('homer-pipeline').open = true;
+      document.getElementById('pipeline-question').value = '一个很慢的流程';
+      // a backend that never answers: the server's route waits 110 s, the page must not
+      const realFetch = window.fetch;
+      window.fetch = (url, opts) => (String(url).includes('/homer/pipeline')
+        ? new Promise((resolve, reject) => { opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))); })
+        : realFetch(url, opts));
+      document.getElementById('pipeline-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 40; i++) {
+        await new Promise((res) => setTimeout(res, 100));
+        if (!document.getElementById('pipeline-send').disabled) break;
+      }
+      return JSON.stringify({
+        sending: document.getElementById('pipeline-send').disabled,
+        btn: document.getElementById('pipeline-send').textContent,
+        status: document.getElementById('pipeline-status').textContent,
+        yamlHidden: document.getElementById('pipeline-yaml').hidden,
+      });
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    const v = JSON.parse(r.value);
+    assert.equal(v.sending, false, 'the page is not waiting any more');
+    assert.equal(v.btn, '生成', 'the button is back');
+    assert.match(v.status, /E_HOMER_UNAVAILABLE/, v.status);
+    assert.match(v.status, /说得更短、更具体一些/, 'the suggestion comes with it');
+    assert.equal(v.yamlHidden, true, 'no YAML is shown for a request that never came back');
+  } finally {
+    b.close();
+    close();
+  }
+});
