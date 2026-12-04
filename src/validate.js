@@ -231,10 +231,18 @@ function withRefResolvable(id, ids, edges, outputsOf, ref) {
   return null;
 }
 
-function resolveRef(ids, blockOutputs, ref) {
+// `{{params.x}}` is a value a node may be fed with (#63): it has a declared type
+// (string/number/boolean) and no node behind it. Only declared names come here — an
+// undeclared one is E_UNKNOWN_REF, checked apart — so an unknown name stays a seam error.
+function resolveRef(ids, blockOutputs, ref, declaredParams = null) {
   const parts = String(ref).split('.');
   const nodeId = parts[0];
   const out = parts.slice(1).join('.');
+  if (nodeId === 'params' && out) {
+    const spec = declaredParams && typeof declaredParams === 'object' ? declaredParams[out] : null;
+    if (!spec || (spec.type !== 'string' && spec.type !== 'number' && spec.type !== 'boolean')) return null;
+    return { nodeId, out, type: spec.type };
+  }
   if (!ids.has(nodeId) || !out) return null;
   const info = blockOutputs(ids.get(nodeId)?.uses);
   if (!info || !info.outputs.includes(out)) return null;
@@ -470,7 +478,8 @@ export function validateFlow(flow, opts = {}) {
         // (`{{analyze.items_that_do_not_exist}}`) is still a shape a node cannot
         // produce — on its block or on itself, whichever the node declares.
         const named = [...ids.keys()].includes(ref[1].split('.')[0]) && ref[1].split('.').length > 1;
-        const got = resolveRef(ids, blockOutputs, ref[1]) ?? (named ? null : withRefResolvable(e.to, ids, edges, outputsOf, ref[1]));
+        const declaredParams = flowConfigOf(flow).params;
+        const got = resolveRef(ids, blockOutputs, ref[1], declaredParams) ?? (named ? null : withRefResolvable(e.to, ids, edges, outputsOf, ref[1]));
         if (!got) {
           // 员工一号 845e5c84: a {{...}} value that names no output is a seam error,
           // not a silently filled input.
@@ -485,7 +494,11 @@ export function validateFlow(flow, opts = {}) {
           continue;
         }
         const want = target.inputTypes?.[req] ?? null;
-        if (!want || !got.type || want === got.type) continue;
+        // #63 (员工一号): a param and a block output say the same thing under different
+        // names — a string is `text` at a block input — so they are compared as families,
+        // not as strings ("string" vs "text" refused a correct flow).
+        const family = (t) => ({ string: 'text', text: 'text', number: 'number', boolean: 'boolean', json: 'json', tree: 'tree', file: 'file' })[t] ?? t;
+        if (!want || !got.type || family(want) === family(got.type)) continue;
         if (!seamErrors.has(e.to)) {
           seamErrors.set(e.to, code('E_CONTRACT_MISMATCH', {
             path: `${file}#${e.id ?? e.from + '->' + e.to}`,
