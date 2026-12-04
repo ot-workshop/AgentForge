@@ -556,15 +556,64 @@ function methodNotAllowed(res, allow) {
 //   GET  /homer/ask?session=<id>   the conversation (or the latest one)
 //   POST /homer/ask       {question, run?, session?} → {answer, sources, runtime}
 //   GET  /homer/chat      the sessions
-//   POST /homer/pipeline  {question, session?} → {answer, yaml, flow, errors, ...}:
-//                         a flow the butler proposes, validated by the same rules
-//                         `forge validate` uses; nothing is written and nothing runs
+//   POST /homer/pipeline  {kind?: "question"|"pipeline", question, session?} →
+//                         {answer, yaml, flow, errors, ...}: a flow the butler proposes,
+//                         validated by the same rules `forge validate` uses; nothing is
+//                         written and nothing runs. `kind` is "pipeline" (the default) for
+//                         the generation box, or "question" — the chat's /homer/ask body
+//                         with a flow-maker instruction added — so the chat can answer a
+//                         "build me a flow" question with the same result
 // The model runs with a 90 s cap; unavailable is a stated failure, never an answer.
 const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
 
 // 90 s is the model call's own limit; this is the route's backstop (HOMER_HTTP_MS, tests).
 // 员工一号 2026-12-04: the page gives up at 95 s (ui/canvas.js), so the server's own
 // backstop only needs to be a little later: it answers before the page's deadline.
+// A flow request in the chat: an imperative that names a flow ("建/做/生成/写…一条流程")
+// and 流程 or 流水线. "这个流水线怎么跑" is not one (询问, no flow verb).
+// 弄/搞/来个 are as common as 建/做 ("帮我弄一个抓新闻的流程") and are still a
+// flow verb in front of 流程/流水线, so the narrow test does not miss them.
+export function wantsFlow(question) {
+  const q = String(question ?? '');
+  if (!/(流程|流水线)/.test(q)) return false;
+  // opening with a question word asks, whatever verb follows ("为什么生成的流程超时") —
+  // except 能不能/可不可以, which also open a request ("能不能帮我建一条…的流程"); those are
+  // judged below like the other 询问 words.
+  if (/^\s*(为什么|怎么|如何|是否|哪些|什么)/.test(q)) return false;
+  // a question about a flow is not a request for one ("为什么生成的流程超时",
+  // "生成的流程为什么超时", "清单里有哪些流程"). The 询问 word is judged by where it sits:
+  // at or before the verb, or closing its clause — a question; inside what the person
+  // wants built ("给我建一个怎么抓新闻的流程") — part of the request.
+  // 能不能/可不可以 ask too ("生成的流程能不能每天自动跑"), unless a build verb comes after
+  const ASK = /(为什么|怎么|如何|是否|哪些|什么|能不能|可不可以)/;
+  const BUILD = /(建|创建|新建|做|生成|写|搭|构造|设计|弄|搞|来个)/;
+  const PUNCT = /[，,。！？；;]/;
+  const verbAt = q.search(/(建|创建|新建|做|生成|写|搭|构造|设计|弄|搞|来个)/);
+  let at = null;
+  for (let m, re = new RegExp(ASK.source, 'g'); (m = re.exec(q)); ) {
+    if (at === null) at = m.index;
+    let end = m.index;
+    while (end < q.length && !PUNCT.test(q[end])) end++;
+    // "为什么生成的流程超时": a build verb follows the question word in the same clause
+    if (BUILD.test(q.slice(m.index + m[0].length, verbAt >= 0 ? verbAt : q.length)) && !PUNCT.test(q.slice(m.index, verbAt))) return false;
+    if (!q.slice(m.index + m[0].length, end).trim()) return false;
+  }
+  if (at !== null) {
+    // a 询问 word right after the flow ends its sentence ("生成的流程为什么超时"): a question
+    const flowEnd = Math.max(q.indexOf('流程') >= 0 ? q.indexOf('流程') + 2 : -1, q.indexOf('流水线') >= 0 ? q.indexOf('流水线') + 3 : -1);
+    if (at >= flowEnd && !PUNCT.test(q.slice(flowEnd, at))) return false;
+    // "…写一个流程，顺便说说它怎么跑": after the flow, a clause about the flow itself asks
+    const flowAt = Math.min(...[q.indexOf('流程'), q.indexOf('流水线')].filter((x) => x >= 0));
+    if (at > flowAt) {
+      const between = q.slice(flowAt, at);
+      const sep = Math.max(-1, ...[...between.matchAll(/[，,。！？；;]/g)].map((m) => m.index));
+      if (sep >= 0 && /^(?:它|这个流程|这条流程|这个流水线|这条流水线|流程|流水线)$/.test(between.slice(sep + 1).replace(/[\s，,。！？；;:：]/g, ''))) return false;
+    }
+  }
+  return /(帮我|帮忙|给我|替我|请|能不能|可不可以)?\s*(建|创建|新建|做|生成|写|搭|构造|设计|弄|搞|来个)一?\s*(条|个|套|份)?[^。！？\n]{0,20}(流程|流水线)/.test(q)
+    || /^(建|创建|新建|做|生成|写|搭|弄|搞)/.test(q.trim());
+}
+
 const pipelineMs = (env) => (Number(env?.HOMER_HTTP_MS) > 0 ? Number(env.HOMER_HTTP_MS) : 110_000);
 function withDeadline(promise, ms, onLate) {
   return new Promise((resolve) => {
@@ -610,17 +659,19 @@ function homerRoute(req, res, url, { rootDir, homer = {}, env = process.env }) {
         let input = {};
         try { input = body ? JSON.parse(body) : {}; } catch { input = null; }
         if (!input || typeof input !== 'object' || Array.isArray(input)) return bad(400, 'body is {"question": "<what the flow should do>", "session": "<id, optional>"}');
+        if (input.kind !== undefined && input.kind !== 'question' && input.kind !== 'pipeline') return bad(400, 'kind is "question" or "pipeline" (or left out: pipeline)', 'POST /homer/pipeline kind');
         if (typeof input.question !== 'string' || !input.question.trim()) return bad(400, 'question is the flow the person asked for (non-empty text)', 'POST /homer/pipeline question');
+        if (input.run !== undefined && input.kind === 'question' && typeof input.run !== 'string') return bad(400, 'run is a run id (string) or left out', 'POST /homer/pipeline run');
         let session = listChat(rootDir)[0]?.session ?? DEFAULT_SESSION;
         if (input.session !== undefined) { try { session = sessionFileSafe(input.session); } catch { return bad(400, 'session is 1-60 of [A-Za-z0-9._-]', 'POST /homer/pipeline session'); } }
         const startedAt = Date.now();
-        appendChat(rootDir, session, { kind: 'pipeline.question', question: input.question });
+        appendChat(rootDir, session, { kind: 'pipeline.question', question: input.question, via: input.kind ?? 'pipeline' });
         // 员工一号 1d91e9ce / 5fb9323e: the HTTP answer is bounded here too — a backend
         // that never settles (or throws) cannot leave the page spinning. The model
         // call's own deadline answers first with its reason; this is the backstop.
         // (the call is made inside an async function first: a backend that throws
         // synchronously is a refusal at the deadline, not an unhandled throw)
-        const call = async () => pipeline({ rootDir, question: input.question, deps });
+        const call = async () => pipeline({ rootDir, question: input.question, deps, kind: input.kind ?? 'pipeline', run: input.run ?? null });
         const out = await withDeadline(call(), pipelineMs(env), () => ({
           errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: 'retry, or ask a shorter question', detail: `no answer within ${Math.round(pipelineMs(env) / 1000)} s (the server's own limit)` } })],
         }));
@@ -630,15 +681,17 @@ function homerRoute(req, res, url, { rootDir, homer = {}, env = process.env }) {
           return sendJson(res, 502, out);
         }
         appendChat(rootDir, session, { kind: 'pipeline.answer', yaml: out.yaml ?? null, valid: !(out.errors ?? []).length, errors: out.errors ?? [], duration_ms: took });
-        return sendJson(res, 200, { ...out, session, duration_ms: took });
+        return sendJson(res, 200, { ...out, kind: input.kind ?? 'pipeline', session, duration_ms: took });
       }).catch((e) => sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: 'the request body could not be read', detail: String(e?.message ?? e).slice(0, 200) } })] }));
     }
     if (url.pathname === '/homer/ask') {
       const bad = (status, action, where = 'POST /homer/ask') => (sendJson(res, status, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: where, ids: [], fix: { action } })] }), true);
       if (req.method === 'GET') {
-        // the conversation the UI shows: ?session=<id>, else the latest session
+        // the conversation the UI shows: ?session=<id>, else the latest session; rows
+        // written by the generation box (`via: chat`) are left out — the box is re-run
+        // for those on load, so one question is not shown twice (员工一号's 2)
         const session = url.searchParams.get('session') ?? listChat(rootDir)[0]?.session ?? DEFAULT_SESSION;
-        sendJson(res, 200, { session, entries: readChat(rootDir, session) });
+        sendJson(res, 200, { session, entries: readChat(rootDir, session).filter((e) => e.via !== 'chat') });
         return true;
       }
       if (req.method !== 'POST') return methodNotAllowed(res, ['GET', 'POST']);
@@ -650,6 +703,25 @@ function homerRoute(req, res, url, { rootDir, homer = {}, env = process.env }) {
         let session = DEFAULT_SESSION;
         try { session = sessionFileSafe(input.session ?? (listChat(rootDir)[0]?.session ?? DEFAULT_SESSION)); } catch { return bad(400, 'session is 1-60 of [A-Za-z0-9._-]', 'POST /homer/ask session'); }
         if (input.session) { try { sessionFileSafe(input.session); } catch { return bad(400, 'session is 1-60 of [A-Za-z0-9._-]', 'POST /homer/ask session'); } }
+        // #61 (员工一号): a chat question that asks for a flow is routed to the generation
+        // path and answered with the same result. The test is deliberately narrow — a
+        // flow verb plus 流程/流水线 — because a wrong guess turns an ordinary answer
+        // into a generation; a miss only says "use the box below".
+        if (wantsFlow(input.question)) {
+          const call = async () => pipeline({ rootDir, question: input.question, deps, kind: 'question' });
+          const made = await withDeadline(call(), pipelineMs(env), () => ({
+            errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: 'retry, or ask a shorter question', detail: `no answer within ${Math.round(pipelineMs(env) / 1000)} s (the server's own limit)` } })],
+          }));
+          // the chat's conversation keeps the question (no answer row: the client renders
+          // the flow itself; a page reload re-runs the routing from this row's `via`)
+          appendChat(rootDir, session, { kind: 'question', question: input.question, run: input.run ?? null, via: 'chat' });
+          if (made?.errors && !made.yaml) {
+            appendChat(rootDir, session, { kind: 'error', errors: made.errors });
+            return sendJson(res, 502, { ...made, kind: 'flow', session });
+          }
+          appendChat(rootDir, session, { kind: 'answer', answer: made.answer ?? '', sources: made.sources ?? [], runtime: made.runtime ?? null, yaml: made.yaml ?? null, valid: !(made.errors ?? []).length, errors: made.errors ?? [], via: 'chat' });
+          return sendJson(res, 200, { ...made, kind: 'flow', session });
+        }
         const startedAt = Date.now();
         appendChat(rootDir, session, { kind: 'question', question: input.question, run: input.run ?? null });
         const out = await ask({ rootDir, question: input.question, run: input.run ?? null, deps });

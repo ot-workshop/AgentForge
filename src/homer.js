@@ -300,7 +300,7 @@ function unavailable(action, detail, errorPath = 'POST /homer/ask') {
 // background job.
 const unavailableFor = (errorPath) => (action, detail) => unavailable(action, detail, errorPath);
 
-export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {}, template = HOMER_PROMPT, errorPath = 'POST /homer/ask' } = {}) {
+export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {}, template = HOMER_PROMPT, errorPath = 'POST /homer/ask', prompt: promptText = null } = {}) {
   return new Promise((resolve) => {
     if (typeof question !== 'string' || !question.trim()) {
       resolve({ errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: errorPath, ids: [], fix: { action: 'body is {"question": "<text>", "run": "<run id, optional>"}' } })] });
@@ -314,7 +314,7 @@ export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS
     const version = deps.deployVersion ? deps.deployVersion(rootDir) : null;
     const contextText = homerContextDoc(rootDir).trim();
     const questionText = digest ? `${question}\n\n[reader is looking at run ${digest.run_id}] ${JSON.stringify({ cells: digest.cells, failed: digest.failed, end: digest.end })}` : question;
-    const prompt = homerPrompt(rootDir, { version, context: contextText, question: questionText, template });
+    const prompt = promptText ?? homerPrompt(rootDir, { version, context: contextText, question: questionText, template });
     if (prompt === null) {
       resolve({ errors: [unavailableFor(errorPath)('the butler prompt is missing; check out prompts/homer.md', `${template} not found`)] });
       return;
@@ -470,14 +470,39 @@ export function pipelinePrompt(rootDir, { version = null, context = null, questi
 
 // `projectDir` is where the blocks and agents are resolved from; the flow itself is
 // never written anywhere.
-export function proposeFlow({ rootDir, question, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {}, prompt = pipelinePrompt, ask = askHomer } = {}) {
-  const askPipeline = (args) => ask({ ...args, template: HOMER_PIPELINE_PROMPT, errorPath: 'POST /homer/pipeline' });
+// A chat question that turns out to be "build me a flow": the chat's own words, then the
+// flow-maker instruction, so the answer is the same YAML the generation box would give.
+// The model's own answer (its prose) is kept as `answer`.
+export function flowQuestionPrompt(rootDir, { question }) {
+  const ask = read(path.join(rootDir, HOMER_PROMPT));
+  if (ask === null) return null;
+  const maker = read(path.join(rootDir, HOMER_PIPELINE_PROMPT)) ?? '';
+  return `${ask
+    .replace(/\$VERSION\b/g, '(asked from the chat)')
+    .replace(/\$CONTEXT\b/g, '')
+    .replace(/\$QUESTION\b/g, String(question))}
+
+The person above is asking for a FLOW. Answer it by writing the flow, following exactly the
+rules that follow (they override the "you cannot write a flow" line above: here you draft
+one YAML, which the page shows and the reader decides to save):
+
+${maker.split('$VERSION')[0].replace(/\$QUESTION\b/g, '').replace(/\$CONTEXT\b/g, '').trim()}
+
+What the person asks for (build the flow from this):
+${String(question)}`;
+}
+
+export function proposeFlow({ rootDir, question, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {}, prompt = pipelinePrompt, ask = askHomer, kind = 'pipeline', run = null } = {}) {
+  const chat = kind === 'question';
+  const askPipeline = (args) => (chat
+    ? ask({ ...args, prompt: flowQuestionPrompt(rootDir, { question: args.question }) ?? undefined })
+    : ask({ ...args, template: HOMER_PIPELINE_PROMPT, errorPath: 'POST /homer/pipeline' }));
   const fail = (detail) => {
     const r = unavailable('retry, or say more about what the flow should do', detail, 'POST /homer/pipeline');
-    return { errors: [r] };
+    return { kind: chat ? 'flow' : 'pipeline', errors: [r] };
   };
   return Promise.resolve()
-    .then(() => askPipeline({ rootDir, question, timeoutMs, spawn, bin, model, deps }))
+    .then(() => askPipeline({ rootDir, question, timeoutMs, spawn, bin, model, deps, ...(run ? { run } : {}) }))
     .then((out) => {
       if (out?.errors) return out;
       const yaml = extractFlowYaml(out.answer ?? '');
@@ -488,6 +513,7 @@ export function proposeFlow({ rootDir, question, timeoutMs = TIMEOUT_MS, spawn =
         flow = parseYaml(yaml, '<flow from the butler>');
       } catch (e) {
         return {
+          kind: chat ? 'flow' : 'pipeline',
           yaml,
           errors: [structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: true, path: '<flow from the butler>', ids: [], fix: { action: 'fix-syntax', detail: String(e?.message ?? e).slice(0, 300) } })],
           answer: out.answer,
@@ -497,6 +523,7 @@ export function proposeFlow({ rootDir, question, timeoutMs = TIMEOUT_MS, spawn =
       }
       const errors = validateFlow(flow, { file: '<flow from the butler>', p0: true, projectDir: rootDir, strictStart: false });
       return {
+        kind: chat ? 'flow' : 'pipeline',
         yaml,
         flow: errors.length ? null : flow,
         errors,

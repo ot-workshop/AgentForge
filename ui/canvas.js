@@ -592,8 +592,32 @@ async function homerAsk() {
   if (j?.session) state.homer.session = j.session;
   // the question is shown at once, then the POST's own answer (or its refusal) — the
   // conversation file is the store, but the reply is what the reader is waiting for
-  state.homer.entries = [...state.homer.entries, { kind: 'question', question: text }];
-  if (j && !j.errors && typeof j.answer === 'string') {
+  // 员工一号's 2: "帮我建一条…的流程" — the answer is a flow, so the chat re-asks through
+  // the generation path (the box, with the chat's own prompt); the box shows, saves, runs.
+  if (j?.kind === 'flow') {
+    // 员工一号's 2: the chat was asked for a flow and the server answered with the same
+    // result the box gives. Put it in the box (shown, validated, savable, runnable) and
+    // say so in the chat — no second question, no second model call.
+    state.homer.entries.push({ kind: 'answer', answer: j.answer ?? '', sources: j.sources ?? [], runtime: j.runtime ?? {}, duration_ms: j.runtime?.duration_ms, usage: j.runtime?.usage, viaChat: true });
+    if (j.yaml) {
+      const st = state.pipeline;
+      st.yaml = j.yaml;
+      st.errors = j.errors ?? [];
+      st.saved = null;
+      st.saveMsg = null;
+      st.overwrite = false;
+      st.status = { kind: st.errors.length ? 'invalid' : 'valid', seconds: ((Date.now() - (state.homer.startedAt ?? Date.now())) / 1000).toFixed(1), fromChat: true };
+      const p = el('pipeline-path');
+      const id = /^id:\s*([\w.-]+)/m.exec(j.yaml)?.[1];
+      if (p) p.value = `flows/${id ?? 'generated'}.yaml`;
+      const det = el('homer-pipeline');
+      if (det) det.open = true;
+    } else {
+      const e = j.errors?.[0];
+      state.homer.error = e ?? { code: 'E_HOMER_UNAVAILABLE', fix: { action: '没有收到流程', detail: '重试，或说得更短' } };
+    }
+    renderPipeline();
+  } else if (j && j.kind === 'flow') {  } else if (j && !j.errors && typeof j.answer === 'string') {
     state.homer.entries.push({ kind: 'answer', answer: j.answer, sources: j.sources ?? [], runtime: j.runtime ?? {}, duration_ms: j.runtime?.duration_ms, usage: j.runtime?.usage });
   } else {
     state.homer.error = j?.errors?.[0] ?? { code: 'E_HOMER_UNAVAILABLE', fix: { action: '没有收到回答', detail: '网络或服务不可用' } };
@@ -651,8 +675,11 @@ async function pipelineGenerate() {
   const giveUp = setTimeout(() => abort.abort(), pipelineGiveUpMs());
   const gaveUp = () => abort.signal.aborted;
   let r = null;
+  // the chat asked for a flow (员工一号's 2): the same box, with the chat's own prompt
+  const viaChat = state.pipeline.feedChat === true;
+  state.pipeline.feedChat = false;
   try {
-    r = await fetch('/homer/pipeline', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(state.homer.session ? { session: state.homer.session } : {}) }), signal: abort.signal });
+    r = await fetch('/homer/pipeline', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(viaChat ? { kind: 'question' } : {}), ...(state.homer.session ? { session: state.homer.session } : {}) }), signal: abort.signal });
     if (gaveUp()) return;
     const j = await r.json().catch(() => null);
     if (gaveUp()) return;
@@ -665,7 +692,7 @@ async function pipelineGenerate() {
     } else {
       st.yaml = j.yaml ?? null;
       st.errors = j.errors ?? [];
-      st.status = { kind: st.errors.length ? 'invalid' : 'valid', seconds };
+      st.status = { kind: st.errors.length ? 'invalid' : 'valid', seconds, fromChat: viaChat };
       st.saved = null;
       st.saveMsg = null;
       st.overwrite = false;
@@ -845,6 +872,7 @@ function renderHomer() {
     if (e.kind === 'question') log.append(homerEl('li', 'q', e.question));
     else if (e.kind === 'answer') {
       const li = homerEl('li', 'a', e.answer);
+      if (e.flow) li.append(homerEl('p', 'meta', e.flow.valid ? '这条流程已放进下面的「生成流水线」，可以校验并保存。' : `生成的流程有 ${e.flow.errors.length} 条校验错误，见下面的「生成流水线」。`));
       if (Array.isArray(e.sources) && e.sources.length) {
         const d = document.createElement('details');
         d.append(homerEl('summary', null, `来源（${e.sources.length}）`));
