@@ -25,7 +25,10 @@ export const HOMER_CONTEXT_DOC = 'prompts/homer-context.md';
 export const HOMER_PIPELINE_PROMPT = 'prompts/homer-pipeline.md';
 export const DEFAULT_SESSION = 'default';
 export const MAX_SESSION = 60;
-const TIMEOUT_MS = 90_000;
+// #流水线:#62 (shangxinha eb3071b3, 「慢就慢一点」): the model call's own limit is ten
+// minutes, not 90 s — a long question may take minutes, and the answer is worth waiting
+// for. The page gives up just before this (ui/canvas.js) so it shows the server's words.
+const TIMEOUT_MS = 10 * 60_000;
 
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 
@@ -298,6 +301,11 @@ function unavailable(action, detail, errorPath = 'POST /homer/ask') {
 // One question, one answer. Synchronous: the caller waits up to `timeoutMs`; past it
 // the answer is a failure with the reason, never a made-up reply and never a
 // background job.
+// #62 (员工一号 review): the timeout sentence reads its number from the constant, so a
+// later change to the limit cannot leave the words saying ten minutes.
+const limitWords = (ms) => (ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000} 分钟` : ms >= 1000 ? `${Math.round(ms / 1000)} 秒` : `${ms} 毫秒`);
+export const timeoutSentence = (ms) => `等了 ${limitWords(ms)}没有回答；这句话太长，可以拆小一点`;
+
 const unavailableFor = (errorPath) => (action, detail) => unavailable(action, detail, errorPath);
 
 export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {}, template = HOMER_PROMPT, errorPath = 'POST /homer/ask', prompt: promptText = null } = {}) {
@@ -341,7 +349,7 @@ export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS
       // the whole session (detached): the runtime and anything it started
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* not a leader, or already gone */ }
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
-      done({ errors: [unavailableFor(errorPath)('retry, or ask a shorter question', `no answer within ${Math.round(timeoutMs / 1000)} s`)] });
+      done({ errors: [unavailableFor(errorPath)(timeoutSentence(timeoutMs), `no answer within ${Math.round(timeoutMs / 1000)} s`)] });
     }, timeoutMs);
     child.on('error', (e) => done({ errors: [unavailableFor(errorPath)('install the runtime or set HOMER_BIN', `${bin} could not start: ${e.code ?? e.message}`)] }));
     child.stdout?.on('data', (c) => (stdout += c));

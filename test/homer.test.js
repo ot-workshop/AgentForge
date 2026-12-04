@@ -353,7 +353,7 @@ test('#58 a /homer/pipeline backend that never settles, or throws, is answered a
       const r = await post(port, '/homer/pipeline', { question: 'x' });
       assert.equal(r.status, 502);
       assert.equal(r.body.errors[0].code, 'E_HOMER_UNAVAILABLE');
-      assert.match(r.body.errors[0].fix.detail, /the server's own limit/);
+      assert.match(r.body.errors[0].fix.detail, /server limit/);
       assert.ok(Date.now() - t0 < 5000);
     } finally {
       s.close();
@@ -398,26 +398,26 @@ test('#58 the inline-code refusal stays inside node and python (docker run -e, f
   }
 });
 
-test('#58 the page gives up before the server: 95 s vs the route 110 s backstop', () => {
+test('#62 the page gives up before the server: 10 min − 15 s vs the route 10 min + 10 s', () => {
   const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
   const line = js.split('\n').find((l) => l.startsWith('const PIPELINE_GIVE_UP_MS'));
   assert.ok(line, 'the page has its own give-up time');
   const serveSrc = fs.readFileSync(path.join(REPO, 'src', 'serve.js'), 'utf8');
   const m = serveSrc.split('\n').find((l) => l.startsWith('const pipelineMs'));
   assert.ok(m, 'the route has its own backstop');
+  // the value the line assigns (an expression such as 10 * 60_000 - 15_000): the
+  // numbers and operators at its end, the last `=` and a trailing `)`/`;` trimmed
   const num = (t) => {
-    const digits = [];
-    for (let i = t.length - 1; i >= 0; i--) {
-      const c = t[i];
-      if (/[0-9_]/.test(c)) digits.unshift(c);
-      else if (digits.length) break;
-    }
-    return Number(digits.join('').replace(/_/g, ''));
+    const flat = String(t).replace(/_/g, '');
+    const m2 = /([0-9()+\-*\s]+)[);\s]*$/.exec(flat);
+    if (!m2) return NaN;
+    const expr = m2[1].trim().replace(/\s*[)]+$/, '');
+    return /^[0-9()+\-*\s]+$/.test(expr) ? Number(Function(`return ${expr}`)()) : NaN;
   };
   const page = num(line);
   const serve = num(m);
-  assert.equal(page, 95000, 'the page stops at 95 s');
-  assert.equal(serve, 110000, 'the route answers at 110 s');
+  assert.equal(page, 10 * 60_000 - 15_000, 'the page stops 15 s before the server');
+  assert.equal(serve, 10 * 60_000 + 10_000, 'the route answers at 10 min + 10 s');
   assert.ok(page < serve, 'the server answers before the page gives up');
   assert.ok(js.includes('abort.abort()'), 'the fetch is aborted, not left running');
   assert.ok(js.includes('if (gaveUp()) return'), 'a late answer is ignored');
@@ -621,4 +621,38 @@ test('#61 /homer/ask on a flow request answers with the generation result and ke
   } finally {
     s.close();
   }
+});
+
+// ---- #62 (shangxinha eb3071b3, 「慢就慢一点」): ten minutes, and the wait is visible ----
+test('#62 the model call and the route wait ten minutes; the timeout says so in words', () => {
+  const homer = fs.readFileSync(path.join(REPO, 'src', 'homer.js'), 'utf8');
+  assert.match(homer, /const TIMEOUT_MS = 10 \* 60_000;/, 'the model call: ten minutes');
+  assert.match(homer, /timeoutSentence\(timeoutMs\)/, 'the timeout text comes from the limit, not from words typed twice');
+  const serve = fs.readFileSync(path.join(REPO, 'src', 'serve.js'), 'utf8');
+  assert.match(serve, /timeoutSentence\(pipelineMs\(env\)\)/, 'and the route uses the same sentence');
+  assert.match(serve, /HOMER_HTTP_MS\) > 0 \? Number\(env\.HOMER_HTTP_MS\) : 10 \* 60_000 \+ 10_000\)/, 'the route: a little after the model');
+  const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
+  assert.match(js, /还在生成，复杂的问题可能要几分钟，可以先去别处，回来不刷新页就还在等/, 'the generation box says it is still going past a minute');
+  assert.match(js, /还在回答，复杂的问题可能要几分钟/, 'and so does the chat');
+  assert.match(js, /const status = el\('homer-status'\)/, 'the chat\'s wait is one status line, not one log row per second');
+});
+
+test('#62 a runtime that never answers gives the ten-minute sentence (with a test deadline)', async () => {
+  const p = project({ delay: 900 });
+  try {
+    // the ask itself (with a test deadline) carries the sentence a person reads
+    const one = await import('../src/homer.js').then((m) => m.askHomer({ rootDir: p.root, question: 'q', bin: p.bin, timeoutMs: 300 }));
+    assert.equal(one.errors[0].code, 'E_HOMER_UNAVAILABLE');
+    assert.equal(one.errors[0].fix.action, '等了 300 毫秒没有回答；这句话太长，可以拆小一点');
+    assert.match(one.errors[0].fix.detail, /no answer within 0 s/);
+  } finally {
+    /* nothing to close */
+  }
+});
+
+test('#62 the timeout sentence reads its number from the limit (no hard-coded ten minutes)', async () => {
+  const { timeoutSentence } = await import('../src/homer.js');
+  assert.equal(timeoutSentence(10 * 60_000), '等了 10 分钟没有回答；这句话太长，可以拆小一点');
+  assert.equal(timeoutSentence(5 * 60_000), '等了 5 分钟没有回答；这句话太长，可以拆小一点');
+  assert.equal(timeoutSentence(90_000), '等了 90 秒没有回答；这句话太长，可以拆小一点');
 });

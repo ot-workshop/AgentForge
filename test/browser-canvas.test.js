@@ -164,10 +164,10 @@ test(`#58 the butler tab generates a flow: valid -> YAML + download, invalid -> 
   }
 });
 
-// #58 (AG-3 UI, 员工一号's review of #102): the page gives up on its own at 95 s — the
+// #58/#62 (AG-3 UI): the page gives up on its own before the server (15 s) — the
 // server's own words still arrive first when it can, and a late answer is ignored. The
 // deadline is shortened here (__forgePipelineGiveUpMs) because an aborted fetch cannot be
-// told from a slow one otherwise; the code path is the same as the 95 s one.
+// told from a slow one otherwise; the code path is the same as the 10 min one.
 test(`#58 the pipeline box gives up at its own deadline, with the server's code and the suggestion${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
   const root = project();
   const { port, close } = await serve(root);
@@ -290,6 +290,100 @@ test(`#60 the chat answers "build me a flow" with the generation box filled and 
     assert.equal(v.saveShown, true);
     assert.match(v.saved, /已保存 flows\/greet\.yaml/, v.saved);
     assert.ok(fs.existsSync(path.join(root, 'flows', 'greet.yaml')), 'the chat-made flow is a file');
+  } finally {
+    b.close();
+    close();
+  }
+});
+
+// #62 (shangxinha eb3071b3): the wait is long now, so it is visible — the seconds keep
+// coming, past a minute the box says it is still going and that leaving is safe, and the
+// give-up shows the server's sentence. The give-up is shortened by the test knob.
+test(`#62 the generation box shows a long wait and says it is still going past a minute${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${port}/ui`, `(async () => {
+      globalThis.__forgePipelineGiveUpMs = 4500;
+      globalThis.__forgePipelineStillGoingS = 1;
+      document.getElementById('tab-homer').click();
+      document.getElementById('homer-pipeline').open = true;
+      document.getElementById('pipeline-question').value = '一个很慢的流程';
+      const realFetch = window.fetch;
+      window.fetch = (url, opts) => (String(url).includes('/homer/pipeline')
+        ? new Promise((resolve, reject) => { opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))); })
+        : realFetch(url, opts));
+      document.getElementById('pipeline-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      const seen = [];
+      let stillGoing = false;
+      for (let i = 0; i < 60; i++) {
+        await new Promise((res) => setTimeout(res, 250));
+        seen.push(document.getElementById('pipeline-send').textContent);
+        if (document.getElementById('pipeline-status').textContent.includes('还在生成')) stillGoing = true;
+        if (!document.getElementById('pipeline-send').disabled) break;
+      }
+      return JSON.stringify({
+        seen,
+        stillGoing,
+        status: document.getElementById('pipeline-status').textContent,
+      });
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    const v = JSON.parse(r.value);
+    const seconds = v.seen.map((t) => Number(/已用 (\d+) s/.exec(t)?.[1] ?? -1)).filter((n) => n >= 0);
+    assert.ok(seconds.length >= 2, `the button kept counting: ${v.seen.slice(0, 4)}`);
+    assert.ok(seconds.at(-1) > seconds[0], `the seconds went up: ${seconds}`);
+    assert.equal(v.stillGoing, true, 'past a minute it says it is still going (the test knob moves that minute)');
+    assert.match(v.status, /E_HOMER_UNAVAILABLE|没有收到回答/, v.status);
+  } finally {
+    b.close();
+    close();
+  }
+});
+
+// #62 (员工一号 review): the chat's wait is one fixed line that counts, not a new log row
+// every second — a long answer must not fill the conversation with "还在回答…".
+test(`#62 the chat's wait is one status line that counts up, and the log gains nothing while it waits${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${port}/ui`, `(async () => {
+      globalThis.__forgePipelineStillGoingS = 1;
+      document.getElementById('tab-homer').click();
+      // a chat answer that takes three seconds
+      const realFetch = window.fetch;
+      window.fetch = (url, opts) => (String(url).includes('/homer/ask')
+        ? new Promise((resolve) => setTimeout(() => realFetch(url, opts).then(resolve, resolve), 3000))
+        : realFetch(url, opts));
+      document.getElementById('homer-question').value = '这个项目怎么启动？';
+      const before = document.querySelectorAll('#homer-log li').length;
+      document.getElementById('homer-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      const seen = [];
+      for (let i = 0; i < 40; i++) {
+        await new Promise((res) => setTimeout(res, 250));
+        const st = document.getElementById('homer-status');
+        if (!document.getElementById('homer-send').disabled) break;
+        if (!st.hidden) seen.push(st.textContent);
+      }
+      await new Promise((res) => setTimeout(res, 400));
+      return JSON.stringify({
+        seen,
+        during: before,
+        after: document.querySelectorAll('#homer-log li').length,
+        statusHidden: document.getElementById('homer-status').hidden,
+        log: [...document.querySelectorAll('#homer-log li')].map((x) => x.className),
+      });
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    const v = JSON.parse(r.value);
+    assert.ok(v.seen.length >= 2, `the status line showed while waiting: ${v.seen}`);
+    assert.ok(v.seen.some((t) => /还在回答/.test(t)), 'past a minute it says so (the test moves the minute)');
+    const seconds = v.seen.map((t) => Number(/已用 (\d+) s/.exec(t)?.[1] ?? -1));
+    assert.ok(seconds.at(-1) > seconds[0], `the seconds went up: ${seconds}`);
+    assert.equal(v.statusHidden, true, 'the line goes away when the answer is in');
+    assert.ok(v.log.filter((k) => k === 'meta').length === 0, `no repeated wait rows in the log: ${v.log}`);
   } finally {
     b.close();
     close();

@@ -479,7 +479,10 @@ function field(label, input) {
 
 // ---------- right column: tabs, fold, the butler (#59, AG-2) ----------
 const HOMER_POLL_MS = 2000;
-const HOMER_LIMIT_MS = 90_000;
+// #62 (员工一号 review): the constant never bounded anything in the page — the fetch's
+// abort is the pipeline box's (`PIPELINE_GIVE_UP_MS`, below). The answer is due at the
+// same moment as the generation's, so one value says how long the butler may take.
+const PIPELINE_GIVE_UP_MS = 10 * 60_000 - 15_000;
 
 function renderTabs() {
   const tabs = { selection: el('tab-selection'), flow: el('tab-flow'), homer: el('tab-homer') };
@@ -636,14 +639,19 @@ async function homerAsk() {
 // validator's errors verbatim, and the YAML to copy or download. It never writes to
 // the project: the file is the person's to save.
 const PIPELINE_SUGGEST = '说得更短、更具体一些：要什么输入、几步、最后产出什么（例如「先由 agent 分析站点，再用脚本抓取，最后 agent 写一份摘要」）。';
-// 员工一号 2026-12-04: the server's own backstop is 120 s (src/serve.js), so a page
-// that only "waits for the fetch" can spin past its 90 s story. The page stops at 95 s
-// with the same code the server would send, and ignores a late answer.
-const PIPELINE_GIVE_UP_MS = 95_000;
+// #流水线:#62 (shangxinha eb3071b3): the model may take ten minutes; the page gives up
+// 15 s before the server's own backstop (src/serve.js: 10 min + 10 s), shows the
+// server's words, and ignores a late answer.
 // A test can shorten it (an aborted fetch cannot be told from a slow one otherwise).
 const pipelineGiveUpMs = () => {
   const n = Number(globalThis.__forgePipelineGiveUpMs);
   return Number.isFinite(n) && n > 0 ? n : PIPELINE_GIVE_UP_MS;
+};
+// #62: when the box starts saying "still going" (a minute in a real session; a test may
+// shorten it with __forgePipelineStillGoingS)
+const pipelineStillGoingS = () => {
+  const n = Number(globalThis.__forgePipelineStillGoingS);
+  return Number.isFinite(n) && n > 0 ? n : 60;
 };
 
 function wirePipeline() {
@@ -753,7 +761,12 @@ function renderPipeline() {
   if (status) {
     const s = st.status;
     const parts = [];
-    if (s?.kind === 'working') parts.push('管家正在写 YAML 并校验，通常 30 秒到 90 秒；超过 90 秒会由服务这边报超时。');
+    if (s?.kind === 'working') {
+      const used = Math.max(0, Math.floor((Date.now() - (st.startedAt ?? Date.now())) / 1000));
+      parts.push('管家正在写 YAML 并校验。');
+      // #62: past a minute, say that it is still going and that leaving is safe
+      if (used > pipelineStillGoingS()) parts.push('还在生成，复杂的问题可能要几分钟，可以先去别处，回来不刷新页就还在等。');
+    }
     else if (s?.kind === 'valid') parts.push(`生成并校验通过（${s.seconds} s）。下面是 YAML，可复制或下载；页面不会写入 flows/。`);
     else if (s?.kind === 'invalid') parts.push(`生成了 YAML，但校验没通过（${s.seconds} s）。错误原样列出，YAML 仍可复制修改。`);
     else if (s?.kind === 'error') {
@@ -889,6 +902,14 @@ function renderHomer() {
     }
   }
   const btn = el('homer-send');
+  // #62 (员工一号 review): one fixed line says the answer is still coming — appended to
+  // the log each second it would fill the conversation with repeats
+  const status = el('homer-status');
+  if (status) {
+    const used = Math.floor((Date.now() - (state.homer.startedAt ?? Date.now())) / 1000);
+    status.hidden = !state.homer.sending;
+    status.textContent = state.homer.sending ? (used > pipelineStillGoingS() ? `还在回答，复杂的问题可能要几分钟，可以先去别处，回来不刷新页就还在等（已用 ${used} s）。` : `管家正在翻材料、想答案（已用 ${used} s）。`) : '';
+  }
   if (btn) {
     btn.disabled = state.homer.sending;
     btn.textContent = state.homer.sending ? `回答中… ${Math.max(0, Math.floor((Date.now() - (state.homer.startedAt ?? Date.now())) / 1000))} s` : '问';

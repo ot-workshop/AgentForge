@@ -54,6 +54,8 @@
         <button id="homer-new" type="button" title="开一个新会话">新会话</button>
       </div>
       <p id="homer-run" class="hint" hidden></p>
+      <!-- #62 (员工一号 review): the wait is one fixed line, not one per second in the log -->
+      <p id="homer-status" class="hint" aria-live="polite" hidden></p>
       <ol id="homer-log" aria-live="polite"></ol>
       <form id="homer-form">
         <textarea id="homer-question" rows="3" placeholder="问管家：这个流水线怎么跑、为什么这么设计…"></textarea>
