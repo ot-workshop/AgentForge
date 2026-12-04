@@ -172,7 +172,7 @@ export function startScheduler({ rootDir, now = () => Date.now(), startRun = run
   };
 }
 
-export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined, homer = undefined }) {
+export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined, homer = undefined, env = process.env }) {
   // #43 ②: strict-start is its own switch (independent of allowRun): a missing
   // start node is a block in `/validate`, `POST /run` and the schedule tick.
   const strict = strictStart === undefined ? strictStartFrom(false) : strictStart === true;
@@ -255,7 +255,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     if (recordsRoute(req, res, url, { rootDir, uiDir })) return;
     // The butler (#58, AG-1): answer questions about this checkout from what it
     // holds. Additive and read-only; nothing here writes a flow or starts a run.
-    if (url.pathname.startsWith('/homer/')) return homerRoute(req, res, url, { rootDir, homer });
+    if (url.pathname.startsWith('/homer/')) return homerRoute(req, res, url, { rootDir, homer, env });
     // Canvas "run this flow" (#32 step 3): additive, and off unless enabled.
     if (url.pathname === '/run') {
       return canvasRun(req, res, { rootDir, allowRun, strictStart: strict });
@@ -531,7 +531,16 @@ function methodNotAllowed(res, allow) {
 // The model runs with a 90 s cap; unavailable is a stated failure, never an answer.
 const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
 
-function homerRoute(req, res, url, { rootDir, homer = {} }) {
+// 90 s is the model call's own limit; this is the route's backstop (HOMER_HTTP_MS, tests).
+const pipelineMs = (env) => (Number(env?.HOMER_HTTP_MS) > 0 ? Number(env.HOMER_HTTP_MS) : 120_000);
+function withDeadline(promise, ms, onLate) {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(onLate()), ms);
+    Promise.resolve(promise).then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(onLate()); });
+  });
+}
+
+function homerRoute(req, res, url, { rootDir, homer = {}, env = process.env }) {
   const deps = { ...HOMER_DEPS(), ...(homer?.deps ?? {}) };
   const ask = homer?.ask ?? askHomer;
   const context = homer?.context ?? buildHomerContext;
@@ -573,7 +582,15 @@ function homerRoute(req, res, url, { rootDir, homer = {} }) {
         if (input.session !== undefined) { try { session = sessionFileSafe(input.session); } catch { return bad(400, 'session is 1-60 of [A-Za-z0-9._-]', 'POST /homer/pipeline session'); } }
         const startedAt = Date.now();
         appendChat(rootDir, session, { kind: 'pipeline.question', question: input.question });
-        const out = await pipeline({ rootDir, question: input.question, deps });
+        // 员工一号 1d91e9ce / 5fb9323e: the HTTP answer is bounded here too — a backend
+        // that never settles (or throws) cannot leave the page spinning. The model
+        // call's own deadline answers first with its reason; this is the backstop.
+        // (the call is made inside an async function first: a backend that throws
+        // synchronously is a refusal at the deadline, not an unhandled throw)
+        const call = async () => pipeline({ rootDir, question: input.question, deps });
+        const out = await withDeadline(call(), pipelineMs(env), () => ({
+          errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: 'retry, or ask a shorter question', detail: `no answer within ${Math.round(pipelineMs(env) / 1000)} s (the server's own limit)` } })],
+        }));
         const took = Date.now() - startedAt;
         if (out?.errors && !out.yaml) {
           appendChat(rootDir, session, { kind: 'pipeline.error', errors: out.errors, duration_ms: took });
