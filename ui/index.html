@@ -93,6 +93,13 @@
   <!-- #89 (员工一号): the run picker and what a run says sit under the canvas — they
        describe the whole run, not the selected node, so they leave the right column. -->
   <h2 id="run-head">运行进度</h2>
+  <!-- #65 (shangxinha 37b5982d): the canvas edits are in memory only — save writes them
+       back to the open flows file through POST /save-flow (validated, no silent overwrite) -->
+  <div id="save-row">
+    <button id="btn-save" type="button">保存到项目</button>
+    <span id="save-state" class="hint" hidden>有未保存的修改</span>
+    <span id="save-status" class="hint" hidden></span>
+  </div>
   <div id="run-fields">
     <select id="run-select" aria-label="选择一次运行"></select>
     <div id="run-info"><p class="muted">选一次运行后，节点上会显示它的状态。</p></div>

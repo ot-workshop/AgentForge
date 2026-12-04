@@ -393,6 +393,11 @@ function parseFlowValue(v) {
 
 // Semantic view used by C1: nodes (id/uses/with/extra), edges (all keys except
 // presentation), flow keys. JSON-serialisable and order-insensitive.
+const NODE_META = new Set(['id', 'type', 'uses', 'with', 'extra', 'ui']);
+function nodeFields(n) {
+  return Object.fromEntries(Object.keys(n).filter((k) => !NODE_META.has(k) && n[k] !== undefined && n[k] !== null).sort().map((k) => [k, n[k]]));
+}
+
 export function semantics(flow) {
   const canon = (v) => {
     if (Array.isArray(v)) return v.map(canon);
@@ -404,7 +409,9 @@ export function semantics(flow) {
   for (const k of Object.keys(flow.extra)) head[k] = flow.extra[k];
   return canon({
     head,
-    nodes: flow.nodes.map((n) => ({ id: n.id, ...(n.type ? { type: n.type } : {}), uses: n.uses ?? '', with: n.with ?? {}, ...n.extra })),
+    // #65: the node's own fields (runtime, test, run, outputs…) are part of its meaning —
+    // without them a changed "全放开" was invisible to the unsaved check
+    nodes: flow.nodes.map((n) => ({ id: n.id, ...(n.type ? { type: n.type } : {}), uses: n.uses ?? '', with: n.with ?? {}, fields: nodeFields(n), ...n.extra })),
     edges: flow.edges.map((e) => {
       const { ui, ...rest } = e;
       return Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null && v !== undefined));

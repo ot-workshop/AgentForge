@@ -8,6 +8,8 @@ import { NODE_W, NODE_H, layout as layoutFlow, routeEdges } from './canvas-layou
 import { pickRun, cellForNode, statusClass, endLine, failureNote, mergeEvents, roundLines } from './canvas-live.js';
 // #32 step 2: the node panel is built from the catalog's form model.
 import { panelSpec, paramsObject, undeclaredRefs } from './canvas-panel.js';
+import { nodeKind, formModel } from './canvas-form.js';
+import { setPath } from './canvas-panel.js';
 
 // Node size and the default placement live in the pure layout module (#42 ③) so a
 // test can assert the drawing without a browser.
@@ -40,6 +42,8 @@ const state = {
   tab: 'selection',
   panelCollapsed: false,
   homer: { session: null, entries: [], sending: false, since: null, error: null },
+  dirty: false,
+  saveStatus: null,
   pipeline: { sending: false, startedAt: null, status: null, errors: [], yaml: null, suggested: false, saved: null, saveMsg: null, overwrite: false },
   // #32 step 3: the flow file and the run-panel values (a run's values, not the
   // flow's defaults); `save-path` is the project-relative path the page will run.
@@ -167,6 +171,86 @@ function ensureLayout() {
   if (state.flow.nodes.some((n) => !n.ui)) autoLayout();
 }
 
+// #65 (shangxinha 37b5982d): every edit on the canvas lives in memory until it is saved.
+// markDirty() is called by the editors below; renderSave() shows the state; save() writes
+// through POST /save-flow — the same validated path the generated flows use.
+function markDirty() {
+  state.dirty = state.openedSignature !== undefined && flowSignature(state.flow) !== state.openedSignature;
+  renderSave();
+}
+
+function renderSave() {
+  const btn = el('btn-save');
+  const st = el('save-state');
+  if (!btn) return;
+  const out = el('save-status');
+  if (btn) {
+    btn.disabled = !state.flowFile || state.saving === true;
+    btn.title = state.flowFile ? `写回 ${state.flowFile}（先校验）` : '先在上方选一个样例或用「高级 → 运行用路径」指定 flows/*.yaml';
+  }
+  if (st) st.hidden = !state.dirty;
+  // #65: the unsaved mark is read from state only — never left over from a previous flow
+  if (st && st.hidden !== !state.dirty) st.hidden = !state.dirty;
+  if (out) {
+    const m = state.saveStatus;
+    if (out.hidden !== !m) out.hidden = !m;
+    if (m) out.textContent = m.text ?? '';
+  }
+}
+
+async function saveCanvasFlow(overwrite = false) {
+  if (!state.flowFile) { say('先选一个样例，或在「高级 → 运行用路径」里指定 flows/<名字>.yaml，再保存。', true); return; }
+  const text = exportFlow(state.flow);
+  state.saving = true;
+  state.saveStatus = { text: `正在保存 ${state.flowFile}…` };
+  renderSave();
+  let r = null;
+  let j = null;
+  try {
+    r = await fetch('/save-flow', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flow: text, path: state.flowFile, overwrite }) });
+    j = await r.json().catch(() => null);
+  } catch {
+    state.saving = false;
+    state.saveStatus = { text: '没有连接服务：保存需要 forge serve 在跑。', err: true };
+    renderSave();
+    return;
+  }
+  state.saving = false;
+  if (r.status === 200 && j?.saved) {
+    state.dirty = false;
+    state.openedSignature = flowSignature(state.flow);
+    state.saveStatus = { text: `已保存 ${j.saved}：校验通过。` };
+    say(`已保存 ${j.saved}（校验通过）。`);
+    // 员工一号 review: the run uses the file, so read the list again — the saved
+    // version is now what "选择样例…" offers and what a run will load
+    try {
+      const samples = await fetch('/samples').then((x) => (x.ok ? x.json() : null));
+      if (samples) refreshSamples(samples.samples ?? []);
+    } catch { /* the file is saved; the sample list is a convenience */ }
+  } else if (r.status === 409) {
+    state.saveStatus = { text: `${state.flowFile} 已经存在。点「覆盖」才会替换它。`, conflict: true };
+    const row = el('save-row');
+    if (row && !el('btn-save-overwrite')) {
+      const ov = document.createElement('button');
+      ov.id = 'btn-save-overwrite';
+      ov.type = 'button';
+      ov.textContent = '覆盖';
+      ov.addEventListener('click', async () => { ov.remove(); await saveCanvasFlow(true); });
+      row.append(ov);
+    }
+  } else if (r.status === 422) {
+    const errs = j?.errors ?? [];
+    state.saveStatus = { text: `没有保存：校验没过（${errs.length} 条），见下方输出。`, err: true };
+    say(`没有保存（校验没过，${errs.length} 条）：\n${errs.map((e) => `${e.code} ${e.path ?? ''}${e.fix?.action ? ` — ${e.fix.action}` : ''}`).join('\n')}`, true);
+    highlightErrors(errs);
+  } else {
+    state.saveStatus = { text: `${j?.errors?.[0]?.code ?? `HTTP_${r.status}`}：${j?.errors?.[0]?.fix?.action ?? '保存失败'}`, err: true };
+  }
+  const ov = el('btn-save-overwrite');
+  if (ov && r.status !== 409) ov.remove();
+  renderSave();
+}
+
 // ---------- rendering ----------
 function render() {
   ensureLayout();
@@ -179,6 +263,7 @@ function render() {
   renderEdges();
   renderInspector();
   renderProgressPanel();
+  renderSave();
 }
 
 function renderNodes() {
@@ -938,12 +1023,12 @@ function renderInspector() {
   const id = document.createElement('input');
   id.type = 'text';
   id.value = state.flow.id ?? '';
-  id.addEventListener('input', () => (state.flow.id = id.value));
+  id.addEventListener('input', () => { state.flow.id = id.value; markDirty(); });
   ff.append(field('id', id));
   const ver = document.createElement('input');
   ver.type = 'number';
   ver.value = String(state.flow.version ?? 1);
-  ver.addEventListener('input', () => (state.flow.version = Number(ver.value) || 1));
+  ver.addEventListener('input', () => { state.flow.version = Number(ver.value) || 1; markDirty(); });
   ff.append(field('version', ver));
   const entry = document.createElement('select');
   entry.append(new Option('（未设）', ''));
@@ -951,6 +1036,7 @@ function renderInspector() {
   entry.value = state.flow.entry ?? '';
   entry.addEventListener('change', () => {
     state.flow.entry = entry.value || null;
+    markDirty();
     render();
   });
   ff.append(field('entry', entry));
@@ -1029,7 +1115,14 @@ function panelMakers(node) {
   return {
     field: (label, opts) => {
       let input;
-      if (opts.type === 'textarea') { input = textAreaFor({}); } else {
+      if (opts.type === 'textarea') {
+        input = textAreaFor({});
+      } else if (opts.type === 'checkbox') {
+        // #65: `checkbox` reached a text input through the `!!` test (controls were also
+        // tested with the wrong event API, so the write-back never ran). A real box:
+        input = document.createElement('input');
+        input.type = 'checkbox';
+      } else {
         input = document.createElement('input');
         input.type = opts.type;
       }
@@ -1067,10 +1160,68 @@ function panelMakers(node) {
   };
 }
 
+// #65 (shangxinha 37b5982d): every catalog control writes back to the node — the panel
+// used to build inputs nothing listened to (a "全放开" toggle could be flipped and never
+// reach the file; it went into `node.runtime.full_permissions`, because the catalog draws
+// runtime fields as one group and the panel never said which path each control is).
+// The path comes from the catalog control itself (`c.name`), and `runtime` is a group:
+// its children carry their own names, flat, under `runtime`.
+function wireControl(node, control, ctl) {
+  if (!ctl || !control) return ctl;
+  const name = control.name;
+  const path = control.runtimePath ?? (CONTROL_PARENTS.has(name) ? [name] : control.parent ? [control.parent, name] : [name]);
+  if (ctl.tagName === 'FIELDSET' && Array.isArray(control.children)) {
+    // the builder's group keeps one wrapper per child, in the same order
+    const shown = [...ctl.querySelectorAll('label.field')];
+    control.children.forEach((child, i) => {
+      const input = shown[i]?.querySelector?.('input, select, textarea');
+      if (input) bindWrite(node, [name, child.name], input);
+    });
+    return ctl;
+  }
+  bindWrite(node, path, ctl);
+  return ctl;
+}
+
+function bindWrite(node, pathArr, wrapperOrInput) {
+  const target = wrapperOrInput instanceof HTMLInputElement || wrapperOrInput instanceof HTMLSelectElement || wrapperOrInput instanceof HTMLTextAreaElement
+    ? wrapperOrInput
+    : wrapperOrInput?.querySelector?.('input, select, textarea');
+  if (!target || target.tagName === 'TEXTAREA') return; // mapText writes through its own onChange
+  target.addEventListener('change', (ev) => {
+    if (ev?.target && !ev.target.isConnected) return;
+    let v;
+    if (target.type === 'checkbox') v = target.checked;
+    else if (target.type === 'number') v = target.value === '' ? undefined : Number(target.value);
+    else v = target.value === '' ? undefined : target.value;
+    setNodePath(node, pathArr, v);
+  });
+}
+
+const CONTROL_PARENTS = new Set(['runtime']);
+
+function setNodePath(node, pathArr, value) {
+  if (pathArr.length === 1) { delete node[pathArr[0]]; if (value !== undefined) node[pathArr[0]] = value; }
+  else {
+    const child = node[pathArr[0]] && typeof node[pathArr[0]] === 'object' ? node[pathArr[0]] : {};
+    const next = setPath(child, pathArr.slice(1), value);
+    if (Object.keys(next).length) node[pathArr[0]] = next;
+    else delete node[pathArr[0]];
+  }
+  markDirty();
+  render();
+}
+
 function setNodeField(node, name, value) {
   if (value === undefined) delete node[name];
   else node[name] = value;
+  markDirty();
   render();
+}
+
+// the catalog's own field tree for this node (names + children), for the write-back paths
+function formModelControls(n) {
+  return formModel(nodeKind(n));
 }
 
 function renderNodeInspector(box, n) {
@@ -1112,6 +1263,9 @@ function renderNodeInspector(box, n) {
     }
   }
   const form = panelSpec(n, panelMakers(n));
+  // #65: the catalog fields are wired to the node (top-level names only)
+  const controls = formModelControls(n);
+  form.fields.forEach((c, i) => wireControl(n, controls[i], c));
   // (some builders return their own wrapper — textareas — so no instanceof gate)
   for (const c of [...form.fields, ...form.extra]) box.append(c);
   const row = elt('div', 'row');
@@ -1164,6 +1318,7 @@ function renderEdgeInspector(box, idx) {
   const del = elt('button', 'danger', '删除连线');
   del.addEventListener('click', () => {
     state.flow.edges.splice(idx, 1);
+    markDirty();
     state.sel = null;
     render();
   });
@@ -1233,6 +1388,7 @@ function addNode(blk, x, y) {
   const node = { id, uses: blk.ref, with: defaultInputs(blk), extra: {}, ui: { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) } };
   state.flow.nodes.push(node);
   if (!state.flow.entry) state.flow.entry = id;
+  markDirty();
   return node;
 }
 
@@ -1270,7 +1426,7 @@ nodesLayer.addEventListener('pointerup', (e) => {
   state.linking = null;
   canvas.classList.remove('linking');
   if (from !== to) {
-    if (!state.flow.edges.some((x) => x.from === from && x.to === to)) state.flow.edges.push({ id: null, from, to });
+    if (!state.flow.edges.some((x) => x.from === from && x.to === to)) { state.flow.edges.push({ id: null, from, to }); markDirty(); }
     state.sel = { kind: 'edge', index: state.flow.edges.length - 1 };
   }
   render();
@@ -1299,6 +1455,7 @@ canvas.addEventListener('keydown', (e) => {
   e.preventDefault();
   if (state.sel.kind === 'edge') {
     state.flow.edges.splice(state.sel.index, 1);
+    markDirty();
   } else {
     const id = state.sel.id;
     state.flow.nodes = state.flow.nodes.filter((n) => n.id !== id);
@@ -1350,6 +1507,13 @@ el('open-file').addEventListener('change', async (e) => {
   e.target.value = '';
 });
 
+// #65: exportFlow is the canvas's own view — it can differ from the file (comments are
+// dropped, unknown fields are normalized). Opening a sample is not an edit, so the page
+// compares the flow's meaning with what it opened to decide "未保存".
+function flowSignature(flow) {
+  try { return JSON.stringify(semantics(flow)); } catch { return String(exportFlow(flow)); }
+}
+
 function openText(text, name) {
   try {
     const flow = parseFlow(text);
@@ -1359,6 +1523,9 @@ function openText(text, name) {
     state.runValues = {};
     state.sel = null;
     state.nextId = 1;
+    state.openedSignature = flowSignature(state.flow);
+    state.dirty = false;
+    state.saveStatus = null;
     render();
     // #89: what to do next, in words a first visit can follow
     say(`已打开 ${state.flowFile ? state.flowFile : name}：${flow.nodes.length} 个节点、${flow.edges.length} 条边。下一步：点画布上的一个节点看它的配置，点右侧的「运行」跑一次（演示执行器），真结果去运行记录看。`);
@@ -1367,6 +1534,7 @@ function openText(text, name) {
   }
 }
 
+el('btn-save').addEventListener('click', () => { saveCanvasFlow(false); });
 el('btn-export').addEventListener('click', () => {
   const text = exportFlow(state.flow);
   const blob = new Blob([text], { type: 'text/yaml' });
@@ -1514,6 +1682,7 @@ function renderParamsTable() {
     const obj = paramsObject(rows);
     if (Object.keys(obj).length) state.flow.extra.params = obj;
     else delete state.flow.extra.params;
+    markDirty();
     render();
   };
   const table = elt('table', 'params-table');
@@ -1597,6 +1766,13 @@ function renderRunPanel() {
 
 async function runFlow() {
   try {
+    if (state.dirty) {
+      const go = window.confirm('画布上有未保存的修改：这次运行用的是上一版文件。先保存再运行吗？\n（确定 = 先保存，取消 = 直接跑上一版）');
+      if (go) {
+        await saveCanvasFlow(false);
+        if (state.dirty) return; // the save was refused (validation) or asked to overwrite
+      }
+    }
     const body = { flowPath: state.flowFile ?? 'flows/main.yaml', params: { ...(state.runValues ?? {}) } };
     const r = await fetch('/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
@@ -1609,7 +1785,7 @@ async function runFlow() {
     output.append(
       document.createTextNode(`已开跑 ${j.run_id}。`),
       link('/records#' + encodeURIComponent(j.run_id), '在「运行记录」里看结果与过程'),
-      document.createTextNode('（页面上的运行是演示执行器；真结果以运行记录为准。）'),
+      document.createTextNode('（页面上的运行是演示执行器：不调真模型，agent 节点只写占位产物；真结果以运行记录或用命令行真模型跑为准。）'),
     );
     state.runPicked = j.run_id;
     await loadRuns();
