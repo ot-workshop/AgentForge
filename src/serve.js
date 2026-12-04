@@ -576,11 +576,15 @@ const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
 export function wantsFlow(question) {
   const q = String(question ?? '');
   if (!/(流程|流水线)/.test(q)) return false;
+  // opening with a question word asks, whatever verb follows ("为什么生成的流程超时")
+  if (/^\s*(为什么|怎么|如何|是否|哪些|什么|能不能|可不可以)/.test(q)) return false;
   // a question about a flow is not a request for one ("为什么生成的流程超时",
   // "生成的流程为什么超时", "清单里有哪些流程"). The 询问 word is judged by where it sits:
   // at or before the verb, or closing its clause — a question; inside what the person
   // wants built ("给我建一个怎么抓新闻的流程") — part of the request.
-  const ASK = /(为什么|怎么|如何|是否|哪些|什么)/;
+  // 能不能/可不可以 ask too ("生成的流程能不能每天自动跑"), unless a build verb comes after
+  const ASK = /(为什么|怎么|如何|是否|哪些|什么|能不能|可不可以)/;
+  const BUILD = /(建|创建|新建|做|生成|写|搭|构造|设计|弄|搞|来个)/;
   const PUNCT = /[，,。！？；;]/;
   const verbAt = q.search(/(建|创建|新建|做|生成|写|搭|构造|设计|弄|搞|来个)/);
   let at = null;
@@ -588,8 +592,8 @@ export function wantsFlow(question) {
     if (at === null) at = m.index;
     let end = m.index;
     while (end < q.length && !PUNCT.test(q[end])) end++;
-    // "为什么生成的流程超时": the verb follows the question word in the same clause
-    if (m.index < verbAt && !PUNCT.test(q.slice(m.index, verbAt))) return false;
+    // "为什么生成的流程超时": a build verb follows the question word in the same clause
+    if (BUILD.test(q.slice(m.index + m[0].length, verbAt >= 0 ? verbAt : q.length)) && !PUNCT.test(q.slice(m.index, verbAt))) return false;
     if (!q.slice(m.index + m[0].length, end).trim()) return false;
   }
   if (at !== null) {

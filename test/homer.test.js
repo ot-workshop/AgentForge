@@ -581,7 +581,7 @@ test('#61 chat questions that ask for a flow are recognised; ordinary questions 
   // 员工一号 2026-12-04 review: the everyday phrasings 弄/搞/来个 are a request too ...
   for (const q of ['能帮我弄一个抓新闻的流程吗', '帮我弄个流程', '给我来个两步的流水线', '我想做一个网页摘要流程']) assert.equal(wantsFlow(q), true, q);
   // ... and a question about a flow is not one, whatever verb it opens with
-  for (const q of ['为什么生成的流程超时', '生成的流程为什么超时', '帮我看看这个流程为什么失败', '清单里有哪些流程', '我想让流水线每天自动跑']) assert.equal(wantsFlow(q), false, q);
+  for (const q of ['为什么生成的流程超时', '生成的流程为什么超时', '生成的流程能不能每天自动跑', '帮我看看这个流程为什么失败', '清单里有哪些流程', '我想让流水线每天自动跑']) assert.equal(wantsFlow(q), false, q);
   // 员工三号 (reviewing 员工一号's catch-all): a 询问 inside the request describes what the
   // flow should DO, and "帮我建一个流程给我看看" is a request — so the filter looks at where
   // the 询问 word sits, not whether one exists
