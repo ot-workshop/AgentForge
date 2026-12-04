@@ -902,10 +902,13 @@ function renderHomer() {
     }
   }
   const btn = el('homer-send');
-  // #62: past a minute the chat says it is still going (the answer may take minutes)
-  if (state.homer.sending) {
+  // #62 (员工一号 review): one fixed line says the answer is still coming — appended to
+  // the log each second it would fill the conversation with repeats
+  const status = el('homer-status');
+  if (status) {
     const used = Math.floor((Date.now() - (state.homer.startedAt ?? Date.now())) / 1000);
-    log.append(homerEl('li', 'meta', used > pipelineStillGoingS() ? `还在回答，复杂的问题可能要几分钟，可以先去别处，回来不刷新页就还在等（已用 ${used} s）。` : '管家正在翻材料、想答案。'));
+    status.hidden = !state.homer.sending;
+    status.textContent = state.homer.sending ? (used > pipelineStillGoingS() ? `还在回答，复杂的问题可能要几分钟，可以先去别处，回来不刷新页就还在等（已用 ${used} s）。` : `管家正在翻材料、想答案（已用 ${used} s）。`) : '';
   }
   if (btn) {
     btn.disabled = state.homer.sending;

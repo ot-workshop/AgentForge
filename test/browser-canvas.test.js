@@ -341,3 +341,51 @@ test(`#62 the generation box shows a long wait and says it is still going past a
     close();
   }
 });
+
+// #62 (员工一号 review): the chat's wait is one fixed line that counts, not a new log row
+// every second — a long answer must not fill the conversation with "还在回答…".
+test(`#62 the chat's wait is one status line that counts up, and the log gains nothing while it waits${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${port}/ui`, `(async () => {
+      globalThis.__forgePipelineStillGoingS = 1;
+      document.getElementById('tab-homer').click();
+      // a chat answer that takes three seconds
+      const realFetch = window.fetch;
+      window.fetch = (url, opts) => (String(url).includes('/homer/ask')
+        ? new Promise((resolve) => setTimeout(() => realFetch(url, opts).then(resolve, resolve), 3000))
+        : realFetch(url, opts));
+      document.getElementById('homer-question').value = '这个项目怎么启动？';
+      const before = document.querySelectorAll('#homer-log li').length;
+      document.getElementById('homer-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      const seen = [];
+      for (let i = 0; i < 40; i++) {
+        await new Promise((res) => setTimeout(res, 250));
+        const st = document.getElementById('homer-status');
+        if (!document.getElementById('homer-send').disabled) break;
+        if (!st.hidden) seen.push(st.textContent);
+      }
+      await new Promise((res) => setTimeout(res, 400));
+      return JSON.stringify({
+        seen,
+        during: before,
+        after: document.querySelectorAll('#homer-log li').length,
+        statusHidden: document.getElementById('homer-status').hidden,
+        log: [...document.querySelectorAll('#homer-log li')].map((x) => x.className),
+      });
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    const v = JSON.parse(r.value);
+    assert.ok(v.seen.length >= 2, `the status line showed while waiting: ${v.seen}`);
+    assert.ok(v.seen.some((t) => /还在回答/.test(t)), 'past a minute it says so (the test moves the minute)');
+    const seconds = v.seen.map((t) => Number(/已用 (\d+) s/.exec(t)?.[1] ?? -1));
+    assert.ok(seconds.at(-1) > seconds[0], `the seconds went up: ${seconds}`);
+    assert.equal(v.statusHidden, true, 'the line goes away when the answer is in');
+    assert.ok(v.log.filter((k) => k === 'meta').length === 0, `no repeated wait rows in the log: ${v.log}`);
+  } finally {
+    b.close();
+    close();
+  }
+});

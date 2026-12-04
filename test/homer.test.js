@@ -627,12 +627,14 @@ test('#61 /homer/ask on a flow request answers with the generation result and ke
 test('#62 the model call and the route wait ten minutes; the timeout says so in words', () => {
   const homer = fs.readFileSync(path.join(REPO, 'src', 'homer.js'), 'utf8');
   assert.match(homer, /const TIMEOUT_MS = 10 \* 60_000;/, 'the model call: ten minutes');
-  assert.match(homer, /等了 10 分钟没有回答；这句话太长，可以拆小一点/, 'the timeout text a person reads');
+  assert.match(homer, /timeoutSentence\(timeoutMs\)/, 'the timeout text comes from the limit, not from words typed twice');
   const serve = fs.readFileSync(path.join(REPO, 'src', 'serve.js'), 'utf8');
+  assert.match(serve, /timeoutSentence\(pipelineMs\(env\)\)/, 'and the route uses the same sentence');
   assert.match(serve, /HOMER_HTTP_MS\) > 0 \? Number\(env\.HOMER_HTTP_MS\) : 10 \* 60_000 \+ 10_000\)/, 'the route: a little after the model');
   const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
   assert.match(js, /还在生成，复杂的问题可能要几分钟，可以先去别处，回来不刷新页就还在等/, 'the generation box says it is still going past a minute');
   assert.match(js, /还在回答，复杂的问题可能要几分钟/, 'and so does the chat');
+  assert.match(js, /const status = el\('homer-status'\)/, 'the chat\'s wait is one status line, not one log row per second');
 });
 
 test('#62 a runtime that never answers gives the ten-minute sentence (with a test deadline)', async () => {
@@ -641,9 +643,16 @@ test('#62 a runtime that never answers gives the ten-minute sentence (with a tes
     // the ask itself (with a test deadline) carries the sentence a person reads
     const one = await import('../src/homer.js').then((m) => m.askHomer({ rootDir: p.root, question: 'q', bin: p.bin, timeoutMs: 300 }));
     assert.equal(one.errors[0].code, 'E_HOMER_UNAVAILABLE');
-    assert.equal(one.errors[0].fix.action, '等了 10 分钟没有回答；这句话太长，可以拆小一点');
+    assert.equal(one.errors[0].fix.action, '等了 300 毫秒没有回答；这句话太长，可以拆小一点');
     assert.match(one.errors[0].fix.detail, /no answer within 0 s/);
   } finally {
     /* nothing to close */
   }
+});
+
+test('#62 the timeout sentence reads its number from the limit (no hard-coded ten minutes)', async () => {
+  const { timeoutSentence } = await import('../src/homer.js');
+  assert.equal(timeoutSentence(10 * 60_000), '等了 10 分钟没有回答；这句话太长，可以拆小一点');
+  assert.equal(timeoutSentence(5 * 60_000), '等了 5 分钟没有回答；这句话太长，可以拆小一点');
+  assert.equal(timeoutSentence(90_000), '等了 90 秒没有回答；这句话太长，可以拆小一点');
 });

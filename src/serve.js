@@ -10,7 +10,7 @@ import { readEvents } from './eventlog.js';
 import { snapshot, project } from './project.js';
 import { structuredError } from './errors.js';
 import { scanBlocks, validateText, readBody, MAX_VALIDATE_BYTES } from './canvas-api.js';
-import { buildHomerContext, askHomer, proposeFlow, appendChat, readChat, listChat, sessionFileSafe, DEFAULT_SESSION } from './homer.js';
+import { buildHomerContext, askHomer, proposeFlow, appendChat, readChat, listChat, sessionFileSafe, DEFAULT_SESSION, timeoutSentence } from './homer.js';
 import { runLinear } from './run.js';
 import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './triggers.js';
 import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
@@ -673,7 +673,7 @@ function homerRoute(req, res, url, { rootDir, homer = {}, env = process.env }) {
         // synchronously is a refusal at the deadline, not an unhandled throw)
         const call = async () => pipeline({ rootDir, question: input.question, deps, kind: input.kind ?? 'pipeline', run: input.run ?? null });
         const out = await withDeadline(call(), pipelineMs(env), () => ({
-          errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: '等了 10 分钟没有回答；这句话太长，可以拆小一点', detail: `等了 10 分钟没有回答；这句话太长，可以拆小一点（server limit ${Math.round(pipelineMs(env) / 1000)} s）` } })],
+          errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: timeoutSentence(pipelineMs(env)), detail: `${timeoutSentence(pipelineMs(env))}（server limit ${Math.round(pipelineMs(env) / 1000)} s）` } })],
         }));
         const took = Date.now() - startedAt;
         if (out?.errors && !out.yaml) {
@@ -710,7 +710,7 @@ function homerRoute(req, res, url, { rootDir, homer = {}, env = process.env }) {
         if (wantsFlow(input.question)) {
           const call = async () => pipeline({ rootDir, question: input.question, deps, kind: 'question' });
           const made = await withDeadline(call(), pipelineMs(env), () => ({
-            errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: '等了 10 分钟没有回答；这句话太长，可以拆小一点', detail: `等了 10 分钟没有回答；这句话太长，可以拆小一点（server limit ${Math.round(pipelineMs(env) / 1000)} s）` } })],
+            errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: timeoutSentence(pipelineMs(env)), detail: `${timeoutSentence(pipelineMs(env))}（server limit ${Math.round(pipelineMs(env) / 1000)} s）` } })],
           }));
           // the chat's conversation keeps the question (no answer row: the client renders
           // the flow itself; a page reload re-runs the routing from this row's `via`)
