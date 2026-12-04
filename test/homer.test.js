@@ -8,6 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe, PAGES, pageAnchors, extractFlowYaml, examplePurpose, flowComment, pipelinePrompt } from '../src/homer.js';
+import { parseScriptCommand } from '../src/plain.js';
 import { parseYaml } from '../src/yamlish.js';
 import { validateFlow } from '../src/validate.js';
 
@@ -326,4 +327,97 @@ test('#58 the pipeline prompt\'s skeleton, filled in, passes the same validator;
   assert.ok(validateFlow(parseYaml(bad, 'b'), { file: 'b', projectDir: root }).some((e) => e.code === 'E_UNKNOWN_REF'), 'a made-up block is refused');
   // every block named in the skeleton is one this checkout has
   for (const b of skeletonOf(prompt).matchAll(/block:([\w-]+@\d+)/g)) assert.ok(fs.existsSync(path.join(root, 'blocks', b[1].split('@')[0], `v${b[1].split('@')[1]}.yaml`)), `the skeleton's block ${b[1]} exists`);
+});
+
+// ---- AG-3 UI (#58, 员工一号 1d91e9ce): the page shows all three outcomes, statically ----
+test('#58 the canvas page has the pipeline box: question, status, errors, YAML, copy and download', () => {
+  const html = fs.readFileSync(path.join(REPO, 'ui', 'index.html'), 'utf8');
+  for (const id of ['homer-pipeline', 'pipeline-form', 'pipeline-question', 'pipeline-send', 'pipeline-status', 'pipeline-errors', 'pipeline-yaml', 'pipeline-copy', 'pipeline-download']) {
+    assert.ok(html.includes(`id="${id}"`), `ui/index.html has #${id}`);
+  }
+  const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
+  assert.match(js, /生成中… 已用/, 'the button shows the seconds used');
+  assert.match(js, /说得更短、更具体一些/, 'a refusal carries the suggestion the server asks for');
+  assert.match(js, /fetch\('\/homer\/pipeline'/, 'it calls the route this module owns');
+  assert.equal(/flows\/.*writeFile|\/api\/save/.test(js), false, 'the page never writes a flow file');
+});
+
+// ---- 员工一号 1d91e9ce / 5fb9323e: a backend that never settles is bounded too ---------
+test('#58 a /homer/pipeline backend that never settles, or throws, is answered at the route\'s own backstop', async () => {
+  const { root } = project();
+  for (const pipeline of [() => new Promise(() => {}), () => { throw new Error('boom'); }]) {
+    const { s, port } = await serve(root, { server: { homer: { pipeline }, env: { ...process.env, HOMER_HTTP_MS: '500' } } });
+    try {
+      const t0 = Date.now();
+      const r = await post(port, '/homer/pipeline', { question: 'x' });
+      assert.equal(r.status, 502);
+      assert.equal(r.body.errors[0].code, 'E_HOMER_UNAVAILABLE');
+      assert.match(r.body.errors[0].fix.detail, /the server's own limit/);
+      assert.ok(Date.now() - t0 < 5000);
+    } finally {
+      s.close();
+    }
+  }
+});
+
+// ---- 员工一号 74e4fea2: the shell rule, word for word, and the prompt's wrong example -----
+test('#58 the pipeline prompt shows what a script command may not be, and the validator agrees', () => {
+  const prompt = pipelinePrompt(REPO, { version: 'v', context: 'c', question: 'q' });
+  const wrong = prompt.split('\n').find((l) => l.includes('wrong:') && l.includes('`run: node -e "'));
+  assert.ok(wrong, 'the prompt names the quoted command as wrong');
+  const why = wrong.split('`').pop() ?? '';
+  assert.match(why, /refuses?/i, 'and says why');
+  // A flow's script command is one YAML line; src/plain.js refuses shell metacharacters,
+  // sh/bash, and (since 74e4fea2) inline code — the prompt's wrong example is a real
+  // refusal now, not only advice.
+  const run = parseYaml('version: 1\nnodes:\n  - id: s\n    type: script\n    run: node $PROJECT/scripts/x.mjs\n', 'x').nodes[0].run;
+  assert.equal(run, 'node $PROJECT/scripts/x.mjs');
+  assert.equal(parseScriptCommand(run).problems.length, 0, 'the right example is accepted');
+  const piped = parseYaml('version: 1\nnodes:\n  - id: s\n    type: script\n    run: node a.mjs | tee out.json\n', 'x').nodes[0].run;
+  assert.ok(parseScriptCommand(piped).problems.length > 0, 'a pipe into the command is refused');
+  assert.ok(parseScriptCommand('sh -c "node a.mjs"').problems.length > 0, 'a shell wrapper is refused');
+  assert.ok(parseScriptCommand('node -e "console.log(1)"').problems.length > 0, 'the prompt\'s wrong example is refused (inline code)');
+  assert.deepEqual(parseScriptCommand('node $PROJECT/scripts/x.mjs').problems, [], 'the right example passes');
+  // and a flow with the prompt's wrong command fails at the flow level for a reason the person can read
+  const flowBad = parseYaml('id: q\nversion: 1\nentry: s\nnodes:\n  - id: s\n    type: script\n    run: node -e "console.log(1)" > out.json\n', 'q');
+  const errs = validateFlow(flowBad, { file: 'q', projectDir: REPO });
+  assert.ok(errs.some((e) => e.fix?.field === 'run'), 'the quoted command with a redirect is refused by the flow validator');
+  // the wrong example is not in the skeleton (a model may copy the skeleton verbatim)
+  const skel = /```yaml\n([\s\S]*?)```/.exec(prompt)[1];
+  assert.equal(skel.includes('-e'), false, 'the skeleton has no quoted command');
+});
+
+// ---- 员工一号's review of #102: the inline-code rule is node/python's, not every program's --
+test('#58 the inline-code refusal stays inside node and python (docker run -e, find -exec pass)', () => {
+  for (const bad of ['node -e "console.log(1)"', 'node --eval 1', 'node -c x', 'python -c "print(1)"', 'python3 --eval 2']) {
+    assert.ok(parseScriptCommand(bad).problems.some((p) => /inline code/.test(p.action)), bad);
+  }
+  for (const ok of ['node --check a.mjs', 'node -v', 'docker run -e FOO=1 alpine', 'find . -name x -type f', 'node $PROJECT/scripts/x.mjs']) {
+    assert.deepEqual(parseScriptCommand(ok).problems, [], ok);
+  }
+});
+
+test('#58 the page gives up before the server: 95 s vs the route 110 s backstop', () => {
+  const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
+  const line = js.split('\n').find((l) => l.startsWith('const PIPELINE_GIVE_UP_MS'));
+  assert.ok(line, 'the page has its own give-up time');
+  const serveSrc = fs.readFileSync(path.join(REPO, 'src', 'serve.js'), 'utf8');
+  const m = serveSrc.split('\n').find((l) => l.startsWith('const pipelineMs'));
+  assert.ok(m, 'the route has its own backstop');
+  const num = (t) => {
+    const digits = [];
+    for (let i = t.length - 1; i >= 0; i--) {
+      const c = t[i];
+      if (/[0-9_]/.test(c)) digits.unshift(c);
+      else if (digits.length) break;
+    }
+    return Number(digits.join('').replace(/_/g, ''));
+  };
+  const page = num(line);
+  const serve = num(m);
+  assert.equal(page, 95000, 'the page stops at 95 s');
+  assert.equal(serve, 110000, 'the route answers at 110 s');
+  assert.ok(page < serve, 'the server answers before the page gives up');
+  assert.ok(js.includes('abort.abort()'), 'the fetch is aborted, not left running');
+  assert.ok(js.includes('if (gaveUp()) return'), 'a late answer is ignored');
 });

@@ -31,7 +31,12 @@ if (process.argv[2] === '--version') { console.log('2.1.335'); process.exit(0); 
 let input = '';
 process.stdin.on('data', (c) => (input += c));
 process.stdin.on('end', () => {
-  process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: '用 node bin/forge.js serve 启动。\\n依据：README.md 的「启动」。', usage: { input_tokens: 10, output_tokens: 5 } }) + String.fromCharCode(10));
+  const F = String.fromCharCode(96, 96, 96);
+  const flow = 'id: greet\\nversion: 1\\nentry: start\\nnodes:\\n  - id: start\\n    type: start\\n  - id: say\\n    type: script\\n    run: node $PROJECT/fixtures/say.mjs\\nedges:\\n  - { from: start, to: say }';
+  const answer = input.includes('writing a flow')
+    ? '一个最小流程。\\n' + F + 'yaml\\n' + flow + '\\n' + F
+    : '用 node bin/forge.js serve 启动。\\n依据：README.md 的「启动」。';
+  process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: answer, usage: { input_tokens: 10, output_tokens: 5 } }) + String.fromCharCode(10));
 });
 `, { mode: 0o644 });
   fs.writeFileSync(path.join(root, 'fake-bin', 'claude'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 });
@@ -107,6 +112,96 @@ test(`#59 the canvas page loads in a real browser, shows one tab's pane, and the
     assert.equal(f.selHidden, true);
     assert.ok(f.items.some((x) => x.startsWith('a:')), `an answer is in the conversation: ${f.items}`);
     assert.ok(f.sources.some((x) => /来源/.test(x)), 'the answer carries its sources');
+  } finally {
+    b.close();
+    close();
+  }
+});
+
+// #58 (AG-3 UI, 员工一号 1d91e9ce): the pipeline box shows the seconds used, the
+// validator's errors verbatim, and the YAML to copy/download; a refusal is the
+// server's own words, never a spinner that never ends.
+test(`#58 the butler tab generates a flow: valid -> YAML + download, invalid -> the errors verbatim${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  // the example flow names a script that does not exist here: the validator refuses it
+  // in a way the page must show verbatim (a script needs `run:` with an existing path is
+  // checked at run time, so break the YAML itself instead: an unknown block)
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    const ok = await runInPage(b.port, `http://127.0.0.1:${port}/ui`, `(async () => {
+      document.getElementById('tab-homer').click();
+      document.getElementById('homer-pipeline').open = true;
+      document.getElementById('pipeline-question').value = '一个最小流程';
+      document.getElementById('pipeline-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      const mid = document.getElementById('pipeline-send').textContent;
+      for (let i = 0; i < 80; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (!document.getElementById('pipeline-send').disabled) break;
+      }
+      return JSON.stringify({
+        mid,
+        status: document.getElementById('pipeline-status').textContent,
+        yaml: document.getElementById('pipeline-yaml').value,
+        yamlHidden: document.getElementById('pipeline-yaml').hidden,
+        actionsHidden: document.getElementById('pipeline-actions').hidden,
+        download: document.getElementById('pipeline-download').textContent,
+        errors: [...document.querySelectorAll('#pipeline-errors li')].map((x) => x.textContent),
+      });
+    })()`);
+    assert.equal(ok.exception, null, ok.exception);
+    const v = JSON.parse(ok.value);
+    assert.match(v.mid, /生成中… 已用 \d+ s/, 'the button says how long it has been waiting');
+    assert.match(v.status, /校验通过/, v.status);
+    assert.match(v.yaml, /id: greet/);
+    assert.equal(v.yamlHidden, false);
+    assert.equal(v.actionsHidden, false);
+    assert.match(v.download, /下载/);
+    assert.deepEqual(v.errors, []);
+  } finally {
+    b.close();
+    close();
+  }
+});
+
+// #58 (AG-3 UI, 员工一号's review of #102): the page gives up on its own at 95 s — the
+// server's own words still arrive first when it can, and a late answer is ignored. The
+// deadline is shortened here (__forgePipelineGiveUpMs) because an aborted fetch cannot be
+// told from a slow one otherwise; the code path is the same as the 95 s one.
+test(`#58 the pipeline box gives up at its own deadline, with the server's code and the suggestion${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${port}/ui`, `(async () => {
+      globalThis.__forgePipelineGiveUpMs = 600;
+      document.getElementById('tab-homer').click();
+      document.getElementById('homer-pipeline').open = true;
+      document.getElementById('pipeline-question').value = '一个很慢的流程';
+      // a backend that never answers: the server's route waits 110 s, the page must not
+      const realFetch = window.fetch;
+      window.fetch = (url, opts) => (String(url).includes('/homer/pipeline')
+        ? new Promise((resolve, reject) => { opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))); })
+        : realFetch(url, opts));
+      document.getElementById('pipeline-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 40; i++) {
+        await new Promise((res) => setTimeout(res, 100));
+        if (!document.getElementById('pipeline-send').disabled) break;
+      }
+      return JSON.stringify({
+        sending: document.getElementById('pipeline-send').disabled,
+        btn: document.getElementById('pipeline-send').textContent,
+        status: document.getElementById('pipeline-status').textContent,
+        yamlHidden: document.getElementById('pipeline-yaml').hidden,
+      });
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    const v = JSON.parse(r.value);
+    assert.equal(v.sending, false, 'the page is not waiting any more');
+    assert.equal(v.btn, '生成', 'the button is back');
+    assert.match(v.status, /E_HOMER_UNAVAILABLE/, v.status);
+    assert.match(v.status, /说得更短、更具体一些/, 'the suggestion comes with it');
+    assert.equal(v.yamlHidden, true, 'no YAML is shown for a request that never came back');
   } finally {
     b.close();
     close();

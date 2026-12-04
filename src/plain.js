@@ -50,6 +50,18 @@ export function parseScriptCommand(run) {
       if (a.includes(meta)) problems.push({ action: 'the command is not run through a shell: quotes, pipes, redirects, globs and `$(…)` are refused; pass arguments as plain words', field: 'run' });
     }
   }
+  // Inline code is not a script (员工一号 74e4fea2, approved): a program's own `-e`/
+  // `--eval`/`-c` would be a small script hidden in the flow, which the pipeline
+  // prompt tells the model not to write. Plain flags like `-v` or `--check` are fine.
+  // Only node and python take `-e` / `--eval` / `-c` as code; for other programs
+  // `-e` is an ordinary flag (docker run -e FOO=1), and `find … -exec` is a flag too.
+  const inlineNames = ['node', 'python', 'python3'];
+  if (inlineNames.includes(path.basename(argv[0]))) {
+    const INLINE = /^(?:-[a-zA-Z]*[ec]|--eval(?:=.*)?|--command(?:=.*)?)$/;
+    for (const a of argv.slice(1)) {
+      if (INLINE.test(a)) problems.push({ action: `inline code is not a script: write a file under the project and name it (\`run: ${path.basename(argv[0])} $PROJECT/scripts/x.mjs\`); -e / --eval / -c are refused`, field: 'run' });
+    }
+  }
   for (const bad of ['bash', 'sh', 'zsh', 'dash', 'cmd', 'powershell', 'pwsh']) {
     if (path.basename(argv[0]) === bad) problems.push({ action: `scripts run a command directly, not through ${bad}; name the program itself`, field: 'run' });
   }
