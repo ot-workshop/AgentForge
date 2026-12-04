@@ -563,10 +563,10 @@ function methodNotAllowed(res, allow) {
 //                         the generation box, or "question" — the chat's /homer/ask body
 //                         with a flow-maker instruction added — so the chat can answer a
 //                         "build me a flow" question with the same result
-// The model runs with a 90 s cap; unavailable is a stated failure, never an answer.
+// The model runs with a 10 min cap (#62); unavailable is a stated failure, never an answer.
 const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
 
-// 90 s is the model call's own limit; this is the route's backstop (HOMER_HTTP_MS, tests).
+// 10 min is the model call's own limit; this is the route's backstop (HOMER_HTTP_MS, tests).
 // 员工一号 2026-12-04: the page gives up at 95 s (ui/canvas.js), so the server's own
 // backstop only needs to be a little later: it answers before the page's deadline.
 // A flow request in the chat: an imperative that names a flow ("建/做/生成/写…一条流程")
@@ -614,7 +614,7 @@ export function wantsFlow(question) {
     || /^(建|创建|新建|做|生成|写|搭|弄|搞)/.test(q.trim());
 }
 
-const pipelineMs = (env) => (Number(env?.HOMER_HTTP_MS) > 0 ? Number(env.HOMER_HTTP_MS) : 110_000);
+const pipelineMs = (env) => (Number(env?.HOMER_HTTP_MS) > 0 ? Number(env.HOMER_HTTP_MS) : 10 * 60_000 + 10_000);
 function withDeadline(promise, ms, onLate) {
   return new Promise((resolve) => {
     const t = setTimeout(() => resolve(onLate()), ms);
@@ -673,7 +673,7 @@ function homerRoute(req, res, url, { rootDir, homer = {}, env = process.env }) {
         // synchronously is a refusal at the deadline, not an unhandled throw)
         const call = async () => pipeline({ rootDir, question: input.question, deps, kind: input.kind ?? 'pipeline', run: input.run ?? null });
         const out = await withDeadline(call(), pipelineMs(env), () => ({
-          errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: 'retry, or ask a shorter question', detail: `no answer within ${Math.round(pipelineMs(env) / 1000)} s (the server's own limit)` } })],
+          errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: '等了 10 分钟没有回答；这句话太长，可以拆小一点', detail: `等了 10 分钟没有回答；这句话太长，可以拆小一点（server limit ${Math.round(pipelineMs(env) / 1000)} s）` } })],
         }));
         const took = Date.now() - startedAt;
         if (out?.errors && !out.yaml) {
@@ -710,7 +710,7 @@ function homerRoute(req, res, url, { rootDir, homer = {}, env = process.env }) {
         if (wantsFlow(input.question)) {
           const call = async () => pipeline({ rootDir, question: input.question, deps, kind: 'question' });
           const made = await withDeadline(call(), pipelineMs(env), () => ({
-            errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: 'retry, or ask a shorter question', detail: `no answer within ${Math.round(pipelineMs(env) / 1000)} s (the server's own limit)` } })],
+            errors: [structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: '等了 10 分钟没有回答；这句话太长，可以拆小一点', detail: `等了 10 分钟没有回答；这句话太长，可以拆小一点（server limit ${Math.round(pipelineMs(env) / 1000)} s）` } })],
           }));
           // the chat's conversation keeps the question (no answer row: the client renders
           // the flow itself; a page reload re-runs the routing from this row's `via`)

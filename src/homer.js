@@ -25,7 +25,10 @@ export const HOMER_CONTEXT_DOC = 'prompts/homer-context.md';
 export const HOMER_PIPELINE_PROMPT = 'prompts/homer-pipeline.md';
 export const DEFAULT_SESSION = 'default';
 export const MAX_SESSION = 60;
-const TIMEOUT_MS = 90_000;
+// #流水线:#62 (shangxinha eb3071b3, 「慢就慢一点」): the model call's own limit is ten
+// minutes, not 90 s — a long question may take minutes, and the answer is worth waiting
+// for. The page gives up just before this (ui/canvas.js) so it shows the server's words.
+const TIMEOUT_MS = 10 * 60_000;
 
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 
@@ -341,7 +344,7 @@ export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS
       // the whole session (detached): the runtime and anything it started
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* not a leader, or already gone */ }
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
-      done({ errors: [unavailableFor(errorPath)('retry, or ask a shorter question', `no answer within ${Math.round(timeoutMs / 1000)} s`)] });
+      done({ errors: [unavailableFor(errorPath)('等了 10 分钟没有回答；这句话太长，可以拆小一点', `no answer within ${Math.round(timeoutMs / 1000)} s`)] });
     }, timeoutMs);
     child.on('error', (e) => done({ errors: [unavailableFor(errorPath)('install the runtime or set HOMER_BIN', `${bin} could not start: ${e.code ?? e.message}`)] }));
     child.stdout?.on('data', (c) => (stdout += c));
