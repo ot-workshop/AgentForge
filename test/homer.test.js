@@ -327,3 +327,16 @@ test('#58 the pipeline prompt\'s skeleton, filled in, passes the same validator;
   // every block named in the skeleton is one this checkout has
   for (const b of skeletonOf(prompt).matchAll(/block:([\w-]+@\d+)/g)) assert.ok(fs.existsSync(path.join(root, 'blocks', b[1].split('@')[0], `v${b[1].split('@')[1]}.yaml`)), `the skeleton's block ${b[1]} exists`);
 });
+
+// ---- AG-3 UI (#58, 员工一号 1d91e9ce): the page shows all three outcomes, statically ----
+test('#58 the canvas page has the pipeline box: question, status, errors, YAML, copy and download', () => {
+  const html = fs.readFileSync(path.join(REPO, 'ui', 'index.html'), 'utf8');
+  for (const id of ['homer-pipeline', 'pipeline-form', 'pipeline-question', 'pipeline-send', 'pipeline-status', 'pipeline-errors', 'pipeline-yaml', 'pipeline-copy', 'pipeline-download']) {
+    assert.ok(html.includes(`id="${id}"`), `ui/index.html has #${id}`);
+  }
+  const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
+  assert.match(js, /生成中… 已用/, 'the button shows the seconds used');
+  assert.match(js, /说得更短、更具体一些/, 'a refusal carries the suggestion the server asks for');
+  assert.match(js, /fetch\('\/homer\/pipeline'/, 'it calls the route this module owns');
+  assert.equal(/flows\/.*writeFile|\/api\/save/.test(js), false, 'the page never writes a flow file');
+});

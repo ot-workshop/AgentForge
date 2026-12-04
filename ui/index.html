@@ -59,6 +59,22 @@
         <textarea id="homer-question" rows="3" placeholder="问管家：这个流水线怎么跑、为什么这么设计…"></textarea>
         <button id="homer-send" type="submit">问</button>
       </form>
+      <!-- #58 (AG-3): a flow from a conversation — the butler writes the YAML, the same
+           validator judges it, and the page only shows it: nothing is written to flows/. -->
+      <details id="homer-pipeline">
+        <summary>生成流水线（说一句要什么，管家写 YAML、当场校验）</summary>
+        <form id="pipeline-form">
+          <textarea id="pipeline-question" rows="2" placeholder="例如：去 Hacker News 抓前 10 条标题和链接，写一句总结，存成 markdown"></textarea>
+          <button id="pipeline-send" type="submit">生成</button>
+        </form>
+        <p id="pipeline-status" class="hint" hidden></p>
+        <ul id="pipeline-errors" hidden></ul>
+        <textarea id="pipeline-yaml" rows="12" spellcheck="false" hidden></textarea>
+        <div id="pipeline-actions" hidden>
+          <button id="pipeline-copy" type="button">复制 YAML</button>
+          <button id="pipeline-download" type="button">下载 flow.yaml</button>
+        </div>
+      </details>
     </div>
   </aside>
 </main>

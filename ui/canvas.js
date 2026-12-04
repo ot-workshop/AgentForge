@@ -40,6 +40,7 @@ const state = {
   tab: 'selection',
   panelCollapsed: false,
   homer: { session: null, entries: [], sending: false, since: null, error: null },
+  pipeline: { sending: false, startedAt: null, status: null, errors: [], yaml: null, suggested: false },
   // #32 step 3: the flow file and the run-panel values (a run's values, not the
   // flow's defaults); `save-path` is the project-relative path the page will run.
   flowFile: null,
@@ -511,7 +512,7 @@ function renderTabs() {
     const wrap = el('flow-wrap');
     if (wrap) wrap.hidden = false;
   }
-  if (state.tab === 'homer' && !state.panelCollapsed) renderHomer();
+  if (state.tab === 'homer' && !state.panelCollapsed) { renderHomer(); wirePipeline(); renderPipeline(); }
 }
 
 function homerEl(tag, cls, text) {
@@ -604,6 +605,129 @@ async function homerAsk() {
     else if (last?.kind === 'error') state.homer.error = j?.errors?.[0] ?? { code: last.code ?? 'E_HOMER_UNAVAILABLE', fix: { action: '上次提问失败' } };
   }
   renderHomer();
+}
+
+// AG-3 (#58, 员工一号 1d91e9ce): a flow from a sentence. The page shows the seconds
+// used while waiting, the server's own refusal (with what to do) when it comes, the
+// validator's errors verbatim, and the YAML to copy or download. It never writes to
+// the project: the file is the person's to save.
+const PIPELINE_SUGGEST = '说得更短、更具体一些：要什么输入、几步、最后产出什么（例如「先由 agent 分析站点，再用脚本抓取，最后 agent 写一份摘要」）。';
+
+function wirePipeline() {
+  const form = el('pipeline-form');
+  if (!form || form.dataset.wired) return;
+  form.dataset.wired = '1';
+  form.addEventListener('submit', (ev) => { ev.preventDefault(); pipelineGenerate(); });
+  el('pipeline-copy')?.addEventListener('click', () => pipelineCopy());
+  el('pipeline-download')?.addEventListener('click', () => pipelineDownload());
+}
+
+async function pipelineGenerate() {
+  const st = state.pipeline;
+  if (st.sending) return;
+  const box = el('pipeline-question');
+  const text = String(box?.value ?? '').trim();
+  if (!text) return;
+  st.sending = true;
+  st.startedAt = Date.now();
+  st.status = { kind: 'working' };
+  st.errors = [];
+  st.yaml = null;
+  renderPipeline();
+  const tick = setInterval(() => renderPipeline(), 1000);
+  let r = null;
+  try {
+    r = await fetch('/homer/pipeline', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(state.homer.session ? { session: state.homer.session } : {}) }) });
+    const j = await r.json().catch(() => null);
+    const seconds = ((Date.now() - st.startedAt) / 1000).toFixed(1);
+    if (!j) {
+      st.status = { kind: 'error', code: 'E_HOMER_UNAVAILABLE', action: '没有收到回答', detail: '网络或服务不可用', suggest: true, seconds };
+    } else if (j.errors?.length && !j.yaml) {
+      const e = j.errors[0];
+      st.status = { kind: 'error', code: e.code, action: e.fix?.action ?? '', detail: e.fix?.detail ?? '', suggest: e.code === 'E_HOMER_UNAVAILABLE', seconds };
+    } else {
+      st.yaml = j.yaml ?? null;
+      st.errors = j.errors ?? [];
+      st.status = { kind: st.errors.length ? 'invalid' : 'valid', seconds };
+    }
+  } catch {
+    st.status = { kind: 'error', code: 'E_HOMER_UNAVAILABLE', action: '没有收到回答', detail: '网络或服务不可用', suggest: true, seconds: ((Date.now() - st.startedAt) / 1000).toFixed(1) };
+  } finally {
+    clearInterval(tick);
+    st.sending = false;
+    renderPipeline();
+  }
+}
+
+function pipelineCopy() {
+  const t = el('pipeline-yaml');
+  const text = String(t?.value ?? '');
+  if (!text) return;
+  const done = () => { const b = el('pipeline-copy'); if (b) { b.textContent = '已复制'; setTimeout(() => (b.textContent = '复制 YAML'), 1200); } };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(t, done));
+  else fallbackCopy(t, done);
+}
+
+function fallbackCopy(t, done) {
+  t.hidden = false;
+  t.focus();
+  t.select();
+  const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+  if (ok) done();
+}
+
+function pipelineDownload() {
+  const text = String(el('pipeline-yaml')?.value ?? '');
+  if (!text) return;
+  // a suggested file name from the flow's own id; the person still chooses where it goes
+  const id = /^id:\s*([\w.-]+)/m.exec(text)?.[1] ?? 'flow';
+  const blob = new Blob([text.endsWith('\n') ? text : `${text}\n`], { type: 'text/yaml' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${id}.yaml`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function renderPipeline() {
+  const st = state.pipeline;
+  const btn = el('pipeline-send');
+  if (btn) {
+    btn.disabled = st.sending;
+    btn.textContent = st.sending ? `生成中… 已用 ${Math.max(0, Math.floor((Date.now() - (st.startedAt ?? Date.now())) / 1000))} s` : '生成';
+  }
+  const status = el('pipeline-status');
+  if (status) {
+    const s = st.status;
+    const parts = [];
+    if (s?.kind === 'working') parts.push('管家正在写 YAML 并校验，通常 30 秒到 90 秒；超过 90 秒会由服务这边报超时。');
+    else if (s?.kind === 'valid') parts.push(`生成并校验通过（${s.seconds} s）。下面是 YAML，可复制或下载；页面不会写入 flows/。`);
+    else if (s?.kind === 'invalid') parts.push(`生成了 YAML，但校验没通过（${s.seconds} s）。错误原样列出，YAML 仍可复制修改。`);
+    else if (s?.kind === 'error') {
+      parts.push(`${s.code}：${s.action}${s.detail ? `（${s.detail}）` : ''}${s.seconds ? ` — 等了 ${s.seconds} s` : ''}`);
+      if (s.suggest) parts.push(PIPELINE_SUGGEST);
+    }
+    status.hidden = !parts.length;
+    status.textContent = parts.join(' ');
+  }
+  const errs = el('pipeline-errors');
+  if (errs) {
+    errs.replaceChildren();
+    errs.hidden = !st.errors.length;
+    for (const e of st.errors) {
+      const li = homerEl('li', 'err', `${e.code} ${e.path ?? ''}${e.fix?.action ? ` — ${e.fix.action}` : ''}${e.fix?.field ? `（${e.fix.field}）` : ''}`);
+      errs.append(li);
+    }
+  }
+  const y = el('pipeline-yaml');
+  if (y) {
+    y.hidden = !st.yaml;
+    if (st.yaml && y.value !== st.yaml) y.value = st.yaml;
+  }
+  const actions = el('pipeline-actions');
+  if (actions) actions.hidden = !st.yaml;
 }
 
 function renderHomer() {
