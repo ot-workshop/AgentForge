@@ -72,6 +72,15 @@ test('#29 schema: a script command never goes through a shell; a judge rule is l
   for (const bad of ['bash -c "x"', 'x | y', 'x > f', 'x && y', 'x $(id)', 'x `id`', 'x *']) {
     assert.ok(parseScriptCommand(bad).problems.length, bad);
   }
+  // #58 (员工一号 74e4fea2): inline code is not a script — -e / --eval / -c are refused
+  // when they are an argument, so a model's `node -e "…"` cannot slip in as a script
+  for (const bad of ['node -e "console.log(1)"', 'node --eval 1', 'node -c x', 'python3 -c print(1)']) {
+    assert.ok(parseScriptCommand(bad).problems.length, bad);
+    assert.match(parseScriptCommand(bad).problems[0].action, /inline code/);
+  }
+  for (const ok of ['node -v', 'node --check a.mjs', 'node $PROJECT/scripts/x.mjs', 'cat -n $NODE_DIR/a.txt']) {
+    assert.deepEqual(parseScriptCommand(ok).problems, [], ok);
+  }
   assert.deepEqual(checkJudgeTest({ from: 'a.items', count: { gte: 3 } }), []);
   assert.ok(checkJudgeTest({ from: 'a.items' }).length, 'a judge needs a check');
   assert.ok(checkJudgeTest({ from: 'a.items', count: {} }).length, 'an empty range is not a rule');

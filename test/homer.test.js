@@ -367,16 +367,17 @@ test('#58 the pipeline prompt shows what a script command may not be, and the va
   assert.ok(wrong, 'the prompt names the quoted command as wrong');
   const why = wrong.split('`').pop() ?? '';
   assert.match(why, /refuses?/i, 'and says why');
-  // A flow's script command is one YAML line; the validator's no-shell rule is whatever
-  // src/plain.js enforces (today: shell metacharacters and naming sh/bash — a quoted
-  // argument such as `-e "…"` passes, which is why the prompt names it as wrong anyway:
-  // inline code is not a script). The test checks the rule the prompt leans on holds.
+  // A flow's script command is one YAML line; src/plain.js refuses shell metacharacters,
+  // sh/bash, and (since 74e4fea2) inline code — the prompt's wrong example is a real
+  // refusal now, not only advice.
   const run = parseYaml('version: 1\nnodes:\n  - id: s\n    type: script\n    run: node $PROJECT/scripts/x.mjs\n', 'x').nodes[0].run;
   assert.equal(run, 'node $PROJECT/scripts/x.mjs');
   assert.equal(parseScriptCommand(run).problems.length, 0, 'the right example is accepted');
   const piped = parseYaml('version: 1\nnodes:\n  - id: s\n    type: script\n    run: node a.mjs | tee out.json\n', 'x').nodes[0].run;
   assert.ok(parseScriptCommand(piped).problems.length > 0, 'a pipe into the command is refused');
   assert.ok(parseScriptCommand('sh -c "node a.mjs"').problems.length > 0, 'a shell wrapper is refused');
+  assert.ok(parseScriptCommand('node -e "console.log(1)"').problems.length > 0, 'the prompt\'s wrong example is refused (inline code)');
+  assert.deepEqual(parseScriptCommand('node $PROJECT/scripts/x.mjs').problems, [], 'the right example passes');
   // and a flow with the prompt's wrong command fails at the flow level for a reason the person can read
   const flowBad = parseYaml('id: q\nversion: 1\nentry: s\nnodes:\n  - id: s\n    type: script\n    run: node -e "console.log(1)" > out.json\n', 'q');
   const errs = validateFlow(flowBad, { file: 'q', projectDir: REPO });
