@@ -585,7 +585,7 @@ test('#61 chat questions that ask for a flow are recognised; ordinary questions 
   // 员工三号 (reviewing 员工一号's catch-all): a 询问 inside the request describes what the
   // flow should DO, and "帮我建一个流程给我看看" is a request — so the filter looks at where
   // the 询问 word sits, not whether one exists
-  for (const q of ['帮我建一个流程给我看看', '给我建一个怎么抓新闻的流程', '帮我设计一条流水线，说明一下它为什么这么设计', '帮我搞一个两步流水线好吗', '写一个流程，顺便说说它怎么跑']) assert.equal(wantsFlow(q), true, q);
+  for (const q of ['帮我建一个流程给我看看', '给我建一个怎么抓新闻的流程', '帮我设计一条流水线，说明一下它为什么这么设计', '帮我搞一个两步流水线好吗', '写一个流程，顺便说说它怎么跑', '能不能帮我建一条打印 hi 的流程', '可不可以写一条流程']) assert.equal(wantsFlow(q), true, q);
   // a missed guess only points at the box; a wrong guess would turn an answer into a generation
 });
 

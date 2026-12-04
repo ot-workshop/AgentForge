@@ -576,8 +576,10 @@ const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
 export function wantsFlow(question) {
   const q = String(question ?? '');
   if (!/(流程|流水线)/.test(q)) return false;
-  // opening with a question word asks, whatever verb follows ("为什么生成的流程超时")
-  if (/^\s*(为什么|怎么|如何|是否|哪些|什么|能不能|可不可以)/.test(q)) return false;
+  // opening with a question word asks, whatever verb follows ("为什么生成的流程超时") —
+  // except 能不能/可不可以, which also open a request ("能不能帮我建一条…的流程"); those are
+  // judged below like the other 询问 words.
+  if (/^\s*(为什么|怎么|如何|是否|哪些|什么)/.test(q)) return false;
   // a question about a flow is not a request for one ("为什么生成的流程超时",
   // "生成的流程为什么超时", "清单里有哪些流程"). The 询问 word is judged by where it sits:
   // at or before the verb, or closing its clause — a question; inside what the person
