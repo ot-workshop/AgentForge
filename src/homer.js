@@ -16,11 +16,13 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { parseYaml } from './yamlish.js';
 import { structuredError } from './errors.js';
 import { scanBlocks } from './canvas-api.js';
+import { validateFlow } from './validate.js';
 import { usageOf } from './runtime/design.js';
 
 export const HOMER_SPEC = 'agents/homer.yaml';
 export const HOMER_PROMPT = 'prompts/homer.md';
 export const HOMER_CONTEXT_DOC = 'prompts/homer-context.md';
+export const HOMER_PIPELINE_PROMPT = 'prompts/homer-pipeline.md';
 export const DEFAULT_SESSION = 'default';
 export const MAX_SESSION = 60;
 const TIMEOUT_MS = 90_000;
@@ -241,8 +243,8 @@ export function homerContext(rootDir, deps = {}) {
 // The answer should take seconds, not minutes: the prompt asks for a short answer and
 // the process runs in its own session so a timeout can end it together with anything
 // it started.
-export function homerPrompt(rootDir, { version = null, context = null, question = '' } = {}) {
-  const tpl = read(path.join(rootDir, HOMER_PROMPT));
+export function homerPrompt(rootDir, { version = null, context = null, question = '', template = HOMER_PROMPT } = {}) {
+  const tpl = read(path.join(rootDir, template));
   if (tpl === null) return null;
   return tpl
     .replace(/\$VERSION\b/g, version ?? '(unknown)')
@@ -289,30 +291,32 @@ export function sourcesOf(rootDir, { docs = null, answer = '', runId = null } = 
   return out;
 }
 
-function unavailable(action, detail) {
-  return structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: 'POST /homer/ask', ids: [], fix: { action, detail: String(detail ?? '').slice(-600) } });
+function unavailable(action, detail, errorPath = 'POST /homer/ask') {
+  return structuredError({ code: 'E_HOMER_UNAVAILABLE', severity: 'block', locatable: false, path: errorPath, ids: [], fix: { action, detail: String(detail ?? '').slice(-600) } });
 }
 
 // One question, one answer. Synchronous: the caller waits up to `timeoutMs`; past it
 // the answer is a failure with the reason, never a made-up reply and never a
 // background job.
-export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {} } = {}) {
+const unavailableFor = (errorPath) => (action, detail) => unavailable(action, detail, errorPath);
+
+export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {}, template = HOMER_PROMPT, errorPath = 'POST /homer/ask' } = {}) {
   return new Promise((resolve) => {
     if (typeof question !== 'string' || !question.trim()) {
-      resolve({ errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /homer/ask', ids: [], fix: { action: 'body is {"question": "<text>", "run": "<run id, optional>"}' } })] });
+      resolve({ errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: errorPath, ids: [], fix: { action: 'body is {"question": "<text>", "run": "<run id, optional>"}' } })] });
       return;
     }
     const digest = run ? runDigest(rootDir, run, deps) : null;
     if (run && !digest) {
-      resolve({ errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /homer/ask run', ids: [], fix: { action: 'the run id does not name a run in this project', run } })] });
+      resolve({ errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: `${errorPath} run`, ids: [], fix: { action: 'the run id does not name a run in this project', run } })] });
       return;
     }
     const version = deps.deployVersion ? deps.deployVersion(rootDir) : null;
     const contextText = homerContextDoc(rootDir).trim();
     const questionText = digest ? `${question}\n\n[reader is looking at run ${digest.run_id}] ${JSON.stringify({ cells: digest.cells, failed: digest.failed, end: digest.end })}` : question;
-    const prompt = homerPrompt(rootDir, { version, context: contextText, question: questionText });
+    const prompt = homerPrompt(rootDir, { version, context: contextText, question: questionText, template });
     if (prompt === null) {
-      resolve({ errors: [unavailable('the butler prompt is missing; check out prompts/homer.md', `${HOMER_PROMPT} not found`)] });
+      resolve({ errors: [unavailableFor(errorPath)('the butler prompt is missing; check out prompts/homer.md', `${template} not found`)] });
       return;
     }
     const argv = ['-p', '--output-format', 'json', '--model', String(model)];
@@ -321,7 +325,7 @@ export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS
     try {
       child = spawn(bin, argv, { cwd: homerCwd(rootDir), env: homerEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     } catch (e) {
-      resolve({ errors: [unavailable('retry when the machine is ready', `the butler runtime could not start: ${e?.code ?? e?.message}`)] });
+      resolve({ errors: [unavailableFor(errorPath)('retry when the machine is ready', `the butler runtime could not start: ${e?.code ?? e?.message}`)] });
       return;
     }
     let stdout = '';
@@ -337,22 +341,22 @@ export function askHomer({ rootDir, question, run = null, timeoutMs = TIMEOUT_MS
       // the whole session (detached): the runtime and anything it started
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* not a leader, or already gone */ }
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
-      done({ errors: [unavailable('retry, or ask a shorter question', `no answer within ${Math.round(timeoutMs / 1000)} s`)] });
+      done({ errors: [unavailableFor(errorPath)('retry, or ask a shorter question', `no answer within ${Math.round(timeoutMs / 1000)} s`)] });
     }, timeoutMs);
-    child.on('error', (e) => done({ errors: [unavailable('install the runtime or set HOMER_BIN', `${bin} could not start: ${e.code ?? e.message}`)] }));
+    child.on('error', (e) => done({ errors: [unavailableFor(errorPath)('install the runtime or set HOMER_BIN', `${bin} could not start: ${e.code ?? e.message}`)] }));
     child.stdout?.on('data', (c) => (stdout += c));
     child.stderr?.on('data', (c) => (stderr += c));
     child.on('close', (code) => {
       const duration = Date.now() - startedAt;
       if (code !== 0) {
-        done({ errors: [unavailable('retry when the runtime is available', `exit ${code}: ${stderr.trim().slice(-400) || 'no stderr'}`)] });
+        done({ errors: [unavailableFor(errorPath)('retry when the runtime is available', `exit ${code}: ${stderr.trim().slice(-400) || 'no stderr'}`)] });
         return;
       }
       let doc = null;
       try { doc = JSON.parse(stdout.trim().split('\n').filter(Boolean).at(-1)); } catch { doc = null; }
       const answer = typeof doc?.result === 'string' ? doc.result.trim() : '';
       if (!answer) {
-        done({ errors: [unavailable('retry; the runtime printed no answer', stderr.trim().slice(-400) || stdout.trim().slice(-400))] });
+        done({ errors: [unavailableFor(errorPath)('retry; the runtime printed no answer', stderr.trim().slice(-400) || stdout.trim().slice(-400))] });
         return;
       }
       const usage = usageOf([JSON.stringify(doc)], 'claude-code');
@@ -427,4 +431,78 @@ export function listChat(rootDir) {
 // what `serve.js` calls by default: the context with the server's own facts
 export function buildHomerContext(rootDir, deps = {}) {
   return homerContext(rootDir, deps);
+}
+
+// ---- AG-3: a flow, from a conversation (#58) ------------------------------------
+//
+// One reply of the model becomes a flow the reader can look at, run as a dry run, and
+// download: the YAML is taken out of its answer, parsed, and put through the same
+// validator `forge validate` uses. Nothing is written and nothing is run here — the
+// person owns the file, and a flow that does not validate is reported with the same
+// structured errors, never repaired by guessing.
+const MAX_PROPOSAL = 100_000;
+
+// The YAML the model printed: a fenced block that carries nodes (```yaml, ```yml or
+// bare ```), else the part of the reply that reads as a flow. `null` when there is none.
+export function extractFlowYaml(answer) {
+  const text = String(answer ?? '').replace(/\r\n/g, '\n');
+  const blocks = [];
+  const fence = /^[ \t]*```[ \t]*([A-Za-z]*)[^\n]*\n([\s\S]*?)^[ \t]*```[ \t]*$/gm;
+  for (let m; (m = fence.exec(text)); ) blocks.push({ lang: m[1].toLowerCase(), body: m[2] });
+  const flowish = (b) => b.body.includes('\nnodes:') || b.body.startsWith('nodes:');
+  const pick = blocks.find((b) => (b.lang === 'yaml' || b.lang === 'yml') && flowish(b)) ?? blocks.find(flowish);
+  if (pick) {
+    const body = pick.body.trim();
+    return body.length > 0 ? body : null;
+  }
+  const at = text.search(/^(?:---[ \t]*\n)?[ \t]*nodes[ \t]*:/m);
+  return at >= 0 ? text.slice(at).replace(/^---[ \t]*\n/, '').trim() : null;
+}
+
+export function pipelinePrompt(rootDir, { version = null, context = null, question = '' } = {}) {
+  const tpl = read(path.join(rootDir, HOMER_PIPELINE_PROMPT));
+  if (tpl === null) return null;
+  return tpl
+    .replace(/\$VERSION\b/g, version ?? '(unknown)')
+    .replace(/\$CONTEXT\b/g, context ?? homerContextDoc(rootDir).trim())
+    .replace(/\$QUESTION\b/g, String(question));
+}
+
+// `projectDir` is where the blocks and agents are resolved from; the flow itself is
+// never written anywhere.
+export function proposeFlow({ rootDir, question, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {}, prompt = pipelinePrompt, ask = askHomer } = {}) {
+  const askPipeline = (args) => ask({ ...args, template: HOMER_PIPELINE_PROMPT, errorPath: 'POST /homer/pipeline' });
+  const fail = (detail) => {
+    const r = unavailable('retry, or say more about what the flow should do', detail, 'POST /homer/pipeline');
+    return { errors: [r] };
+  };
+  return Promise.resolve()
+    .then(() => askPipeline({ rootDir, question, timeoutMs, spawn, bin, model, deps }))
+    .then((out) => {
+      if (out?.errors) return out;
+      const yaml = extractFlowYaml(out.answer ?? '');
+      if (!yaml) return fail('the reply carried no YAML flow (a ```yaml block with `nodes:`)');
+      if (yaml.length > MAX_PROPOSAL) return fail(`the flow is ${yaml.length} bytes; the limit is ${MAX_PROPOSAL}`);
+      let flow;
+      try {
+        flow = parseYaml(yaml, '<flow from the butler>');
+      } catch (e) {
+        return {
+          yaml,
+          errors: [structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: true, path: '<flow from the butler>', ids: [], fix: { action: 'fix-syntax', detail: String(e?.message ?? e).slice(0, 300) } })],
+          answer: out.answer,
+          sources: out.sources ?? [],
+          runtime: out.runtime ?? null,
+        };
+      }
+      const errors = validateFlow(flow, { file: '<flow from the butler>', p0: true, projectDir: rootDir, strictStart: false });
+      return {
+        yaml,
+        flow: errors.length ? null : flow,
+        errors,
+        answer: out.answer,
+        sources: out.sources ?? [],
+        runtime: out.runtime ?? null,
+      };
+    });
 }

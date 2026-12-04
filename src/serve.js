@@ -10,7 +10,7 @@ import { readEvents } from './eventlog.js';
 import { snapshot, project } from './project.js';
 import { structuredError } from './errors.js';
 import { scanBlocks, validateText, readBody, MAX_VALIDATE_BYTES } from './canvas-api.js';
-import { buildHomerContext, askHomer, appendChat, readChat, listChat, sessionFileSafe, DEFAULT_SESSION } from './homer.js';
+import { buildHomerContext, askHomer, proposeFlow, appendChat, readChat, listChat, sessionFileSafe, DEFAULT_SESSION } from './homer.js';
 import { runLinear } from './run.js';
 import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './triggers.js';
 import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
@@ -525,6 +525,9 @@ function methodNotAllowed(res, allow) {
 //   GET  /homer/ask?session=<id>   the conversation (or the latest one)
 //   POST /homer/ask       {question, run?, session?} → {answer, sources, runtime}
 //   GET  /homer/chat      the sessions
+//   POST /homer/pipeline  {question, session?} → {answer, yaml, flow, errors, ...}:
+//                         a flow the butler proposes, validated by the same rules
+//                         `forge validate` uses; nothing is written and nothing runs
 // The model runs with a 90 s cap; unavailable is a stated failure, never an answer.
 const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
 
@@ -532,6 +535,7 @@ function homerRoute(req, res, url, { rootDir, homer = {} }) {
   const deps = { ...HOMER_DEPS(), ...(homer?.deps ?? {}) };
   const ask = homer?.ask ?? askHomer;
   const context = homer?.context ?? buildHomerContext;
+  const pipeline = homer?.pipeline ?? proposeFlow;
   const port = req.socket?.localPort ?? null;
   try {
     if (url.pathname === '/homer/context') {
@@ -556,6 +560,28 @@ function homerRoute(req, res, url, { rootDir, homer = {} }) {
         appendChat(rootDir, session, { kind: 'session.start' });
         return sendJson(res, 200, { session, entries: readChat(rootDir, session) });
       }).then(() => true);
+    }
+    if (url.pathname === '/homer/pipeline') {
+      const bad = (status, action, where = 'POST /homer/pipeline') => (sendJson(res, status, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: where, ids: [], fix: { action } })] }), true);
+      if (req.method !== 'POST') return methodNotAllowed(res, ['POST']);
+      return readBody(req).then(async (body) => {
+        let input = {};
+        try { input = body ? JSON.parse(body) : {}; } catch { input = null; }
+        if (!input || typeof input !== 'object' || Array.isArray(input)) return bad(400, 'body is {"question": "<what the flow should do>", "session": "<id, optional>"}');
+        if (typeof input.question !== 'string' || !input.question.trim()) return bad(400, 'question is the flow the person asked for (non-empty text)', 'POST /homer/pipeline question');
+        let session = listChat(rootDir)[0]?.session ?? DEFAULT_SESSION;
+        if (input.session !== undefined) { try { session = sessionFileSafe(input.session); } catch { return bad(400, 'session is 1-60 of [A-Za-z0-9._-]', 'POST /homer/pipeline session'); } }
+        const startedAt = Date.now();
+        appendChat(rootDir, session, { kind: 'pipeline.question', question: input.question });
+        const out = await pipeline({ rootDir, question: input.question, deps });
+        const took = Date.now() - startedAt;
+        if (out?.errors && !out.yaml) {
+          appendChat(rootDir, session, { kind: 'pipeline.error', errors: out.errors, duration_ms: took });
+          return sendJson(res, 502, out);
+        }
+        appendChat(rootDir, session, { kind: 'pipeline.answer', yaml: out.yaml ?? null, valid: !(out.errors ?? []).length, errors: out.errors ?? [], duration_ms: took });
+        return sendJson(res, 200, { ...out, session, duration_ms: took });
+      }).catch((e) => sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /homer/pipeline', ids: [], fix: { action: 'the request body could not be read', detail: String(e?.message ?? e).slice(0, 200) } })] }));
     }
     if (url.pathname === '/homer/ask') {
       const bad = (status, action, where = 'POST /homer/ask') => (sendJson(res, status, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: where, ids: [], fix: { action } })] }), true);
