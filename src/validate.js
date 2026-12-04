@@ -814,14 +814,26 @@ export function validateFlow(flow, opts = {}) {
       for (const p of checkPlainNode(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
       continue;
     }
+    // #63 (员工一号): the validator knows which blocks exist, so the refusal names them —
+    // a model or a person can copy a real ref instead of guessing another one.
+    const availableBlocks = () => {
+      const out = [];
+      if (!fs.existsSync(blocksRoot)) return out;
+      for (const id of fs.readdirSync(blocksRoot).sort()) {
+        const dir = path.join(blocksRoot, id);
+        if (!fs.statSync(dir).isDirectory()) continue;
+        for (const f of fs.readdirSync(dir).filter((x) => /^v\d+\.yaml$/.test(x)).sort()) out.push(`block:${id}@${f.slice(1, -5)}`);
+      }
+      return out;
+    };
     const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(n.uses ?? '');
     if (!m) {
-      errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${n.id}.uses`, ids: [n.id], fix: { ref: n.uses ?? null, refKind: 'block', available: [] } }));
+      errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${n.id}.uses`, ids: [n.id], fix: { ref: n.uses ?? null, refKind: 'block', available: availableBlocks() } }));
       continue;
     }
     const bf = path.join(blocksRoot, m[1], `v${m[2]}.yaml`);
     if (!fs.existsSync(bf)) {
-      errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${n.id}.uses`, ids: [n.id], fix: { ref: n.uses, refKind: 'block', available: [] } }));
+      errors.push(code('E_UNKNOWN_REF', { locatable: false, path: `${file}#${n.id}.uses`, ids: [n.id], fix: { ref: n.uses, refKind: 'block', available: availableBlocks() } }));
     }
   }
   const unique = dedupe(errors);

@@ -122,6 +122,35 @@ export function flowComment(yaml, name = null) {
   return lines.join('；') || null;
 }
 
+// #63 (员工一号): the real material the flow maker needs — every block's ref, title,
+// declared inputs (with type) and outputs, from the same `scanBlocks` the canvas uses.
+// Generated, not written by hand, so it cannot drift from the blocks directory.
+export function blockInventory(projectDir) {
+  let blocks = [];
+  try { blocks = scanBlocks(projectDir)?.blocks ?? []; } catch { blocks = []; }
+  const lines = [];
+  for (const b of blocks) {
+    // required unless the block says `required: false` — the same reading validate.js
+    // uses for E_UNBOUND_INPUT
+    const ins = Object.entries(b.inputs ?? {}).map(([k, v]) => `${k}${v?.type ? `:${v.type}` : ''}${v?.required === false ? '(可省)' : '(必填)'}`);
+    const outs = Object.entries(b.outputs ?? {}).map(([k, v]) => `${k}${v?.type ? `:${v.type}` : ''}`);
+    lines.push(`- \`${b.ref}\`${b.title ? `（${b.title}）` : ''}${b.agent ? ` · agent ${b.agent}` : ''}`
+      + ` · 输入：${ins.length ? ins.join('、') : '（无，可多带一个键）'}`
+      + ` · 输出：${outs.length ? outs.join('、') : '（无）'}`);
+  }
+  return lines;
+}
+
+// The judge's three shapes, with what the validator accepts (员工一号: "see the examples"
+// was not enough — a model needs the literal field names).
+export const JUDGE_SHAPES = [
+  '- 数列表长度：`type: judge` + `test: { from: <上游>.<输出>, count: { gte: 3 } }`（也接受 gt/lt/lte/eq）',
+  '- 数字符串/数组长度：`test: { from: <上游>.<输出>, len: { gte: 30 } }`',
+  '- 看是否包含某段文字：`test: { from: <上游>.<输出>, includes: "agent" }`',
+  '- 相等：`test: { from: <上游>.<输出>, equals: "ok" }`；对阶段序号：`test: { from: stage.iteration, gte: 2 }`',
+  '- 判定是「成立 → 通过、不成立 → 失败」（`E_JUDGE_FALSE`）；`from` 只认普通节点的输出或 `stage.iteration`',
+];
+
 export function homerContextDoc(rootDir) {
   const parts = [];
   parts.push('# 本版能力与限制（由 README.md 与 docs/*.md 生成；不要手改）');
@@ -164,6 +193,11 @@ export function homerContextDoc(rootDir) {
     }
     if (rows.length) parts.push('', '## 示例（examples/ 下的现成流水线）', ...rows);
   }
+  // #63 (员工一号): the blocks a flow can use, with the keys each one declares, and the
+  // judge's literal shapes — both generated from the same sources the validator reads
+  const inv = blockInventory(rootDir);
+  if (inv.length) parts.push('', `## 块（agent 节点的 uses 只能从这里选；共 ${inv.length} 个）`, ...inv);
+  if (JUDGE_SHAPES.length) parts.push('', '## 检查节点（type: judge）的写法', ...JUDGE_SHAPES);
   // #58 (员工一号 db74fac5): the pages a reader is looking at, in their own words —
   // what it is, how to use it, where the result shows. Hand-written on purpose: a
   // heading scrape of the UI code says nothing a person asks about.
@@ -237,7 +271,14 @@ export function homerContext(rootDir, deps = {}) {
     port: null, // the caller fills the port it is served on
     nodeKinds: ['agent (uses: block:<id>@<n>)', 'start', 'script', 'judge', 'call', 'pipeline'],
     examples,
-    blocks: blocks.map((b) => ({ ref: b.ref, title: b.title ?? null, agent: b.agent ?? null })),
+    // #63: the inputs/outputs a flow has to bind (the flow maker reads this)
+    blocks: blocks.map((b) => ({
+      ref: b.ref,
+      title: b.title ?? null,
+      agent: b.agent ?? null,
+      inputs: Object.fromEntries(Object.entries(b.inputs ?? {}).map(([k, v]) => [k, { type: v?.type ?? null, required: v?.required !== false }])),
+      outputs: Object.fromEntries(Object.entries(b.outputs ?? {}).map(([k, v]) => [k, { type: v?.type ?? null }])),
+    })),
     runs,
     promptCurrent: contextIsCurrent(rootDir),
   };

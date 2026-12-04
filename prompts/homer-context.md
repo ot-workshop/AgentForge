@@ -94,6 +94,26 @@
 - 用途：按 docs/node-selection.md 搭的一条"采一个网站"的流水线：agent 只做两件事；（看站、写摘要），其余全是 script / judge。换站只改 params，节点与连线不动。
 - 文件：examples/web-digest/flows/web-digest.yaml
 
+## 块（agent 节点的 uses 只能从这里选；共 11 个）
+- `block:analyze@1`（分析站点） · agent site-analyst@1 · 输入：request:text(必填) · 输出：plan:json
+- `block:bad-check@1`（坏检查（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
+- `block:build@1`（编码实现） · agent coder@1 · 输入：plan:tree(必填) · 输出：patch:tree
+- `block:checker-missing@1`（缺检查（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
+- `block:design@1`（需求拆解） · agent architect@1 · 输入：request:text(必填) · 输出：plan:tree
+- `block:digest@1`（写摘要） · agent news-editor@1 · 输入：request:text(必填) · 输出：digest:json
+- `block:needs-network@1`（需联网（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
+- `block:ops@1`（运维收尾） · agent reviewer@1 · 输入：report:file(可省) · 输出：merged:file
+- `block:subflow@1`（子流程） · agent architect@1 · 输入：（无，可多带一个键） · 输出：out:tree
+- `block:test@1`（测试编写） · agent reviewer@1 · 输入：request:text(必填) · 输出：report:file
+- `block:verify@1`（检查验证） · agent reviewer@1 · 输入：patch:tree(必填) · 输出：report:file
+
+## 检查节点（type: judge）的写法
+- 数列表长度：`type: judge` + `test: { from: <上游>.<输出>, count: { gte: 3 } }`（也接受 gt/lt/lte/eq）
+- 数字符串/数组长度：`test: { from: <上游>.<输出>, len: { gte: 30 } }`
+- 看是否包含某段文字：`test: { from: <上游>.<输出>, includes: "agent" }`
+- 相等：`test: { from: <上游>.<输出>, equals: "ok" }`；对阶段序号：`test: { from: stage.iteration, gte: 2 }`
+- 判定是「成立 → 通过、不成立 → 失败」（`E_JUDGE_FALSE`）；`from` 只认普通节点的输出或 `stage.iteration`
+
 ## 页面（人打开的三个页面）
 
 ### /ui（画布）

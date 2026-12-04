@@ -656,3 +656,49 @@ test('#62 the timeout sentence reads its number from the limit (no hard-coded te
   assert.equal(timeoutSentence(5 * 60_000), '等了 5 分钟没有回答；这句话太长，可以拆小一点');
   assert.equal(timeoutSentence(90_000), '等了 90 秒没有回答；这句话太长，可以拆小一点');
 });
+
+// ---- #63 (员工一号): the real block list and the judge's shapes go to the flow maker ----
+test('#63 the generated context lists every block with its inputs/outputs, from the same scanBlocks; invented refs name the real ones', async () => {
+  const { scanBlocks } = await import('../src/canvas-api.js');
+  const text = homerContextDoc(REPO);
+  const blocks = scanBlocks(REPO).blocks;
+  assert.match(text, new RegExp(`## 块（agent 节点的 uses 只能从这里选；共 ${blocks.length} 个）`));
+  for (const b of blocks) {
+    assert.ok(text.includes(`\`${b.ref}\``), `${b.ref} is listed`);
+    const line = text.split('\n').find((l) => l.startsWith(`- \`${b.ref}\``));
+    for (const k of Object.keys(b.inputs ?? {})) assert.ok(line.includes(k), `${b.ref}: input ${k} named`);
+    for (const k of Object.keys(b.outputs ?? {})) assert.ok(line.includes(k), `${b.ref}: output ${k} named`);
+  }
+  assert.match(text, /\`block:design@1\`.+输入：request:text\(必填\) \+?·*.*输出：plan:tree/);
+  // judge shapes are literal
+  for (const shape of ['count: { gte: 3 }', 'len: { gte: 30 }', 'includes: "agent"']) assert.ok(text.includes(shape), shape);
+  // /homer/context carries the inputs/outputs too (the flow maker's other source)
+  const ctx = (await import('../src/homer.js')).homerContext(REPO, {});
+  const design = ctx.blocks.find((b) => b.ref === 'block:design@1');
+  assert.deepEqual(design.inputs, { request: { type: 'text', required: true } });
+  assert.deepEqual(design.outputs, { plan: { type: 'tree' } });
+});
+
+test('#63 an invented block ref is refused with the real refs in fix.available', async () => {
+  const { validateFlow } = await import('../src/validate.js');
+  const { parseYaml } = await import('../src/yamlish.js');
+  const flow = parseYaml('id: x\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n  - id: a\n    uses: block:site-analyzer@1\n    with:\n      request: hi\nedges:\n  - { from: start, to: a }\n', 'x');
+  const errs = validateFlow(flow, { file: 'x', projectDir: REPO });
+  const e = errs.find((x) => x.code === 'E_UNKNOWN_REF' && x.fix?.refKind === 'block');
+  assert.ok(e, 'E_UNKNOWN_REF for the block');
+  assert.ok(e.fix.available.includes('block:analyze@1'), `fix.available has the real refs: ${e.fix.available}`);
+  assert.ok(e.fix.available.includes('block:design@1'));
+  // a malformed ref (not block:<id>@<n>) gets them too
+  const flow2 = parseYaml('id: x\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n  - id: a\n    uses: analyze\nedges:\n  - { from: start, to: a }\n', 'x');
+  const e2 = validateFlow(flow2, { file: 'x', projectDir: REPO }).find((x) => x.code === 'E_UNKNOWN_REF');
+  assert.ok(e2.fix.available.includes('block:analyze@1'));
+});
+
+test('#63 the generation prompt points at the block list and the judge shapes (not "see the examples")', () => {
+  const prompt = pipelinePrompt(REPO, { version: 'v', context: '', question: 'q' });
+  assert.match(prompt, /Copy the ref EXACTLY from the "块" list/);
+  assert.match(prompt, /Every input the list marks \(必填\) must be a key in/);
+  assert.match(prompt, /count: \{ gte: 3 \}/);
+  assert.match(prompt, /len: \{ gte: 30 \}/);
+  assert.match(prompt, /includes: "text"/);
+});
