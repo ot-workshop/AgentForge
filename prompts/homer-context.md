@@ -86,6 +86,14 @@
  - 3. 节点级 retry：yaml
  - 4. script 节点也响应中止：type: script / type: judge 的节点现在与 agent 节点一样轮询中止请求：人中止后，脚本的整个进程组
 
+## 示例（examples/ 下的现成流水线）
+### examples/daily-news
+- 用途：一个只用普通节点（type: script / type: judge）搭起来的网站：抓取 → 去重 → 判断 → 摘要 → 发布页。不调模型，构建过程离线；feed 只从本机文件或 127.0.0.1 取（测试里的假 HTTP 服务就是 127.0.0.1）。
+- 文件：examples/daily-news/flows/daily.yaml
+### examples/web-digest
+- 用途：按 docs/node-selection.md 搭的一条"采一个网站"的流水线：agent 只做两件事；（看站、写摘要），其余全是 script / judge。换站只改 params，节点与连线不动。
+- 文件：examples/web-digest/flows/web-digest.yaml
+
 ## 页面（人打开的三个页面）
 
 ### /ui（画布）

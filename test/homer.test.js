@@ -7,7 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
-import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe, PAGES, pageAnchors } from '../src/homer.js';
+import { homerContextDoc, contextIsCurrent, headings, runDigest, sourcesOf, sessionFileSafe, PAGES, pageAnchors, extractFlowYaml, examplePurpose, flowComment, pipelinePrompt } from '../src/homer.js';
+import { parseYaml } from '../src/yamlish.js';
+import { validateFlow } from '../src/validate.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const FORGE = path.join(REPO, 'bin', 'forge.js');
@@ -148,6 +150,7 @@ test('#58 helpers: session ids are safe; sources only name things that exist; a 
   const { root } = project();
   assert.deepEqual(sourcesOf(root, { answer: '见 docs/nope.md' }), [], 'a file that does not exist is not a source');
   assert.deepEqual(runDigest(root, 'x', { recordRun: () => null }), null);
+  assert.deepEqual(sourcesOf(root, { answer: '机制见 docs/node-selection.md，判据是\n## 判据：按顺序问自己四个问题\n里的四条' }), [{ file: 'docs/node-selection.md', heading: '判据：按顺序问自己四个问题' }], 'the heading the answer leans on, not the first file mention');
 });
 
 test('#58 the context describes the pages a reader sees, and every page it names still exists', () => {
@@ -163,4 +166,164 @@ test('#58 the context describes the pages a reader sees, and every page it names
       for (const x of a.extra ?? []) assert.ok(fs.readFileSync(path.join(REPO, x.file), 'utf8').includes(x.ids[0]), `${a.page}: ${x.file} renders #${x.ids[0]}`);
     }
   }
+});
+
+// ---- AG-2.1 (#58, 员工一号 69383fbf): the examples are in the butler's material -----
+test('#58 AG-2.1 the generated context says what each example is for, from the example itself', () => {
+  const text = homerContextDoc(REPO);
+  assert.match(text, /## 示例（examples\/ 下的现成流水线）/);
+  for (const m of text.matchAll(/### examples\/([\w-]+)\n- 用途：(.+)\n- 文件：(.+)/g)) {
+    const [, name, purpose, files] = m;
+    assert.ok(purpose.length > 10, `${name}: a purpose sentence`);
+    for (const f of files.split('、')) assert.ok(fs.existsSync(path.join(REPO, f)), `${name}: ${f} exists`);
+    // the purpose's opening is the example README's own words (markup folded)
+    const readme = fs.readFileSync(path.join(REPO, 'examples', name, 'README.md'), 'utf8');
+    const first = readme.split('\n').filter((l) => l.trim() && !/^#/.test(l))[0].trim().replace(/\*\*/g, '').replace(/`/g, '').replace(/^[-*+]\s+/, '').slice(0, 12);
+    assert.ok(purpose.includes(first), `${name}: "${first}" is in "${purpose}"`);
+  }
+  assert.match(text, /### examples\/web-digest\n- 用途：[^\n]*采一个网站/);
+  // no README -> the flow's leading comments
+  const root = project().root;
+  fs.rmSync(path.join(root, 'examples', 'daily-news', 'README.md'));
+  const t2 = homerContextDoc(root);
+  assert.match(t2, /### examples\/daily-news\n- 用途：每日新闻：抓取 → 去重/);
+  assert.equal(contextIsCurrent(root), false, 'the generated file no longer matches');
+});
+
+test('#58 AG-2.1 helpers: a README title is the path (dropped), its paragraph is the use', () => {
+  assert.equal(examplePurpose('# 每日新闻（`examples/daily-news/`）\n\n一网站：抓取 → 发布。\n', 'daily-news'), '一网站：抓取 → 发布。');
+  assert.equal(examplePurpose('web-digest\n\n采一个网站。\n', 'web-digest'), '采一个网站。');
+  assert.equal(examplePurpose('', 'x'), null);
+  assert.equal(examplePurpose('\n\n', 'x'), null);
+  assert.equal(examplePurpose('# 只标题\n', 'x'), null, 'a README with only a title says nothing');
+  assert.equal(flowComment('# 第一行\n# 第二行\n\n# 后面不是\nid: x\n'), '第一行；第二行');
+  assert.equal(flowComment('id: x\n'), null);
+});
+// ---- AG-3 (#58): a flow from a conversation ---------------------------------------
+const F = '```';
+
+test('#58 pipeline: the reply\'s YAML block is taken out; no block means no flow', () => {
+  assert.equal(extractFlowYaml(`可以这样做：\n${F}yaml\nid: x\nversion: 1\nentry: a\nnodes:\n  - id: a\n    type: start\n${F}\n`), 'id: x\nversion: 1\nentry: a\nnodes:\n  - id: a\n    type: start');
+  assert.equal(extractFlowYaml(`short\n${F}\nnodes:\n  - id: a\n${F}`), 'nodes:\n  - id: a', 'a bare fence with nodes counts');
+  assert.equal(extractFlowYaml('x\n---\nnodes:\n  - id: a\n'), 'nodes:\n  - id: a', 'unfenced YAML from `nodes:` onward');
+  assert.equal(extractFlowYaml('I cannot build this.'), null);
+  assert.equal(extractFlowYaml(`${F}yaml\nid: x\n${F}`), null, 'a block without nodes is not a flow');
+});
+
+test('#58 pipeline: a valid flow comes back parsed and validated; nothing is written', async () => {
+  const flowText = ['id: greet', 'version: 1', 'entry: start', 'nodes:', '  - id: start', '    type: start', '  - id: say', '    type: script', '    run: echo hi', 'edges:', '  - { from: start, to: say }'].join('\n');
+  const p = project({ answer: `一个最小流程。\n${F}yaml\n${flowText}\n${F}` });
+  const before = fs.readdirSync(p.root).sort();
+  const { s, port } = await serve(p.root);
+  try {
+    const r = await post(port, '/homer/pipeline', { question: '做一个打招呼的流程' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.errors, []);
+    assert.equal(r.body.yaml, flowText);
+    assert.equal(r.body.flow.id, 'greet');
+    assert.equal(r.body.flow.nodes.length, 2, 'the flow is parsed');
+    assert.ok(r.body.runtime.usage, 'the model usage is kept');
+    assert.equal(r.body.session, 'default');
+    // the model got the pipeline prompt, not the answering one
+    const prompt = fs.readFileSync(path.join(p.root, 'last-prompt.txt'), 'utf8');
+    assert.match(prompt, /writing a flow/);
+    assert.match(prompt, /做一个打招呼的流程/);
+    // the conversation keeps the question and the answer
+    const chat = await get(port, '/homer/ask?session=default');
+    assert.deepEqual(chat.body.entries.map((e) => e.kind), ['pipeline.question', 'pipeline.answer']);
+    assert.equal(chat.body.entries[1].valid, true);
+    // nothing in the project changed (the conversation lives under .forge, which serves.chat does not list)
+    const added = fs.readdirSync(p.root).sort().filter((f) => !before.includes(f) && f !== 'last-prompt.txt');
+    assert.deepEqual(added, ['.forge'], 'no flow file and no new top-level entry besides the conversation (last-prompt.txt is the fake model\'s own record)');
+    assert.equal(fs.readdirSync(path.join(p.root, 'flows')).includes('greet.yaml'), false, 'flows/ is untouched');
+  } finally {
+    s.close();
+  }
+});
+
+test('#58 pipeline: the same validator judges it; errors are reported, never repaired', async () => {
+  const bad = ['id: broken', 'version: 1', 'entry: start', 'nodes:', '  - id: start', '    type: start', '  - id: say', '    type: nope', 'edges:', '  - { from: start, to: say }'].join('\n');
+  const p = project({ answer: `${F}yaml\n${bad}\n${F}` });
+  const { s, port } = await serve(p.root);
+  try {
+    const r = await post(port, '/homer/pipeline', { question: '随便' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.yaml, bad);
+    assert.equal(r.body.flow, null, 'an invalid flow is not handed out as a flow');
+    assert.ok(r.body.errors.length > 0);
+    for (const e of r.body.errors) assert.match(e.code, /^E_/);
+    assert.ok(r.body.errors.some((e) => String(e.path).includes('say')), 'the error names the node');
+    assert.equal((await get(port, '/homer/ask?session=default')).body.entries.find((e) => e.kind === 'pipeline.answer').valid, false);
+  } finally {
+    s.close();
+  }
+});
+
+test('#58 pipeline: an answer with no YAML is E_HOMER_UNAVAILABLE 502; unparsable YAML is E_SCHEMA_INVALID with the text kept', async () => {
+  const none = project({ answer: '这个版本做不到。' });
+  const s1 = await serve(none.root);
+  try {
+    const r = await post(s1.port, '/homer/pipeline', { question: 'x' });
+    assert.equal(r.status, 502);
+    assert.equal(r.body.errors[0].code, 'E_HOMER_UNAVAILABLE');
+    assert.equal(r.body.errors[0].path, 'POST /homer/pipeline');
+    assert.match(r.body.errors[0].fix.detail, /no YAML flow/);
+    assert.equal(r.body.flow, undefined);
+  } finally {
+    s1.s.close();
+  }
+  const broken = project({ answer: `${F}yaml\nnodes:\n  - id: a\n    type: [unclosed\n${F}` });
+  const s2 = await serve(broken.root);
+  try {
+    const r = await post(s2.port, '/homer/pipeline', { question: 'x' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.errors[0].code, 'E_SCHEMA_INVALID');
+    assert.ok(r.body.yaml.includes('unclosed'), 'the text the person would fix is still there');
+  } finally {
+    s2.s.close();
+  }
+});
+
+test('#58 pipeline: the body needs a question; an unknown session is refused', async () => {
+  const { root } = project();
+  const { s, port } = await serve(root);
+  try {
+    for (const body of [{}, { question: '   ' }, { question: 3 }]) {
+      const r = await post(port, '/homer/pipeline', body);
+      assert.equal(r.status, 400);
+      assert.equal(r.body.errors[0].code, 'E_INVALID_ARGS');
+    }
+    const r = await post(port, '/homer/pipeline', { question: 'x', session: '../etc' });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.errors[0].path, 'POST /homer/pipeline session');
+  } finally {
+    s.close();
+  }
+});
+
+// ---- 员工一号 1d91e9ce: the pipeline prompt carries a skeleton that only needs filling --
+function skeletonOf(prompt) {
+  const m = /```yaml\n([\s\S]*?)```/.exec(prompt);
+  assert.ok(m, 'the pipeline prompt has a yaml skeleton');
+  return m[1];
+}
+
+test('#58 the pipeline prompt\'s skeleton, filled in, passes the same validator; an invented block does not', () => {
+  const root = REPO;
+  const prompt = pipelinePrompt(root, { version: 'v', context: 'c', question: 'q' });
+  assert.match(prompt, /Version: v/);
+  assert.match(prompt, /What the person asks for[^\n]*\nq/);
+  const filled = skeletonOf(prompt)
+    .replace('<short-name>', 'demo')
+    .replace('<what the person changes>', '看站点')
+    .replace('<one from the list below>@<n>', 'analyze@1')
+    .replace('<every input the block declares>', 'request')
+    .replace('node $PROJECT/<an existing script, as in the examples>', 'node $PROJECT/examples/web-digest/scripts/extract.mjs')
+    .replace('"{{step1.<its output>}}"', '"{{step1.plan}}"');
+  const flow = parseYaml(filled, 'skel');
+  assert.deepEqual(validateFlow(flow, { file: 'skel', p0: true, projectDir: root }), [], 'the filled skeleton is a valid flow');
+  const bad = filled.replace('block:analyze@1', 'block:site-analyzer@1');
+  assert.ok(validateFlow(parseYaml(bad, 'b'), { file: 'b', projectDir: root }).some((e) => e.code === 'E_UNKNOWN_REF'), 'a made-up block is refused');
+  // every block named in the skeleton is one this checkout has
+  for (const b of skeletonOf(prompt).matchAll(/block:([\w-]+@\d+)/g)) assert.ok(fs.existsSync(path.join(root, 'blocks', b[1].split('@')[0], `v${b[1].split('@')[1]}.yaml`)), `the skeleton's block ${b[1]} exists`);
 });
