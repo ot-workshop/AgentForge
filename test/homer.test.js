@@ -866,3 +866,20 @@ test('#64 the edge shapes the material teaches: judge edges carry on:, a back ed
   const unbounded = validateFlow(parseYaml(flowFor('- { from: enough, to: s, on: { status: fail } }'), 'e'), { file: 'e', projectDir: REPO });
   assert.ok(unbounded.some((e) => e.code === 'E_CYCLE'), JSON.stringify(unbounded));
 });
+
+// ---- #65 (shangxinha 37b5982d): the canvas edits reach the file only through the save ----
+test('#65 the canvas has a save that goes through /save-flow (validated, no silent overwrite), and the catalog checkboxes are real checkboxes', () => {
+  const html = fs.readFileSync(path.join(REPO, 'ui', 'index.html'), 'utf8');
+  for (const id of ['btn-save', 'save-state', 'save-status']) assert.ok(html.includes(`id="${id}"`), `ui/index.html has #${id}`);
+  const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
+  assert.match(js, /fetch\('\/save-flow'/, 'the canvas save calls the validated route');
+  assert.match(js, /覆盖/, 'an existing name asks before replacing');
+  assert.match(js, /有未保存的修改/, 'the unsaved mark is shown');
+  // the panel's write-back: a catalog `checkbox` used to fall into a text input
+  assert.match(js, /opts\.type === 'checkbox'/, 'a checkbox field is built as a checkbox');
+  // runtime children are written under `runtime` (full_permissions lives there)
+  assert.match(js, /\[name, child\.name\]/, 'a runtime group control writes node.runtime.<name>');
+  // the flow signature counts a node's own fields: a changed runtime is a change
+  const flowYaml = fs.readFileSync(path.join(REPO, 'ui', 'flow-yaml.js'), 'utf8');
+  assert.match(flowYaml, /fields: nodeFields\(n\)/, 'semantics() includes each node\'s own fields');
+});
