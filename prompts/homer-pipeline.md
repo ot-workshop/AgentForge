@@ -35,6 +35,34 @@ Rules that do not change:
 5. When the request is too vague to build a working flow, still print a flow that
    works: take the closest example, keep its real steps, and put what you guessed
    under `params:` or say it before the block.
+6. Start from this skeleton and fill it in (replace `<...>`, add or drop steps and edges,
+   keep the shape). Write it in one go, in seconds; there is no time to browse or to try
+   things. Commit to the first valid shape.
+   ```yaml
+   id: <short-name>
+   version: 1
+   entry: start
+   nodes:
+     - id: start
+       type: start
+       params:
+         goal: { type: string, default: "<what the person changes>" }
+     - id: step1
+       uses: block:<one from the list below>@<n>
+       runtime: { timeout_s: 300 }
+       with:
+         <every input the block declares>: "{{params.goal}}"
+     - id: step2
+       type: script
+       run: node $PROJECT/<an existing script, as in the examples>
+       with:
+         input: "{{step1.<its output>}}"
+       outputs:
+         result: { type: json }
+   edges:
+     - { from: start, to: step1 }
+     - { from: step1, to: step2 }
+   ```
 
 Version: $VERSION
 What this version is (generated from README.md and docs/; keep it current):
