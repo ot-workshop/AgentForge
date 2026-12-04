@@ -94,6 +94,25 @@
 - 用途：按 docs/node-selection.md 搭的一条"采一个网站"的流水线：agent 只做两件事；（看站、写摘要），其余全是 script / judge。换站只改 params，节点与连线不动。
 - 文件：examples/web-digest/flows/web-digest.yaml
 
+## 示例的每一步（产出与去向；从示例的 flow 读出）
+
+### examples/daily-news（examples/daily-news/flows/daily.yaml）
+- fetch（script）：产出 items:json、fetched_at:json → 给 dedup.items
+- dedup（script）：产出 unique:json → 给 digest.unique
+- enough（judge）：判定读 dedup.unique；产出 （无；判定成立 → 通过、不成立 → 失败） → 给 digest（通过时走）、fetch（失败时走）
+- digest（script）：产出 digest:json → 给 publish.digest
+- publish（script）：产出 page:json → 最后一步，没人再读它的产出
+
+### examples/web-digest（examples/web-digest/flows/web-digest.yaml）
+- analyze（block:analyze@1）：必填输入 request；产出 plan:json → 给 check.plan、fetch.plan、extract.plan
+- check（script）：产出 （无） → 给 fetch（通过时走）
+- fetch（script）：产出 pages:json → 给 extract.pages
+- extract（script）：产出 items:json → 给 dedup.items
+- dedup（script）：产出 unique:json → 给 digest.candidates
+- enough（judge）：判定读 dedup.unique；产出 （无；判定成立 → 通过、不成立 → 失败） → 给 fetch（失败时走）、digest（通过时走）
+- digest（block:digest@1）：必填输入 request；产出 digest:json → 给 publish.digest
+- publish（script）：产出 page:json → 最后一步，没人再读它的产出
+
 ## 块（agent 节点的 uses 只能从这里选；共 11 个）
 - `block:analyze@1`（分析站点） · agent site-analyst@1 · 用于示例 web-digest · 输入：request:text(必填) · 输出：plan:json
 - `block:bad-check@1`（坏检查（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file

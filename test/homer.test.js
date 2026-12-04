@@ -784,3 +784,43 @@ test('#63 the generation prompt says a tree/file/json input cannot take a string
   const e2 = validateFlow(tree, { file: 't2', projectDir: REPO });
   assert.ok(e2.some((e) => e.code === 'E_CONTRACT_MISMATCH' && e.fix?.actual === 'goal'), `a tree input fed by a string param is refused by name: ${JSON.stringify(e2)}`);
 });
+
+// ---- #64 (员工一号): each example's steps, outputs and who binds them are in the material ----
+test('#64 the material lists every example step with its outputs and its consumers, read from the example flow', async () => {
+  const { exampleContracts } = await import('../src/homer.js');
+  const { parseYaml } = await import('../src/yamlish.js');
+  const text = homerContextDoc(REPO);
+  assert.match(text, /## 示例的每一步（产出与去向；从示例的 flow 读出）/);
+  for (const ex of exampleContracts(REPO)) {
+    const doc = parseYaml(fs.readFileSync(path.join(REPO, ex.file), 'utf8'), ex.file);
+    assert.ok(text.includes(`### examples/${ex.name}（${ex.file}）`), ex.name);
+    const nodes = doc.nodes.filter((n) => n.type !== 'start');
+    assert.deepEqual(ex.steps.map((s) => s.id), nodes.map((n) => n.id), `${ex.name}: every non-start step, in order`);
+    for (const st of ex.steps) {
+      const node = nodes.find((n) => n.id === st.id);
+      // two examples may share a step id (fetch): take the one under this example's heading
+      const head = text.slice(text.indexOf(`### examples/${ex.name}（`));
+      const line = head.split('\n').find((l) => l.startsWith(`- ${st.id}（`));
+      assert.ok(line, `${ex.name}: ${st.id} has a line`);
+      // a plain step's outputs are exactly its `outputs:`; a block step's, exactly the block's
+      if (!node.uses) assert.deepEqual(st.outputs, Object.entries(node.outputs ?? {}).map(([k, v]) => `${k}:${v.type}`), `${ex.name}: ${st.id} outputs`);
+      for (const o of st.outputs) assert.ok(line.includes(o), `${ex.name}: ${st.id} line names ${o}`);
+      // every consumer is a real node (or a real edge target) of that flow
+      for (const c of st.consumedBy) {
+        const id = c.replace(/（.*$/, '').split('.')[0];
+        assert.ok(nodes.some((n) => n.id === id), `${ex.name}: consumer ${c} exists`);
+      }
+    }
+  }
+  // the last step is named as such (the tail a multi-step flow kept losing)
+  assert.match(text, /publish（script）：[^\n]*最后一步，没人再读它的产出/);
+  // web-digest's digest binds candidates from dedup (the real example of an extra key)
+  assert.match(text, /dedup（script）：[^\n]*给 digest\.candidates/);
+  // change an example's outputs and the material goes stale (the test says so through --check)
+  const root = project().root;
+  const f = path.join(root, 'examples', 'daily-news', 'flows', 'daily.yaml');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('    outputs:\n      items: { type: json }', '    outputs:\n      items: { type: json }\n      extra: { type: json }'));
+  const fresh = homerContextDoc(root);
+  assert.match(fresh, /fetch（script）：[^\n]*items:json、extra:json/, 'a new output shows up without editing the material');
+  assert.equal(contextIsCurrent(root), false, 'the committed material is stale until regenerated');
+});

@@ -122,6 +122,59 @@ export function flowComment(yaml, name = null) {
   return lines.join('；') || null;
 }
 
+// #64 (员工一号): each example's steps as a contract — node → what it produces → who
+// binds it, read from the example's own flow (never hand-copied), so a multi-step flow
+// that ends in publish/write/judge stops losing its tail. For a block step the outputs
+// come from the block it uses; for a plain step from its `outputs:`.
+export function exampleContracts(projectDir) {
+  const root = path.resolve(projectDir);
+  const exRoot = path.join(root, 'examples');
+  const out = [];
+  if (!fs.existsSync(exRoot)) return out;
+  for (const name of fs.readdirSync(exRoot).sort()) {
+    const flows = path.join(exRoot, name, 'flows');
+    if (!fs.existsSync(flows)) continue;
+    const files = fs.readdirSync(flows).filter((f) => /\.ya?ml$/.test(f)).sort();
+    if (!files.length) continue;
+    const f = files[0];
+    let doc = null;
+    try { doc = parseYaml(fs.readFileSync(path.join(flows, f), 'utf8'), f); } catch { doc = null; }
+    if (!doc || !Array.isArray(doc.nodes)) continue;
+    // who binds an output: a `with` on a later node naming `{{<node>.<output>}}` or `{{<node>}}`
+    const steps = [];
+    for (const n of doc.nodes) {
+      if (!n || n.type === 'start') continue;
+      const block = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(n.uses ?? '');
+      let outs = [];
+      let required = [];
+      if (block) {
+        const bf = path.join(root, 'blocks', block[1], `v${block[2]}.yaml`);
+        try {
+          const b = parseYaml(fs.readFileSync(bf, 'utf8'), bf);
+          outs = Object.entries(b.outputs ?? {}).map(([k, v]) => `${k}:${v?.type ?? '?'}`);
+          required = Object.entries(b.inputs ?? {}).filter(([, v]) => v?.required !== false).map(([k]) => k);
+        } catch { outs = []; }
+      } else if (n.outputs && typeof n.outputs === 'object') {
+        outs = Object.entries(n.outputs).map(([k, v]) => `${k}:${v?.type ?? '?'}`);
+      }
+      const consumedBy = [];
+      for (const m of doc.nodes) {
+        if (!m || m === n || !m.with || typeof m.with !== 'object') continue;
+        for (const [k, v] of Object.entries(m.with)) {
+          if (new RegExp(`\\{\\{\\s*${String(n.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\.[^}]*)?\\s*\\}\\}`).test(String(v))) consumedBy.push(`${m.id}.${k}`);
+        }
+      }
+      for (const e of doc.edges ?? []) {
+        if (e?.from === n.id && e.on) consumedBy.push(`${e.to}（${e.on.status === 'fail' ? '失败' : '通过'}时走）`);
+      }
+      const testRef = n.type === 'judge' && typeof n.test?.from === 'string' ? n.test.from : null;
+      steps.push({ id: n.id, kind: block ? n.uses : n.type ?? '?', outputs: outs, required, consumedBy, testFrom: testRef });
+    }
+    out.push({ name, file: `examples/${name}/flows/${f}`, steps });
+  }
+  return out;
+}
+
 // #63 (员工一号): the real material the flow maker needs — every block's ref, title,
 // declared inputs (with type) and outputs, from the same `scanBlocks` the canvas uses,
 // plus the blocks the examples' own flows actually use (their ref resolves inside the
@@ -223,6 +276,21 @@ export function homerContextDoc(rootDir) {
       rows.push(`### examples/${name}`, `- 用途：${purpose ?? '（没有说明）'}`, `- 文件：${flows.length ? flows.map((f) => `examples/${name}/flows/${f}`).join('、') : `examples/${name}/README.md`}`);
     }
     if (rows.length) parts.push('', '## 示例（examples/ 下的现成流水线）', ...rows);
+  }
+  // #64 (员工一号): each example's steps as a contract, read from the example's flow —
+  // a multi-step flow stops losing its tail when the steps, their outputs and who binds
+  // them are in the material
+  const contracts = exampleContracts(rootDir);
+  if (contracts.length) parts.push('', '## 示例的每一步（产出与去向；从示例的 flow 读出）');
+  for (const ex of contracts) {
+    parts.push('', `### examples/${ex.name}（${ex.file}）`);
+    for (const st of ex.steps) {
+      const outs = st.outputs.join('、') || (st.kind === 'judge' ? '（无；判定成立 → 通过、不成立 → 失败）' : '（无）');
+      const req = st.required.length ? `必填输入 ${st.required.join('、')}；` : '';
+      const j = st.testFrom ? `判定读 ${st.testFrom}；` : '';
+      const used = st.consumedBy.length ? `给 ${st.consumedBy.join('、')}` : '最后一步，没人再读它的产出';
+      parts.push(`- ${st.id}（${st.kind}）：${req}${j}产出 ${outs} → ${used}`);
+    }
   }
   // #63 (员工一号): the blocks a flow can use, with the keys each one declares, and the
   // judge's literal shapes — both generated from the same sources the validator reads

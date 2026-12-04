@@ -44,6 +44,11 @@ Rules that do not change:
      script with no `outputs` may be any command that exits 0. If the request needs an
      output and this repository has no script that writes it, say so before the block
      instead of inventing one;
+   - a multi-step flow keeps its tail: the material lists each example's steps with
+     what each produces and who binds it (`analyze.plan → check.plan, fetch.plan`) and
+     which step is last — a "collect and publish" request must end in its publish/write
+     step, not stop after the judge. Bind an agent block's extra data the way web-digest
+     does (`digest`: `request` required, `candidates: "{{dedup.unique}}"`).
    - a check is `type: judge` with `test:` — copy one of these shapes exactly (the
      "检查节点" section below has the same list):
      `test: { from: <node>.<output>, count: { gte: 3 } }` (a list's length),
