@@ -81,6 +81,13 @@ test('#29 schema: a script command never goes through a shell; a judge rule is l
   for (const ok of ['node -v', 'node --check a.mjs', 'node $PROJECT/scripts/x.mjs', 'cat -n $NODE_DIR/a.txt']) {
     assert.deepEqual(parseScriptCommand(ok).problems, [], ok);
   }
+  // only node/python treat -e / -c as code; elsewhere they are ordinary flags
+  for (const ok of ['docker run -e FOO=1 alpine:3', 'find $PROJECT -name index.html -exec grep -c a {}', 'node --expose-gc $PROJECT/scripts/x.mjs']) {
+    assert.deepEqual(parseScriptCommand(ok).problems, [], ok);
+  }
+  for (const bad of ['node --eval=1', 'python3 -c pass']) {
+    assert.match(parseScriptCommand(bad).problems[0]?.action ?? '', /inline code/, bad);
+  }
   assert.deepEqual(checkJudgeTest({ from: 'a.items', count: { gte: 3 } }), []);
   assert.ok(checkJudgeTest({ from: 'a.items' }).length, 'a judge needs a check');
   assert.ok(checkJudgeTest({ from: 'a.items', count: {} }).length, 'an empty range is not a rule');
