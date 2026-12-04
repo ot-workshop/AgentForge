@@ -421,3 +421,57 @@ test('#58 the page gives up before the server: 95 s vs the route 110 s backstop'
   assert.ok(js.includes('abort.abort()'), 'the fetch is aborted, not left running');
   assert.ok(js.includes('if (gaveUp()) return'), 'a late answer is ignored');
 });
+// ---- #流水线:#59 (员工一号 83fdc876): a node with outputs runs a program that writes them --
+test('#59 a script node that writes <name>.json gives the next node its value, and echo without outputs only prints', async () => {
+  const root = project().root;
+  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'scripts', 'echo-json.mjs'), "import fs from 'node:fs';\nconst inputs = JSON.parse(process.env.FORGE_SCRIPT_INPUTS || '{}');\nfs.writeFileSync('result.json', JSON.stringify({ echoed: inputs.msg ?? null }));\n");
+  const nodes = [
+    '  - id: start', '    type: start', '    params:', '      msg: { type: string, default: "hi" }',
+    '  - id: echo', '    type: script', '    run: node $PROJECT/scripts/echo-json.mjs', '    with:', '      msg: "{{params.msg}}"', '    outputs:', '      result: { type: json }',
+    '  - id: show', '    type: script', '    run: node $PROJECT/scripts/echo-json.mjs', '    with:', '      msg: "{{echo.result}}"', '    outputs:', '      result: { type: json }',
+  ].join('\n');
+  const flow = `id: out59\nversion: 1\nentry: start\nnodes:\n${nodes}\nedges:\n  - { from: start, to: echo }\n  - { from: echo, to: show }\n`;
+  fs.writeFileSync(path.join(root, 'flows', 'out59.yaml'), flow);
+  const env = { ...process.env, FORGE_ROOT: root, FORGE_FAKE: '1' };
+  const v = spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'validate', path.join(root, 'flows', 'out59.yaml')], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(v.status, 0, v.stderr);
+  const r = spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--flow', 'flows/out59.yaml', '--run', 'r59'], { cwd: root, env, encoding: 'utf8', timeout: 120000 });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  const ends = fs.readFileSync(path.join(root, '.forge', 'runs', 'r59', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.type === 'stage.end');
+  const echo = ends.find((e) => e.stage === 'echo');
+  const show = ends.find((e) => e.stage === 'show');
+  assert.equal(echo.payload.status, 'ok');
+  assert.deepEqual(echo.payload.submit.outputs.result, { echoed: 'hi' }, 'the script wrote result.json and the orchestrator read it');
+  assert.deepEqual(show.payload.submit.outputs.result, { echoed: { echoed: 'hi' } }, 'the next node reads the value by {{echo.result}}');
+
+  // the prompt's counter-example is about a node that DECLARES an output: echo writes no
+  // file, so it validates and then fails at run time. (echo without `outputs` is fine:
+  // the butler answered that shortest flow, and a script with no outputs may print.)
+  const echoFlow = 'id: echo59\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n    params:\n      msg: { type: string, default: "hi" }\n  - id: echo\n    type: script\n    run: echo {{params.msg}}\n    outputs:\n      result: { type: json }\nedges:\n  - { from: start, to: echo }\n';
+  fs.writeFileSync(path.join(root, 'flows', 'echo59.yaml'), echoFlow);
+  const v2 = spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'validate', path.join(root, 'flows', 'echo59.yaml')], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(v2.status, 0, 'the validator accepts it (that is the trap the prompt warns about)');
+  spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--flow', 'flows/echo59.yaml', '--run', 'r59echo'], { cwd: root, env, encoding: 'utf8', timeout: 120000 });
+  const ends2 = fs.readFileSync(path.join(root, '.forge', 'runs', 'r59echo', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.type === 'stage.end');
+  const failed = ends2.find((e) => e.stage === 'echo');
+  assert.equal(failed.payload.status, 'failed', 'echo writes no result.json');
+  assert.deepEqual(failed.payload.error.fix.missing, ['result'], 'and the failure names the output it is missing');
+  // with no declared outputs, the same command is a fine end of the flow
+  fs.writeFileSync(path.join(root, 'flows', 'echo-noout.yaml'), echoFlow.replace('    outputs:\n      result: { type: json }\n', ''));
+  spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--flow', 'flows/echo-noout.yaml', '--run', 'r59noout'], { cwd: root, env, encoding: 'utf8', timeout: 120000 });
+  const ends3 = fs.readFileSync(path.join(root, '.forge', 'runs', 'r59noout', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.type === 'stage.end');
+  assert.equal(ends3.find((e) => e.stage === 'echo').payload.status, 'ok', 'echo with no outputs passes');
+});
+
+test('#59 the butler prompts say a node with outputs must write <name>.json (with the echo counter-example)', () => {
+  const homer = fs.readFileSync(path.join(REPO, 'prompts', 'homer.md'), 'utf8');
+  assert.match(homer, /run: node\s+\$PROJECT\/scripts\/x\.mjs/);
+  assert.match(homer, /<name>\.json/);
+  const flat = homer.replace(/\s+/g, ' ');
+  assert.ok(flat.includes('declares `outputs` passes the validator and then fails when it runs with `missing outputs: result` (run 20261204045034-7d5a'), 'the counter-example, with the run it was seen in');
+  const pipe = pipelinePrompt(REPO, { version: 'v', context: 'c', question: 'q' });
+  assert.match(pipe, /must run a program that writes each output as\s+`<name>\.json`/);
+  assert.match(pipe, /echo \{\{params\.msg\}\}[\s\S]*missing outputs: result/);
+  assert.match(pipe, /never use echo\/print for an output/);
+});
