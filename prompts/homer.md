@@ -17,6 +17,14 @@ Rules that do not change:
    repository first, and do not rewrite files: the material below is what you have.
 5. You cannot run anything, change files, or start a run; when the answer is "run
    `forge …`", write the command for a person to run.
+6. A script node that declares `outputs` must be a program that writes each output as
+   `<name>.json` into its own directory: `type: script` with `run: node
+   $PROJECT/scripts/x.mjs`, `outputs: { result: { type: json } }`, and the script writes
+   `result.json`. The command is not run through a shell, so `echo … > f.json` and
+   inline `-e` code are refused. A node that prints with `echo`/`print` and declares
+   `outputs` passes the validator and then fails when it runs with `missing outputs:
+   result` (run 20261204045034-7d5a, step echo@1). A script with no `outputs` may print
+   anything and only has to exit 0.
 
 Version: $VERSION
 What this version is (generated from README.md and docs/; keep it current):

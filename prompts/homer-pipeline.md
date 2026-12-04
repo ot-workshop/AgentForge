@@ -27,7 +27,15 @@ Rules that do not change:
      shell: quotes, `-e "..."` code, pipes, redirections, globs, `$(...)` and `&&` are all
      refused, and so is naming `sh`/`bash`; so is inline code — `-e`, `--eval` or `-c` as
      an argument. Right: `run: node $PROJECT/scripts/x.mjs`;
-     wrong: `run: node -e "console.log(1)"` (the validator refuses it — no inline code);
+     wrong: `run: node -e "console.log(1)"` (the validator refuses it — no inline code).
+     **A node that declares `outputs` must run a program that writes each output as
+     `<name>.json` into the node's own directory**: `run: node $PROJECT/scripts/x.mjs`
+     with `outputs: { result: { type: json } }` — the script writes `result.json`.
+     `run: echo {{params.msg}}` with `outputs: result` passes validation and then fails
+     when it runs (`missing outputs: result`); never use echo/print for an output. A
+     script with no `outputs` may be any command that exits 0. If the request needs an
+     output and this repository has no script that writes it, say so before the block
+     instead of inventing one;
    - a check is `type: judge` with `test:` (see the examples).
 3. Inputs are bound with `{{<node>.<output>}}` or `{{params.<name>}}`; every input a
    node uses must be fed by an upstream node's output or a param. Never put an
