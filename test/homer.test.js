@@ -824,3 +824,45 @@ test('#64 the material lists every example step with its outputs and its consume
   assert.match(fresh, /fetch（script）：[^\n]*items:json、extra:json/, 'a new output shows up without editing the material');
   assert.equal(contextIsCurrent(root), false, 'the committed material is stale until regenerated');
 });
+
+// ---- #64 (员工一号): every edge shape the material teaches is run through the real validator ----
+test('#64 the edge shapes the material teaches: judge edges carry on:, a back edge carries max_iterations, and the unguarded form is E_CYCLE', async () => {
+  const { validateFlow } = await import('../src/validate.js');
+  const { parseYaml } = await import('../src/yamlish.js');
+  const prompt = pipelinePrompt(REPO, { version: 'v', context: '', question: 'q' });
+  // the two shapes are one line each, `pass: \`- {…}\`` / `back edge: \`- {…}\``
+  const edges = prompt.split('\n').filter((l) => /(pass|back edge):\s*`- \{ from: <judge>/.test(l)).map((l) => l.slice(l.indexOf('- {')));
+  assert.ok(edges.length >= 2, `the material shows the two judge edge shapes: ${edges}`);
+  // fill each into a minimal flow: start -> s (script) -> judge -> next; a back edge to s
+  const flowFor = (raw) => {
+    // the shapes are shown inside backticks: take from `- {` to the closing `}` only
+    const start = raw.indexOf('- {');
+    let depth = 0; let end = -1;
+    for (let k = start; k < raw.length; k++) { if (raw[k] === '{') depth++; else if (raw[k] === '}') { depth--; if (!depth) { end = k; break; } } }
+    const shape = raw.slice(start, end + 1);
+    const e = shape
+      .replace(/{ from: <judge>, to: <the next step>/, '{ from: enough, to: done')
+      .replace(/{ from: <judge>, to: <the step to redo>/, '{ from: enough, to: s');
+    return `id: e\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n  - id: s\n    type: script\n    run: node $PROJECT/x.mjs\n    outputs:\n      items: { type: json }\n  - id: enough\n    type: judge\n    test:\n      from: s.items\n      count: { gte: 1 }\n  - id: done\n    type: script\n    run: node $PROJECT/y.mjs\nedges:\n  - { from: start, to: s }\n  - { from: s, to: enough }\n  ${e}\n`;
+  };
+  for (const [i, edge] of edges.entries()) {
+    // the back-edge shape redoes `s`, so nothing reaches `done` — fill it with the pass shape
+    let src = flowFor(edge);
+    if (i > 0) {
+      // the back-edge shape redoes `s`, so nothing reaches `done` — add the pass edge too,
+      // into the same flow: the back edge is then the one the validator has to bound
+      const back = src.split('\n').find((l) => l.startsWith('  - { from: enough, to: s'));
+      src = src.replace(back, `${back}\n  - { from: enough, to: done, on: { status: pass } }`);
+    }
+    const errs = validateFlow(parseYaml(src, 'e'), { file: 'e', projectDir: REPO });
+    assert.deepEqual(errs, [], `the taught edge validates: ${JSON.stringify(flowFor(edge).slice(-120))}\n${JSON.stringify(errs)}`);
+  }
+  assert.match(prompt, /an edge out of a judge must carry `on:`/);
+  assert.match(prompt, /a back edge without a positive `max_iterations` is `E_CYCLE`/);
+  // the unguarded form the 8th sentence wrote is refused, and as a cycle
+  const plain = validateFlow(parseYaml(flowFor('- { from: enough, to: s }'), 'e'), { file: 'e', projectDir: REPO });
+  assert.ok(plain.some((e) => e.code === 'E_CYCLE'), JSON.stringify(plain));
+  // and a back edge without max_iterations is refused even with on:
+  const unbounded = validateFlow(parseYaml(flowFor('- { from: enough, to: s, on: { status: fail } }'), 'e'), { file: 'e', projectDir: REPO });
+  assert.ok(unbounded.some((e) => e.code === 'E_CYCLE'), JSON.stringify(unbounded));
+});
