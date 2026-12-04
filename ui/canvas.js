@@ -479,8 +479,10 @@ function field(label, input) {
 
 // ---------- right column: tabs, fold, the butler (#59, AG-2) ----------
 const HOMER_POLL_MS = 2000;
-// #62: the chat waits as long as the generation box (the page, not the server, gives up)
-const HOMER_LIMIT_MS = 10 * 60_000 - 15_000;
+// #62 (员工一号 review): the constant never bounded anything in the page — the fetch's
+// abort is the pipeline box's (`PIPELINE_GIVE_UP_MS`, below). The answer is due at the
+// same moment as the generation's, so one value says how long the butler may take.
+const PIPELINE_GIVE_UP_MS = 10 * 60_000 - 15_000;
 
 function renderTabs() {
   const tabs = { selection: el('tab-selection'), flow: el('tab-flow'), homer: el('tab-homer') };
@@ -640,7 +642,6 @@ const PIPELINE_SUGGEST = '说得更短、更具体一些：要什么输入、几
 // #流水线:#62 (shangxinha eb3071b3): the model may take ten minutes; the page gives up
 // 15 s before the server's own backstop (src/serve.js: 10 min + 10 s), shows the
 // server's words, and ignores a late answer.
-const PIPELINE_GIVE_UP_MS = 10 * 60_000 - 15_000;
 // A test can shorten it (an aborted fetch cannot be told from a slow one otherwise).
 const pipelineGiveUpMs = () => {
   const n = Number(globalThis.__forgePipelineGiveUpMs);
