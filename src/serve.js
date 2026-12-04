@@ -576,8 +576,34 @@ const HOMER_DEPS = () => ({ deployVersion, recordList, recordRun });
 export function wantsFlow(question) {
   const q = String(question ?? '');
   if (!/(流程|流水线)/.test(q)) return false;
-  // a question about a flow is not a request for one ("为什么生成的流程超时")
-  if (/(为什么|怎么|是否|哪些|什么)/.test(q)) return false;
+  // a question about a flow is not a request for one ("为什么生成的流程超时",
+  // "生成的流程为什么超时", "清单里有哪些流程"). The 询问 word is judged by where it sits:
+  // at or before the verb, or closing its clause — a question; inside what the person
+  // wants built ("给我建一个怎么抓新闻的流程") — part of the request.
+  const ASK = /(为什么|怎么|如何|是否|哪些|什么)/;
+  const PUNCT = /[，,。！？；;]/;
+  const verbAt = q.search(/(建|创建|新建|做|生成|写|搭|构造|设计|弄|搞|来个)/);
+  let at = null;
+  for (let m, re = new RegExp(ASK.source, 'g'); (m = re.exec(q)); ) {
+    if (at === null) at = m.index;
+    let end = m.index;
+    while (end < q.length && !PUNCT.test(q[end])) end++;
+    // "为什么生成的流程超时": the verb follows the question word in the same clause
+    if (m.index < verbAt && !PUNCT.test(q.slice(m.index, verbAt))) return false;
+    if (!q.slice(m.index + m[0].length, end).trim()) return false;
+  }
+  if (at !== null) {
+    // a 询问 word right after the flow ends its sentence ("生成的流程为什么超时"): a question
+    const flowEnd = Math.max(q.indexOf('流程') >= 0 ? q.indexOf('流程') + 2 : -1, q.indexOf('流水线') >= 0 ? q.indexOf('流水线') + 3 : -1);
+    if (at >= flowEnd && !PUNCT.test(q.slice(flowEnd, at))) return false;
+    // "…写一个流程，顺便说说它怎么跑": after the flow, a clause about the flow itself asks
+    const flowAt = Math.min(...[q.indexOf('流程'), q.indexOf('流水线')].filter((x) => x >= 0));
+    if (at > flowAt) {
+      const between = q.slice(flowAt, at);
+      const sep = Math.max(-1, ...[...between.matchAll(/[，,。！？；;]/g)].map((m) => m.index));
+      if (sep >= 0 && /^(?:它|这个流程|这条流程|这个流水线|这条流水线|流程|流水线)$/.test(between.slice(sep + 1).replace(/[\s，,。！？；;:：]/g, ''))) return false;
+    }
+  }
   return /(帮我|帮忙|给我|替我|请|能不能|可不可以)?\s*(建|创建|新建|做|生成|写|搭|构造|设计|弄|搞|来个)一?\s*(条|个|套|份)?[^。！？\n]{0,20}(流程|流水线)/.test(q)
     || /^(建|创建|新建|做|生成|写|搭|弄|搞)/.test(q.trim());
 }
