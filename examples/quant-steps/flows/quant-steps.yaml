@@ -1,0 +1,60 @@
+# 量化起步（#流水线 b989d05b 的第一个作业）：只用普通节点，不调模型。
+# 读入 → 清洗 → 算信号 → 判断。回测阶段只产出信号与判断结果，不接下单、不碰真实账户。
+# 数据是自己造的假行情：examples/quant-steps/data/prices.csv（含空行、重复日期、坏行、缺成交量）。
+id: quant-steps
+version: 1
+entry: start
+nodes:
+  - id: start
+    type: start
+    params:
+      file: { type: string, default: "examples/quant-steps/data/prices.csv" }
+      window: { type: number, default: 20 }
+  # 读入：原始行数（含空行），不做清洗——清洗前后可以对比。
+  - id: load
+    type: script
+    run: node $PROJECT/examples/quant-steps/scripts/load.mjs
+    with:
+      file: "{{params.file}}"
+    outputs:
+      raw: { type: json }
+  # 清洗：空行/坏行/缺收盘价丢弃，缺成交量记 0，同一天只留第一行；每丢一行记原因。
+  - id: clean
+    type: script
+    run: node $PROJECT/examples/quant-steps/scripts/clean.mjs
+    with:
+      raw: "{{load.raw}}"
+    outputs:
+      clean: { type: json }
+  # 算信号：5 日均线上穿 20 日均线 +1，下穿 -1，其余 0（前 19 行不足窗口，记 0）。
+  - id: signal
+    type: script
+    run: node $PROJECT/examples/quant-steps/scripts/signal.mjs
+    with:
+      clean: "{{clean.clean}}"
+    outputs:
+      signal: { type: json }
+      signals: { type: json }
+  # 数窗口：把「最近 window 条信号」压成 { up, down, flat, rows }，判断节点只对 up 做字面比较。
+  - id: window
+    type: script
+    run: node $PROJECT/examples/quant-steps/scripts/check-window.mjs
+    with:
+      signal: "{{signal.signal}}"
+      window: "{{params.window}}"
+    outputs:
+      check: { type: json }
+  # 判断：字面规则——最近 window 条里 +1（上穿）至少 `min_up` 个（比较 window_up 这个日期列表的长度；
+  # 默认 1）。不成立就让这次运行失败（E_JUDGE_FALSE）——把 min_up 调得比实际上穿次数多，
+  # 就能看到它停在这一步。
+  - id: check
+    type: judge
+    test:
+      from: window.check.window_up
+      count: { gte: 1 }
+edges:
+  - { from: start, to: load }
+  - { from: load, to: clean }
+  - { from: clean, to: signal }
+  - { from: signal, to: window }
+  - { from: window, to: check }

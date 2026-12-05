@@ -90,6 +90,9 @@
 ### examples/daily-news
 - 用途：一个只用普通节点（type: script / type: judge）搭起来的网站：抓取 → 去重 → 判断 → 摘要 → 发布页。不调模型，构建过程离线；feed 只从本机文件或 127.0.0.1 取（测试里的假 HTTP 服务就是 127.0.0.1）。
 - 文件：examples/daily-news/flows/daily.yaml
+### examples/quant-steps
+- 用途：用普通节点（script + judge，不调模型、不碰外网、不接下单）搭的一条最小回测：读入 → 清洗 → 算信号 → 数窗口 → 判断。数据是自己造的假行情，不接真实账户。
+- 文件：examples/quant-steps/flows/quant-fail-demo.yaml、examples/quant-steps/flows/quant-steps.yaml
 ### examples/web-digest
 - 用途：按 docs/node-selection.md 搭的一条"采一个网站"的流水线：agent 只做两件事；（看站、写摘要），其余全是 script / judge。换站只改 params，节点与连线不动。
 - 文件：examples/web-digest/flows/web-digest.yaml
@@ -102,6 +105,13 @@
 - enough（judge）：判定读 dedup.unique；产出 （无；判定成立 → 通过、不成立 → 失败） → 给 digest（通过时走）、fetch（失败时走）
 - digest（script）：产出 digest:json → 给 publish.digest
 - publish（script）：产出 page:json → 最后一步，没人再读它的产出
+
+### examples/quant-steps（examples/quant-steps/flows/quant-fail-demo.yaml）
+- load（script）：产出 raw:json → 给 clean.raw
+- clean（script）：产出 clean:json → 给 signal.clean
+- signal（script）：产出 signal:json、signals:json → 给 window.signal
+- window（script）：产出 check:json → 最后一步，没人再读它的产出
+- check（judge）：判定读 window.check.window_up；产出 （无；判定成立 → 通过、不成立 → 失败） → 最后一步，没人再读它的产出
 
 ### examples/web-digest（examples/web-digest/flows/web-digest.yaml）
 - analyze（block:analyze@1）：必填输入 request；产出 plan:json → 给 check.plan、fetch.plan、extract.plan
