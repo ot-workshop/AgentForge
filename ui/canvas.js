@@ -44,7 +44,7 @@ const state = {
   homer: { session: null, entries: [], sending: false, since: null, error: null },
   dirty: false,
   saveStatus: null,
-  pipeline: { sending: false, startedAt: null, status: null, errors: [], yaml: null, suggested: false, saved: null, saveMsg: null, overwrite: false },
+  pipeline: { sending: false, startedAt: null, status: null, errors: [], shape: [], yaml: null, suggested: false, saved: null, saveMsg: null, overwrite: false },
   // #32 step 3: the flow file and the run-panel values (a run's values, not the
   // flow's defaults); `save-path` is the project-relative path the page will run.
   flowFile: null,
@@ -733,6 +733,7 @@ async function homerAsk() {
       const st = state.pipeline;
       st.yaml = j.yaml;
       st.errors = j.errors ?? [];
+      st.shape = j.shape ?? [];
       st.saved = null;
       st.saveMsg = null;
       st.overwrite = false;
@@ -803,6 +804,7 @@ async function pipelineGenerate() {
   st.startedAt = Date.now();
   st.status = { kind: 'working' };
   st.errors = [];
+  st.shape = [];
   st.yaml = null;
   renderPipeline();
   const tick = setInterval(() => renderPipeline(), 1000);
@@ -827,6 +829,7 @@ async function pipelineGenerate() {
     } else {
       st.yaml = j.yaml ?? null;
       st.errors = j.errors ?? [];
+      st.shape = j.shape ?? [];
       st.status = { kind: st.errors.length ? 'invalid' : 'valid', seconds, fromChat: viaChat };
       st.saved = null;
       st.saveMsg = null;
@@ -910,6 +913,22 @@ function renderPipeline() {
     for (const e of st.errors) {
       const li = homerEl('li', 'err', `${e.code} ${e.path ?? ''}${e.fix?.action ? ` — ${e.fix.action}` : ''}${e.fix?.field ? `（${e.fix.field}）` : ''}`);
       errs.append(li);
+    }
+  }
+  // #75: the shape check — suggestions, next to (never among) the validator's errors
+  const shape = el('pipeline-shape');
+  const shapeList = el('pipeline-shape-list');
+  const shapes = st.shape ?? [];
+  if (shape) {
+    shape.hidden = !shapes.length;
+    shape.textContent = shapes.length ? '分工约定（不影响校验通过，但这条流程不符合我们的分工约定）：' : '';
+  }
+  if (shapeList) {
+    shapeList.replaceChildren();
+    shapeList.hidden = !shapes.length;
+    for (const x of shapes) {
+      const li = homerEl('li', 'shape', `${x.node ? `${x.node}：` : ''}${x.action}`);
+      shapeList.append(li);
     }
   }
   const y = el('pipeline-yaml');

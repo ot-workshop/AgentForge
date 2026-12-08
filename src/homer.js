@@ -315,6 +315,8 @@ export const PAGES = {
     '怎么用：上方「样例」选一条现成的（或「打开 YAML」）；点方块在右侧看/改它的配置；底部「运行」按当前参数跑一次（页面用的是演示执行器）；「高级」里有导出、校验与运行时用的路径。',
     'agent 节点的「运行设置」里执行器只列这台机器装了的（没装的置灰、写「本机未安装」），旁边「重新检测」可再查一次；下面是「这台机器上的 provider」：地址 + 认证方式 + key，保存后只显示「已配置」，可「更换 / 清除」。key 只存本机 .forge/credentials/<节点 id>.json，跑节点时注入，不写 flows/、不进事件与记录；opencode 暂不支持在这里配 provider（可以存，但跑时不会注入）。',
     '结果在哪看：画布下方的运行条选一次运行，方块会按状态着色；真正的结果去 /records。',
+    '块库末尾还有「归档」（type: archive）：它不跑进程，只按 include（如 ["**/*.html"]）把这次运行里其它节点写出的文件登记为产物；记录页能逐条打开与下载，也能一次下载全部登记产物成一个 tar（没有登记产物时那个按钮是灰的）。',
+    '管家生成的流程会再按「分工约定」检查一遍：能写死的步骤该用脚本、一个 agent 只做一件事、纯变换的 agent 步骤建议写 cache: reuse、末尾要有归档节点；这些只是建议，不影响校验通过与否，会在 YAML 上方逐条列出。',
   ],
   '/records（运行记录）': [
     '是什么：每一次运行的记录，列表一行一次。',
@@ -645,6 +647,80 @@ What the person asks for (build the flow from this):
 ${String(question)}`;
 }
 
+// #75 (shangxinha's step 2): a SHAPE check for a generated flow, beside (not instead of)
+// the validator. A flow that validates can still be the wrong shape for a person to
+// maintain: several jobs stuffed into one agent, a step that is deterministic but was
+// given to a model, a cacheable agent step without `cache: reuse`, no archive node at the
+// end. Every problem is one sentence naming the node and what to do.
+//
+//   determinism: a script step is deterministic by construction; an agent node must
+//                have a job that needs understanding/judgement/creation. A node's
+//                `with.request` / `run` text that only fills a template, parses values,
+//                resizes, or runs a fixed command is deterministic → it should be script.
+//   one job:     an agent node's request/title that lists several of (write prompt |
+//                draw image | evaluate/score | parse | copy) with "and / 、 / +" is
+//                more than one responsibility.
+//   cache:       an agent node that is NOT the creative step of this flow (no file
+//                output of its own, its whole job is a template/translation/prompt
+//                writing) should carry `cache: reuse`; a `with:` value with a
+//                timestamp / random / uuid breaks every hit.
+//   archive:     the flow must end in `type: archive` so the run's files are registered.
+const SHAPE_JOBS = [
+  ['写提示词', /写提示词/i],
+  ['画图', /画图|生成图|绘制|出图|画一张|画一[张幅个]/i],
+  ['评价', /评价|评分|打分|评估|evaluat|score/i],
+  ['解析', /解析|提取|parse|extract/i],
+  ['复制', /复制到|拷贝到|copy to/i],
+];
+const DETERMINISTIC_HINTS = /模板|拼装|拼接|替换占位符|格式化成|改成 \d+ ?(px|x)|resize|缩放|缩放到|复制到|拷贝到|解析 JSON|读入|读取文件|执行命令|运行 node|run:\s*node/i;
+const RANDOM_IN_WITH = /\$\{\{|Date\.now|Math\.random|randomUUID|timestamp|时间戳|uuid/i;
+
+export function checkFlowShape(flow) {
+  const out = [];
+  const nodes = Array.isArray(flow?.nodes) ? flow.nodes : [];
+  const warn = (code, node, action, field = null, extra = {}) => out.push({ code, node: node ?? null, ...(field ? { field } : {}), action, ...extra });
+  const isAgent = (n) => n && n.type === undefined && typeof n.uses === 'string' && !n.run;
+  const text = (n) => [n?.with?.request, n?.name, n?.title].filter((x) => typeof x === 'string').join(' ').trim();
+  for (const n of nodes) {
+    if (n?.type === 'archive') continue;
+    if (isAgent(n)) {
+      const t = text(n);
+      // one responsibility
+      const jobs = SHAPE_JOBS.filter(([, rx]) => rx.test(t)).map(([name]) => name);
+      if (jobs.length > 1) warn('E_SHAPE_MULTI_JOB', n.id, `agent 节点「${n.id}」同时承担 ${jobs.join(' + ')}：每个 agent 只负一个职责，拆成几个节点（确定性部分改脚本）`, 'with.request', { jobs });
+      // determinism
+      if (DETERMINISTIC_HINTS.test(t)) warn('E_SHAPE_NOT_DETERMINISTIC', n.id, `agent 节点「${n.id}」做的是能写死的步骤（模板/解析/尺寸/固定命令）：确定性步骤一律 type: script，只有需要理解/判断/创作的一步才给 agent`, 'with.request');
+      // cache (员工一号: a SUGGESTION, only for pure transforms — writing a prompt,
+      // translating, formatting, summarising material: same input, same output by
+      // nature. A creative or evaluating step may want a new result for the same input,
+      // so it is never required; but when it names `cache: reuse`, its key must be whole)
+      const reuse = n.cache?.reuse === true || n.cache === 'reuse';
+      // (员工一号: narrow — a pure transform's REQUEST says so; the block type alone is
+      // not a reason, a design block may be asked to draw)
+      const pureTransform = /写提示词|提示词模板|翻译成|格式化|排版|整理成|总结|摘要|summar/i.test(t);
+      if (!reuse && pureTransform) {
+        warn('E_SHAPE_NO_CACHE', n.id, `agent 节点「${n.id}」是纯变换（把输入变成文本/提示词/摘要）：同输入必然同输出，建议写 cache: reuse——缓存键是 with 绑定的输入 + 参数 + 提示词内容 + 执行器/模型。这不是错误，是分工约定`, 'cache');
+      }
+      if (n.with && typeof n.with === 'object' && Object.values(n.with).some((v) => typeof v === 'string' && RANDOM_IN_WITH.test(v))) {
+        warn('E_SHAPE_CACHE_BROKEN', n.id, `agent 节点「${n.id}」的 with 里有随机值/时间戳：缓存键含 with 绑定的输入，它们每次不同就永远不命中`, 'with');
+      }
+    }
+    if (n?.type === 'script' && typeof n.run === 'string' && /\bopen http|\bcurl\b|\bwget\b/.test(n.run)) {
+      // a fixed command is fine; this rule only flags nothing — kept as a placeholder
+      // for future shape rules that need a script's internals
+    }
+  }
+  const hasArchive = nodes.some((n) => n?.type === 'archive');
+  if (!hasArchive) warn('E_SHAPE_NO_ARCHIVE', null, '流程末尾缺少归档节点：加一个 type: archive（include 写明要收的文件，如 ["**/*.html"]），这次运行写出的文件才会登记成产物、能在记录页打开与下载');
+  return out;
+}
+
+// The one response shape the butler's generation route answers with, whatever the step.
+export function withShape(result, flow) {
+  const shape = flow ? checkFlowShape(flow) : [];
+  return { ...result, ...(shape.length ? { shape } : { shape: [] }) };
+}
+
 export function proposeFlow({ rootDir, question, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {}, prompt = pipelinePrompt, ask = askHomer, kind = 'pipeline', run = null } = {}) {
   const chat = kind === 'question';
   const askPipeline = (args) => (chat
@@ -675,11 +751,16 @@ export function proposeFlow({ rootDir, question, timeoutMs = TIMEOUT_MS, spawn =
         };
       }
       const errors = validateFlow(flow, { file: '<flow from the butler>', p0: true, projectDir: rootDir, strictStart: false });
+      // #75: the shape check rides WITH the validator's result — the shape problems are
+      // listed one by one beside the errors, as suggestions (员工一号: they do not block
+      // the YAML, saving or running; the validator alone decides `flow`).
+      const shape = checkFlowShape(flow);
       return {
         kind: chat ? 'flow' : 'pipeline',
         yaml,
         flow: errors.length ? null : flow,
         errors,
+        ...(shape.length ? { shape } : {}),
         answer: out.answer,
         sources: out.sources ?? [],
         runtime: out.runtime ?? null,
