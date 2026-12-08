@@ -32,6 +32,18 @@ node --test test/browser-*.test.js
 - `src/serve.js` — Live: `/healthz`, `/snapshot`, `/events?since=N` (SSE), plus the M2-A canvas routes below.
 - `test/` — A1, A2.1/A2.2/A2.4, A4.1/A4.3, A5.2/A5.4/A5.5/A5.8/A5.9/A5.11/A5.12.
 
+## A node's own model provider, on this machine only (#70)
+
+The canvas can store one provider per **agent node**: `GET/POST/DELETE /node-provider`
+writes `.forge/credentials/<node id>.json` (mode 0600) with `{executor, model?, base_url,
+auth, key}`. The key only ever goes to the executor it was written for, at run time
+(`claude-code`: `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY`;
+`codex`: a temporary `CODEX_HOME` deleted when the step ends; `opencode`: stored but
+**not injected** — it reads a config file, and the node's record says so). It is never
+written into `flows/`, an event or the records page, and no answer returns it.
+`GET /runtime-info` says which of the three CLIs this machine has, their versions and
+the models `opencode models` lists.
+
 ## Real runtime for the design stage (M2-B, opt-in)
 
 By default every stage still runs the fake runner (`fixtures/fake-runner.js`);

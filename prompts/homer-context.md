@@ -8,6 +8,7 @@
 - AgentForge (implementation, M1 draft)：Implementation side of the AgentForge P0 pilot, written against
  - A real browser in the tests (optional)：Two tests check pages the way a person sees them (test/browser-canvas.test.js,
  - What is here：- bin/forge.js — CLI: run, rerun, abort, accept, replay, incremental, verify-chain, snapshot, serve.
+ - A node's own model provider, on this machine only (#70)：The canvas can store one provider per agent node: GET/POST/DELETE /node-provider
  - Real runtime for the design stage (M2-B, opt-in)：By default every stage still runs the fake runner (fixtures/fake-runner.js);
  - Canvas prototype (M2-A)：node bin/forge.js serve, then open http://127.0.0.1:8787/ui (the static
  - Fake runner contract：fixtures/fake-runner.js <stage>; FORGE_FAKE selects the branch:
@@ -69,6 +70,7 @@
  - 附：本文引用的文件与行：src/run.js、src/eventlog.js、src/validate.js、protocol/v1/spec.json、blocks/design/v1.yaml、flows/main.yaml、docs/error-codes.md；文档条文 v2.4 §2.3、§3.1、§3.2、A4.4、A5.5、A5
  - 附二：design 接 opencode（#流水线:#24，2026-12-01）：§6 的三件已由 shangxinha 拍定：运行时 = 本机 opencode，密钥放 18991 那台部署机（凭据对象 #23），只把 design 一个阶段接真模型。落在代码里的样子：
  - 附三：节点可指定执行器 + 固定前缀（#流水线:#26，员工一号 06fde83b）：- 解析：node.runtime.executor（Flow）> AgentSpec runtime.runner > 平台默认 opencode；runtime.model 可随其一并给。不自动选；名字不在 opencode | claude-code | codex（加测试用的 fake）里 → E_RUNTIM
+ - 附四：这台机器上的 provider（#流水线:#70，shangxinha 2026-12-08）：shangxinha 拍板：只允许预支持的三种 CLI（opencode | claude-code | codex，测试另用 fake），不开放注册任意程序；一个 agent 节点的 provider（接口地址 + 认证 + key）只存本机，文件名用节点 id。
 
 ## docs/sub-pipeline.md
 - 子流水线节点 type: pipeline（#流水线:#36）：一句话：一个节点 = 一次独立的子 run。父 run 在自己的事件链里只记这件事的结果摘要；
@@ -148,6 +150,7 @@
 ### /ui（画布）
 - 是什么：把一条流水线画成方块和连线的页面。
 - 怎么用：上方「样例」选一条现成的（或「打开 YAML」）；点方块在右侧看/改它的配置；底部「运行」按当前参数跑一次（页面用的是演示执行器）；「高级」里有导出、校验与运行时用的路径。
+- agent 节点的「运行设置」里执行器只列这台机器装了的（没装的置灰、写「本机未安装」），旁边「重新检测」可再查一次；下面是「这台机器上的 provider」：地址 + 认证方式 + key，保存后只显示「已配置」，可「更换 / 清除」。key 只存本机 .forge/credentials/<节点 id>.json，跑节点时注入，不写 flows/、不进事件与记录；opencode 暂不支持在这里配 provider（可以存，但跑时不会注入）。
 - 结果在哪看：画布下方的运行条选一次运行，方块会按状态着色；真正的结果去 /records。
 
 ### /records（运行记录）

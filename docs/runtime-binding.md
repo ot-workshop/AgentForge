@@ -96,3 +96,13 @@
 - **失败码不新增**：起不来/非 0 → `E_RUNTIME_UNAVAILABLE`；超时 → `E_RUNTIME_TIMEOUT`；退出 0 但无产物或无可解析事件 → `E_RUNTIME_NO_ARTIFACT`；401/429 → `E_RUNTIME_AUTH` / `E_RUNTIME_QUOTA`。`submit.runtime.name` 记实际执行器，`model` 记钉住的模型。
 - **固定前缀**：`prompts/<executor>.md` 是每个执行器一份的提示词模板，第一个 `$SLOT`（`Stage:`）之前的部分逐字节固定（系统角色 + 流程规则 + 「只写 plan.md」），之后才是 run/节点目录/任务。编排器把整段提示词放进任务书的 `prompt` 字段，适配器原样写到 stdin；两次调用的 stdin 前缀相同，变量部分不同（`test/executors.test.js` 逐字节断言）。
 - **测试用**：`forge run … --runtime design --runtime-bin <path>` 钉住 `--runtime` 那个节点的二进制；`agents/architect.yaml` 现在写 `runner: opencode`（不再 `fake`），测试里改为 `fake` 并给 `--runtime-bin`。
+
+## 附四：这台机器上的 provider（#流水线:#70，shangxinha 2026-12-08）
+
+shangxinha 拍板：只允许预支持的三种 CLI（`opencode | claude-code | codex`，测试另用 `fake`），**不开放注册任意程序**；一个 agent 节点的 provider（接口地址 + 认证 + key）**只存本机**，文件名用节点 id。
+
+- **位置**：`.forge/credentials/<节点 id>.json`（目录 0700、文件 0600，先写临时文件再改名）。内容 `{executor, model?, base_url, auth, key}`；`auth` 是 `x-api-key`（→ `ANTHROPIC_API_KEY` / codex `api_key`）或 `bearer`（→ `ANTHROPIC_AUTH_TOKEN` / codex `auth_token`）。
+- **接口**：`GET /runtime-info[?flow=]`（三种执行器是否检测到 + 版本 + 可问到的模型；带 flow 时每个 agent 节点解析到的执行器/来源/模型/provider 状态）、`GET/POST/DELETE /node-provider`。POST 只接受**该 flow 里真有的 agent 节点**，执行器在名单内，`base_url` 为 http(s)，key 一行非空；回答只有 `{configured, executor, model?, base_url, auth}`——**不含 key**。
+- **运行**：provider 经任务书 `task.provider` 到适配器，由适配器在 `runtimeEnv()` 之上只给真正要跑的那个程序。文件里记了执行器，与节点实际执行器不一致就**不用**（记录「not used: stored for X」）；`opencode` 本轮不注入（它读配置文件；记录「not used: opencode needs a config file…」，接口回 `{injected:false}`）。provider 给 `model` 时，节点自己的 `runtime.model` 优先；有 provider 的节点不吃 reuse 命中。
+- **不外泄**：key 不写 `flows/`、事件、运行目录、`run.start`；适配器的回答、`submit`、错误在进事件前逐字掩掉（测试里假 CLI 故意回打 key，事件只有 `[masked]`）。
+- **执行器的裸名**：适配器把 `claude` 这类裸名解析成 PATH 里的**文件**再 spawn（此前用清洗过的 env 解析，不在 `/usr/bin` 的 CLI 会 `ENOENT`）；`FORGE_RUNTIME_BIN || binary || executor` —— run 路径下前两者恒等，#26/#48 的语义不变。
