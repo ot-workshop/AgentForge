@@ -103,7 +103,9 @@ export function stageProducts(events) {
     const s = e.payload?.submit ?? {};
     const ok = lastOk.get(e.stage) === e;
     const arts = Array.isArray(s.artifacts) ? s.artifacts : [];
-    if (!arts.length) continue;
+    // #69 (员工一号's review): a step that wrote no product still gets a row, said as
+    // 「（无产物）」 in the page — the reader sees that it ran and left nothing
+    if (!arts.length) { rows.push({ stage: e.stage, iteration: e.iteration, ok, path: null, kind: null, none: true }); continue; }
     for (const a of arts) rows.push({ stage: e.stage, iteration: e.iteration, ok, path: a?.path ?? null, kind: a?.kind ?? null });
   }
   return rows;
