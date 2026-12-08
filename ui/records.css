@@ -80,3 +80,5 @@ table.tools-table td.raw { max-width: 28rem; word-break: break-all; }
 #artifact-body iframe.artifact-frame { width: 100%; height: 26rem; border: 1px solid #d6dbe3; border-radius: 6px; background: #fff; }
 #artifact-body p.artifact-error { color: #b91c1c; }
 button.open-artifact, a.open-artifact { font: inherit; font-size: 12px; cursor: pointer; }
+/* #73: no registered product -> 「下载全部产物」 is inert */
+#bundle-link.disabled { color: #9ca3af; pointer-events: none; text-decoration: line-through; }

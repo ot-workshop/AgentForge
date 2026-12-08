@@ -171,3 +171,21 @@ test('#73: a file product carries an 「打开」 button, and opening it loads t
   assert.match(seen[0] ?? '', /\/records\/artifact\?run=r1&path=\.forge%2Fruns%2Fr1%2Fnode%2Fp%401%2Fplan\.md/);
   assert.equal(doc.getElementById('artifact-drawer').hidden, false, 'the drawer opens');
 });
+
+test('#73: 「下载全部产物」 links to the bundle; with no registered product it is inert and says so', () => {
+  const doc = fakeDocument();
+  const page = createPage(doc);
+  page.__setRunId('r1');
+  page.__setEvents([
+    { seq: 1, stage: 'p', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { artifacts: [{ path: 'node/p@1/plan.md', kind: 'file' }], summary: 'p', evidence: [] } } },
+  ]);
+  page.renderRunFacts();
+  let a = doc.getElementById('bundle-link');
+  assert.equal(a.href, '/records/artifact-bundle?run=r1');
+  assert.equal(a.classList.contains('disabled'), false);
+  page.__setEvents([{ seq: 1, stage: 'p', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { artifacts: [], summary: 'p', evidence: [] } } }]);
+  page.renderRunFacts();
+  a = doc.getElementById('bundle-link');
+  assert.equal(a.classList.contains('disabled'), true, 'nothing registered: the button is inert');
+  assert.equal(doc.getElementById('bundle-note').textContent, '这次运行没有登记产物');
+});
