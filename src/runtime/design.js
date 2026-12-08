@@ -561,11 +561,12 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       }
       // Exit 0 is not success: the runtime must have said something in its JSON
       // event stream and must have written plan.md. A conversation alone proves
-      // nothing (员工一号 3d9f848d / #24).
+      // nothing (员工一号 3d9f848d / #24). #72: an empty plan.md is no plan either —
+      // it used to pass this gate and be published as a product.
       const abs = path.join(runDir, 'plan.md');
       const planPath = planPathOf(task, abs);
       const planText = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-      if (timedOut && !planText) {
+      if (timedOut && !planText.trim()) {
         return reject(fail('E_RUNTIME_TIMEOUT', {
           action: 'none: rerun to retry',
           stage: 'design',
@@ -576,7 +577,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
           finished_at: endsAt,
         }));
       }
-      if (!planText) {
+      if (!planText.trim()) {
         return reject(fail('E_RUNTIME_NO_ARTIFACT', {
           action: 'make the runtime write plan.md in its own directory, or fix the prompt/runtime',
           artifact: planPath,
@@ -590,7 +591,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       }
       if (parsed.events === 0) {
         return reject(fail('E_RUNTIME_NO_ARTIFACT', {
-          action: 'the runtime printed no JSON events; pass --format json through and check its version',
+          action: 'the runtime printed no JSON events: check that it got the prompt on stdin (an empty one is no task) and that --format json reaches it',
           artifact: planPath,
           exit: code,
           events: 0,

@@ -1628,6 +1628,11 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    // #72: the task book travels in the environment, so the adapter's stdin can stay
+    // CLOSED — the adapter writes the prompt to the runtime itself (opencode reads it
+    // from stdin; claude's `--print` with an empty stdin answers nothing at all). An
+    // open, never-written pipe here is what kept a prompt from arriving.
+    child.stdin.end();
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -1677,10 +1682,6 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     child.on('error', (e) => finish({ submitError: unavailable(e.code ?? e.message, 'install the runtime or check FORGE_RUNTIME_BIN'), submit: null }));
     child.stdout.on('data', (c) => (stdout += c));
     child.stderr.on('data', (c) => (stderr += c));
-    child.stdin.on('error', () => { /* the adapter may exit before reading its input */ });
-    // Kept for an adapter that still reads the book from stdin; the current one
-    // uses FORGE_TASK_BOOK, because opencode needs stdin for its prompt.
-    child.stdin.end(JSON.stringify(task));
     child.on('close', async (code, signal) => {
       // Node lifecycle §4: the exit is clean only when the node's whole group is
       // gone after close. Measured here, recorded by the caller; never changes rc.

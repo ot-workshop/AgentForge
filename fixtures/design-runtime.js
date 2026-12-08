@@ -11,8 +11,15 @@ async function main() {
   let task;
   try {
     // src/run.js hands the book in FORGE_TASK_BOOK: opencode reads stdin as its
-    // prompt, so stdin cannot carry the book to the runtime below.
-    task = JSON.parse(process.env.FORGE_TASK_BOOK || fs.readFileSync(0, 'utf8'));
+    // prompt, so stdin cannot carry the book to the runtime below. #72: when the book
+    // came that way, stdin still belongs to the caller (src/run.js closes it right
+    // after the spawn) — reading it drains the pipe, so nothing is left open.
+    if (process.env.FORGE_TASK_BOOK) {
+      try { fs.readFileSync(0, 'utf8'); } catch { /* no stdin at all */ }
+      task = JSON.parse(process.env.FORGE_TASK_BOOK);
+    } else {
+      task = JSON.parse(fs.readFileSync(0, 'utf8'));
+    }
   } catch {
     process.stderr.write('design-runtime: task book is not JSON\n');
     return 2;

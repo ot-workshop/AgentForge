@@ -318,3 +318,19 @@ test('a real-runtime design node with flow params and a model pin gets an expand
   assert.match(prompt, /Task: plan ai/, 'the request is the expanded one');
   assert.ok(!prompt.includes('{{params.topic}}'), 'no unexpanded template reaches the runtime');
 });
+
+test('#72: an empty plan.md is no plan (E_RUNTIME_NO_ARTIFACT), not a product', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-empty-plan-'));
+  const bin = path.join(dir, 'empty-plan.cjs');
+  fs.writeFileSync(bin, [
+    '#!/usr/bin/env node',
+    "process.argv[2] === '--version' && (console.log('empty-plan 1.0'), process.exit(0));",
+    "require('fs').writeFileSync('plan.md', '');",
+    "process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'done' } }) + String.fromCharCode(10));",
+  ].join('\n'), { mode: 0o755 });
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-empty-run-'));
+  await assert.rejects(
+    () => runDesign({ binary: bin, task: { v: 1, run_id: 'e1', stage: 'design', iteration: 1, doc: null, request: 'x', prompt: 'x', node_dir: runDir }, runDir, timeoutS: 20 }),
+    (e) => { assert.equal(e.code, 'E_RUNTIME_NO_ARTIFACT', JSON.stringify(e)); return true; },
+  );
+});

@@ -423,3 +423,40 @@ test('#72: a binary named by PATH runs as the file PATH names, and keeps its dia
   // and the dialect stayed claude's: a single `result` document was read as the answer
   assert.match(JSON.stringify(end.payload.submit), /wrote plan/);
 });
+
+// #72: the prompt reaches the program the adapter starts. The run's own prompt lives
+// in the task book; a prompt that never arrives is a run with nothing to do (claude's
+// `--print` with an empty stdin answers nothing) — so a whole prompt must be on the
+// runtime's stdin, starting with the executor's fixed prefix and carrying the request.
+test('#72: the runtime gets the prompt on stdin (a whole one), not an empty pipe', () => {
+  const root = workspace({ executor: 'claude-code' });
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  // a claude-shaped fake: says what version it is, reads its stdin to EOF, writes
+  // plan.md and answers with the first line of what it got (one JSON document)
+  const body = [
+    "if (process.argv[2] === '--version') { console.log('2.1.335 (fake claude)'); process.exit(0); }",
+    "let input = '';",
+    "process.stdin.on('data', (c) => (input += c));",
+    "process.stdin.on('end', () => {",
+    "  require('fs').writeFileSync('plan.md', '# plan by the fake claude\\n');",
+    "  process.stdout.write(JSON.stringify({ type: 'result', result: 'got ' + input.length + ' bytes | ' + input.split(String.fromCharCode(10)).find((l) => l.trim()) }) + String.fromCharCode(10));",
+    "});",
+  ].join('\n');
+  namedBin(binDir, 'claude', body);
+  const res = run(root, 'p8', withPath(binDir, { FORGE_RUNTIME_BIN: path.join(binDir, 'claude') }));
+  const ev = readEvents(path.join(root, '.forge', 'runs', 'p8', 'events.jsonl')).events;
+  const end = ev.find((e) => e.type === 'stage.end' && e.stage === 'design');
+  assert.ok(end, res.stderr);
+  const submit = end.payload.submit;
+  assert.ok(submit, JSON.stringify(end.payload.error ?? {}));
+  assert.equal(submit.status, 'ok');
+  // the answer is the fake's sentence about the prompt it received
+  const m = /got (\d+) bytes \| (.*)$/.exec(submit.summary ?? '');
+  assert.ok(m, submit.summary);
+  assert.ok(Number(m[1]) > 500, `the prompt arrived whole (${m[1]} bytes)`);
+  // it starts with the executor's fixed prefix (prompts/claude-code.md up to its first slot)
+  const prefixFile = fs.readFileSync(path.join(REPO, 'prompts', 'claude-code.md'), 'utf8');
+  const cut = /\$[A-Z_]+/.exec(prefixFile)?.index ?? prefixFile.length;
+  const fixed = prefixFile.slice(0, cut).split('\n').find((l) => l.trim());
+  assert.ok(m[2].includes(fixed.trim()), `the prompt opens with the prefix line: ${m[2]}`);
+});
