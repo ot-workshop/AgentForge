@@ -989,3 +989,45 @@ test('#70 the provider is stored per node, 0600, with only its status returned',
   assert.match(server, /url\.pathname === '\/runtime-info' \|\| url\.pathname === '\/node-provider'/);
   assert.match(server, /'\/runtime-info' \|\| url\.pathname === '\/node-provider'\s*\)\s*\{\s*return runtimeRoute/);
 });
+
+// #76 (员工一号): the contract of the generation route's `shape` — absent when the flow
+// is shape-clean, an array (each entry naming its node) when it is not; the page reads
+// "no key" and "a list" both without error.
+test('#76 /homer/pipeline: no shape problems means no `shape` key; problems mean an array naming the node', async () => {
+  // shape-clean: write a prompt (pure transform, cached) → draw → archive, a valid flow
+  const clean = ['id: clean', 'version: 1', 'entry: start', 'nodes:', '  - id: start', '    type: start',
+    '    params:', '      goal: { type: string, default: "x" }',
+    '  - id: prompt', '    uses: block:design@1', '    cache: reuse', '    with:', '      request: "写提示词：{{params.goal}}"',
+    '  - id: draw', '    uses: block:design@1', '    with:', '      request: "画图：把刚才的提示词画成猫骑自行车"',
+    '  - id: collect', '    type: archive', '    include: ["**/*.html"]', 'edges:', '  - { from: start, to: prompt }', '  - { from: prompt, to: draw }', '  - { from: draw, to: collect }'].join('\n');
+  const p1 = project({ answer: `一个流程。\n${F}yaml\n${clean}\n${F}` });
+  const s1 = await serve(p1.root);
+  try {
+    const r = await post(s1.port, '/homer/pipeline', { question: '写提示词再画图' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.errors, []);
+    assert.ok(r.body.yaml);
+    assert.equal('shape' in r.body, false, 'a clean flow has no shape key at all');
+  } finally {
+    s1.s.close();
+  }
+  // problems: one agent with three jobs, no archive
+  const bad = ['id: bad', 'version: 1', 'entry: start', 'nodes:', '  - id: start', '    type: start',
+    '  - id: all', '    uses: block:design@1', '    with:', '      request: "写提示词并画图、再评价结果"',
+    'edges:', '  - { from: start, to: all }'].join('\n');
+  const p2 = project({ answer: `一个流程。\n${F}yaml\n${bad}\n${F}` });
+  const s2 = await serve(p2.root);
+  try {
+    const r = await post(s2.port, '/homer/pipeline', { question: '做一条流程' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.ok(Array.isArray(r.body.shape) && r.body.shape.length >= 2, JSON.stringify(r.body.shape));
+    const multi = r.body.shape.find((x) => x.code === 'E_SHAPE_MULTI_JOB');
+    assert.ok(multi && multi.node === 'all', JSON.stringify(r.body.shape));
+    assert.ok(r.body.shape.some((x) => x.code === 'E_SHAPE_NO_ARCHIVE'));
+    // suggestions never become validator errors, and the YAML is still offered
+    assert.deepEqual(r.body.errors, []);
+    assert.ok(r.body.yaml);
+  } finally {
+    s2.s.close();
+  }
+});
