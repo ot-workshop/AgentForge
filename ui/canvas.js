@@ -1209,15 +1209,147 @@ const CONTROL_PARENTS = new Set(['runtime']);
 // chosen — and only a real change writes `runtime.executor`.
 export const RUNTIME_DEFAULT_LABEL = '按 agent 规范 / 平台默认';
 
+// #70: which CLIs this machine has, asked once and kept on the page (the 「重新检测」
+// button asks again). A select is built from the catalog's three names plus this
+// answer: an executor that is not installed stays listed but is greyed out and says
+// so — a flow that names it can still be opened and read, just not picked anew.
+export const runtimeInfo = { loaded: false, error: null, executors: {}, pending: null };
+export function loadRuntimeInfo({ force = false } = {}) {
+  if (runtimeInfo.loaded && !force) return Promise.resolve(runtimeInfo);
+  if (runtimeInfo.pending && !force) return runtimeInfo.pending;
+  const p = fetch(`/runtime-info?flow=${encodeURIComponent(state.flowFile ?? '')}`)
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((j) => {
+      runtimeInfo.executors = j?.executors ?? {};
+      runtimeInfo.loaded = true;
+      runtimeInfo.error = null;
+      return runtimeInfo;
+    })
+    .catch((e) => {
+      runtimeInfo.error = String(e?.message ?? e);
+      return runtimeInfo;
+    })
+    .finally(() => { runtimeInfo.pending = null; });
+  runtimeInfo.pending = p;
+  return p;
+}
+
+export function executorOptions(c) {
+  const base = runtimeSelectOptions(c);
+  if (c.name !== 'executor') return base;
+  return base.map((o) => {
+    const e = runtimeInfo.executors?.[o.value];
+    if (!e || e.detected) return o;
+    return { ...o, label: `${o.label}（本机未安装${e.error ? `：${e.error}` : ''}）`, undetected: true };
+  });
+}
+
 function panelRuntime(n) {
   const rt = n.runtime && typeof n.runtime === 'object' ? n.runtime : {};
   const wrap = elt('fieldset', 'group');
   wrap.append(elt('legend', '', '运行设置（runtime）'));
+  // #70: the detection is asked once per page (the button below asks again)
+  if (!runtimeInfo.loaded && !runtimeInfo.pending) loadRuntimeInfo().then(() => { if (state.sel?.kind === 'node' && state.sel.id === n.id) render(); });
   for (const c of formModelRuntime(n)) wrap.append(buildRuntimeControl(n, c));
+  // #70: what was detected, and the way to ask again
+  const info = elt('p', 'muted runtime-detected');
+  const names = ['opencode', 'claude-code', 'codex'];
+  if (!runtimeInfo.loaded) info.textContent = runtimeInfo.error ? `检测失败：${runtimeInfo.error}` : '正在检测这台机器上有哪些执行器…';
+  else info.textContent = `本机：${names.map((k) => `${k} ${runtimeInfo.executors[k]?.detected ? '✓' : '✗'}`).join(' · ')}${runtimeInfo.error ? `（上次检测失败：${runtimeInfo.error}）` : ''}`;
+  const again = elt('button', '', '重新检测');
+  again.addEventListener('click', () => { again.disabled = true; loadRuntimeInfo({ force: true }).then(() => { again.disabled = false; render(); }); });
+  const line = elt('div', 'row');
+  line.append(info, again);
+  wrap.append(line);
   const clear = elt('button', '', '清空运行设置');
   clear.addEventListener('click', () => { delete n.runtime; markDirty(); render(); });
   wrap.append(clear);
+  wrap.append(providerBlock(n));
   return wrap;
+}
+
+// ---- #70: a node's own provider (this machine only, write-only) ------------------
+// The key never comes back: the panel shows 「已配置 · 更换 / 清除」 and an empty input.
+// The file is .forge/credentials/<node id>.json (0600), written by POST /node-provider.
+export function providerBlock(n) {
+  const sec = elt('fieldset', 'group provider-box');
+  sec.append(elt('legend', '', '这台机器上的 provider（本机专用）'));
+  const body = elt('div', 'provider-body');
+  sec.append(body);
+  const sayProvider = (text, bad = false) => body.append(elt('p', bad ? 'provider-msg bad' : 'provider-msg', text));
+  const save = (initial) => {
+    // the writing form: executor + model + base URL + auth + key, all empty again after
+    const form = elt('fieldset', 'group provider-form');
+    const add = (label, input) => { form.append(field(label, input)); return input; };
+    const exSel = add('执行器', document.createElement('select'));
+    for (const k of ['claude-code', 'codex', 'opencode']) {
+      const e = runtimeInfo.executors?.[k];
+      exSel.append(new Option(e && !e.detected ? `${k}（本机未安装）` : k, k));
+    }
+    exSel.value = initial.executor ?? (n.runtime?.executor === 'codex' ? 'codex' : 'claude-code');
+    const model = add('模型', document.createElement('input'));
+    model.type = 'text';
+    model.placeholder = n.runtime?.model ?? '模型名（可留空，用节点/执行器的默认）';
+    const url = add('base URL', document.createElement('input'));
+    url.type = 'text';
+    url.placeholder = 'https://…（留空则用执行器自己的默认地址）';
+    const auth = add('认证方式', document.createElement('select'));
+    auth.append(new Option('x-api-key', 'x-api-key'), new Option('bearer', 'bearer'));
+    const key = add('key', document.createElement('input'));
+    key.type = 'password';
+    key.autocomplete = 'off';
+    key.placeholder = '只写不读：保存后这里就清空';
+    const go = elt('button', '', '保存到这台机器');
+    go.addEventListener('click', async () => {
+      go.disabled = true;
+      try {
+        const r = await fetch('/node-provider', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ node: n.id, flow: state.flowFile ?? '', executor: exSel.value, model: model.value.trim() || undefined, base_url: url.value.trim() || undefined, auth: auth.value, key: key.value }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j?.errors?.[0]?.fix?.action ?? `HTTP ${r.status}`);
+        key.value = '';
+        renderStatus(j);
+      } catch (e) {
+        go.disabled = false;
+        sayProvider(`没有保存：${e.message}`, true);
+      }
+    });
+    form.append(go);
+    if (initial.configured) body.append(elt('p', 'muted', '更换：填好新的值再保存，会覆盖原来那份；清除：只删这台机器上的文件。'));
+    body.append(form);
+  };
+  const renderStatus = (st) => {
+    body.replaceChildren();
+    const p = elt('p', 'provider-status');
+    if (st?.configured) {
+      p.append(elt('b', '', '已配置'), elt('span', '', ` 执行器 ${st.executor ?? '（旧文件未记）'}${st.base_url ? ` · ${st.base_url}` : ''}${st.auth && st.auth !== 'none' ? ` · ${st.auth}` : ''}${st.model ? ` · 模型 ${st.model}` : ''}`));
+      const change = elt('button', '', '更换');
+      const clear = elt('button', 'danger', '清除');
+      change.addEventListener('click', () => { change.disabled = clear.disabled = true; save(st); });
+      clear.addEventListener('click', () => {
+        clear.disabled = change.disabled = true;
+        fetch(`/node-provider?node=${encodeURIComponent(n.id)}`, { method: 'DELETE' })
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+          .then((j) => renderStatus(j))
+          .catch((e) => sayProvider(`清除失败：${e.message}`, true));
+      });
+      const row = elt('div', 'row');
+      row.append(change, clear);
+      body.append(p, row);
+    } else {
+      p.append(elt('b', '', '未配置'), elt('span', 'muted', ' 不配就用这台机器上这个执行器自己的登录 / 默认地址'));
+      body.append(p);
+      save({});
+    }
+  };
+  fetch(`/node-provider?node=${encodeURIComponent(n.id)}`)
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((st) => renderStatus(st))
+    .catch((e) => { body.replaceChildren(elt('p', 'muted', `读不到 provider 状态（${e.message}）`)); });
+  return sec;
 }
 
 function formModelRuntime(n) {
@@ -1237,7 +1369,11 @@ function buildRuntimeControl(n, c) {
   else if (c.control === 'number') { input = document.createElement('input'); input.type = 'number'; input.value = cur ?? ''; }
   else if (c.control === 'select') {
     input = document.createElement('select');
-    for (const o of runtimeSelectOptions(c)) input.append(new Option(o.label, o.value));
+    for (const o of executorOptions(c)) {
+      const opt = new Option(o.label, o.value);
+      if (o.undetected) opt.disabled = true;
+      input.append(opt);
+    }
     input.value = cur ?? '';
   }
   else { input = document.createElement('input'); input.type = 'text'; input.value = cur ?? ''; input.placeholder = '未设'; }

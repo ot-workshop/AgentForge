@@ -448,7 +448,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
   // orchestrator (the node's executor, or an explicit pin) — else the node's
   // executor name by default — else the constructor's `binary`. The version probe
   // asks the SAME program that runs the node (a codex node once reported "opencode").
-  binary = process.env.FORGE_RUNTIME_BIN || task.executor || binary;
+  binary = process.env.FORGE_RUNTIME_BIN || binary || task.executor;
   const version = await readRuntimeVersion(binary, runDir);
   // #26: one fixed prefix per executor, then the variable part.
   // prompts/<executor>.md lives in the PROJECT, not in the node's cwd: the
@@ -486,10 +486,15 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       const flag = { codex: '-m', opencode: '-m', 'claude-code': '--model' }[dialect] ?? '-m';
       argv.splice(at, 0, flag, String(task.model));
     }
+    // #70: this node's own provider (stored on this machine for THIS executor) is
+    // handed to the program that actually runs — set after the clean env, so a mapped
+    // binary (claude/codex) gets it and no other executor does. It is never printed:
+    // argv is unchanged and every error path below scrubs the values.
+    const providerEnv = task.provider && typeof task.provider === 'object' && !Array.isArray(task.provider) ? Object.fromEntries(Object.entries(task.provider).filter(([k, v]) => /^[A-Z][A-Z0-9_]*$/.test(k) && typeof v === 'string' && v)) : {};
     const child = spawn(binary, argv, {
       cwd: runDir,
       // The prompt is on stdin; opencode must not pre-read it as its own message.
-      env: runtimeEnv(executor, process.env),
+      env: { ...runtimeEnv(executor, process.env), ...providerEnv },
       detached: process.env.FORGE_NODE_LEADER !== '1',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -543,8 +548,10 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       if (timedOut || signal) {
         return reject(Object.assign(structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'none: rerun to retry', stage: 'design', timeout_s: timeoutS, signal: signal ?? null, detail: timedOutNote ? `${timedOutNote}; ${detail}` : detail } }), { exitCode: 1 }));
       }
-      if (code === 401 || /401|unauthori[sz]ed|invalid_api_key|api key/i.test(stderr)) {
-        return reject(fail('E_RUNTIME_AUTH', { action: 'ask-credential-holder', runtime: 'opencode', detail }));
+      // #70: this can be the endpoint this node's provider named refusing the
+      // credential it holds — what the canvas's 「更换」 is for (key never in it).
+      if (code === 401 || /401|unauthori[sz]ed|invalid.?x-?api-?key|api key/i.test(stderr)) {
+        return reject(fail('E_RUNTIME_AUTH', { action: 'ask-credential-holder', runtime: executor, detail }));
       }
       if (/quota|rate.?limit|429|insufficient/i.test(stderr)) {
         return reject(fail('E_RUNTIME_QUOTA', { action: 'stop; do not auto-resume', detail }));

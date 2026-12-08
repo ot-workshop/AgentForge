@@ -112,3 +112,8 @@ ol.steps li.todo { color: #1f2937; font-weight: 600; }
 .agent-info ul.agent-list, .agent-info ul.agent-memory { margin: 2px 0 6px 16px; font-size: 12px; }
 .agent-info pre.agent-prompt-text { max-height: 14rem; overflow: auto; font: 11px/1.4 ui-monospace, monospace; background: #f3f5f8; padding: 6px; border-radius: 6px; }
 .agent-info details.agent-prompt { margin: 4px 0; }
+/* #70: a node's own provider — write-only, its status line says 已配置 or 未配置 */
+.runtime-detected { margin: 6px 0 0; font-size: 12px; }
+.provider-status { margin: 2px 0; font-size: 12px; word-break: break-all; }
+.provider-msg { margin: 4px 0; font-size: 12px; }
+.provider-msg.bad { color: #b91c1c; }
