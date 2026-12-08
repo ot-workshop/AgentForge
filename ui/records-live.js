@@ -238,3 +238,24 @@ export function reusedLine(runEndEvent) {
   const n = runEndEvent?.payload?.reusedSteps;
   return typeof n === 'number' && n > 0 ? `复用 ${n} 步` : '';
 }
+
+// ---- #73: opening a run's product from the records page ------------------------------
+// A product path in an event is usually relative to the project
+// (`.forge/runs/<run>/node/<stage>@<n>/plan.md`); the artifact route takes either shape,
+// so the page sends it as recorded. The rest is pure so `node --test` can check it.
+export function artifactUrl(runId, p, { download = false } = {}) {
+  if (!runId || typeof p !== 'string' || !p) return null;
+  return `/records/artifact?run=${encodeURIComponent(runId)}&path=${encodeURIComponent(p)}${download ? '&download=1' : ''}`;
+}
+
+// How the drawer shows one file: text in a <pre>, HTML in a sandboxed iframe, anything
+// else as a download. The size (from the response, when known) decides the over-size case.
+const TEXT_EXT = /\.(md|markdown|txt|json|yaml|yml|csv|log)$/i;
+const HTML_EXT = /\.(html?|svg)$/i;
+export function artifactPreview(p, size = 0) {
+  if (typeof p !== 'string' || !p) return 'download';
+  if (Number.isFinite(size) && size > 2 * 1024 * 1024) return 'download';
+  if (HTML_EXT.test(p)) return 'html';
+  if (TEXT_EXT.test(p)) return 'text';
+  return 'download';
+}

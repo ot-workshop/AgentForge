@@ -34,8 +34,16 @@
       </section>
       <section id="facts-products" class="fact">
         <h3>各节点产物</h3>
-        <table><thead><tr><th>节点</th><th>路径</th><th>种类</th></tr></thead><tbody></tbody></table>
+        <table><thead><tr><th>节点</th><th>路径</th><th>种类</th><th>打开</th></tr></thead><tbody></tbody></table>
         <p class="empty" hidden>这次运行没有节点写出产物。</p>
+      </section>
+      <!-- #73: a product, opened in place. Text in a <pre>; HTML in an iframe that is
+           sandboxed twice (this attribute, and the response's own CSP) with no same-origin. -->
+      <section id="artifact-drawer" class="fact" hidden>
+        <h3>预览 <span id="artifact-name" class="muted"></span></h3>
+        <p id="artifact-note" class="muted">HTML 预览在沙箱中，脚本不会访问本页面数据。</p>
+        <div id="artifact-body"></div>
+        <p><a id="artifact-download" href="#" download>下载</a> <button id="artifact-close" type="button">关闭</button></p>
       </section>
       <section id="facts-final" class="fact">
         <h3>最终产物</h3>

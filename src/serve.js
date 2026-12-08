@@ -18,6 +18,7 @@ import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './trig
 import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
 import { startNodeOf } from './flow-start.js';
 import { loadNotesUncached } from './memory.js';
+import { resolveArtifact, previewKind } from './artifacts.js';
 import { parseYaml } from './yamlish.js';
 import { validateFlow, validateP0, applyStrictStart, strictStartFrom } from './validate.js';
 
@@ -379,6 +380,40 @@ function recordsRoute(req, res, url, { rootDir, uiDir }) {
       return true;
     }
     sendJson(res, 200, { version: deployVersion(rootDir), ...recordList(rootDir) });
+    return true;
+  }
+  // #73: ONE file a run left behind, read-only — the records page opens a product with
+  // it. Only inside the run's own directory and never its bookkeeping (src/artifacts.js).
+  if (url.pathname === '/records/artifact') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      methodNotAllowed(res, ['GET', 'HEAD']);
+      return true;
+    }
+    const runId = url.searchParams.get('run') ?? '';
+    const wanted = url.searchParams.get('path') ?? '';
+    const got = resolveArtifact(rootDir, runId, wanted);
+    if (!got.file) {
+      sendJson(res, got.status, { errors: [structuredError({ code: got.code, severity: 'block', locatable: false, path: 'GET /records/artifact', ids: [`run:${runId}`], fix: { action: got.action } })], run: runId, path: wanted });
+      return true;
+    }
+    // #72/#73 (员工一号): an HTML product is untrusted code — the response itself is
+    // sandboxed (CSP) so even a same-origin iframe cannot reach this page's data, and the
+    // page embeds it with `sandbox="allow-scripts"` and no `allow-same-origin`.
+    const kind = previewKind(got.file, got.size);
+    const download = url.searchParams.get('download') === '1' || kind === 'download';
+    const headers = {
+      'Content-Type': got.type,
+      'Content-Length': String(got.size),
+      'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${path.basename(got.file).replace(/["\\\r\n]/g, '_')}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'X-Artifact-Path': got.rel,
+      'X-Preview': kind,
+    };
+    if (got.type.startsWith('text/html')) headers['Content-Security-Policy'] = "sandbox allow-scripts; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(got.file).pipe(res);
     return true;
   }
   const m = /^\/records\/run\/([^/]+)$/.exec(url.pathname);
