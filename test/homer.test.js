@@ -930,11 +930,24 @@ test('#67 the records page shows startup params, every step product and the fina
   ];
   assert.deepEqual(startParams(events), [{ name: 'goal', value: '看站点' }, { name: 'limit', value: 3 }]);
   const rows = stageProducts(events);
-  assert.deepEqual(rows.map((r) => [r.stage, r.path, r.kind]), [['a', 'out/a', 'tree'], ['b', 'b/result.json', 'file']], 'one row per artifact the events record: path + kind');
-  assert.equal(rows.some((r) => r.iteration === 1 && r.stage === 'b'), false, 'the failed attempt wrote no artifact, so it has no row');
+  assert.deepEqual(rows.map((r) => [r.stage, r.path, r.kind, r.none ?? false]), [['a', 'out/a', 'tree', false], ['b', null, null, true], ['b', 'b/result.json', 'file', false]], 'one row per artifact, and #69: a step with none says so');
+  assert.ok(rows.some((r) => r.iteration === 1 && r.stage === 'b' && r.none === true), 'the failed attempt still has a 「（无产物）」 row');
   const fin = finalProducts(events);
   assert.ok(fin.some((f) => f.path === 'b/result.json' && f.stage === 'b'), 'the final product is the last successful step’s');
   assert.deepEqual(finalProducts([]), [], 'nothing when there are no events');
   const html = fs.readFileSync(path.join(REPO, 'ui', 'records.html'), 'utf8');
   for (const id of ['facts-params', 'facts-products', 'facts-final', 'copy-params']) assert.ok(html.includes(`id="${id}"`), id);
+});
+
+// ---- #69 (员工一号's review of #67): the runtime selects and the no-product row ----
+test('#69 an unset runtime select offers 「按 agent 规范 / 平台默认」 first, and picking it writes nothing', () => {
+  const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
+  assert.match(js, /RUNTIME_DEFAULT_LABEL = '按 agent 规范 \/ 平台默认'/, 'the label is the phrase, not opencode');
+  const opts = /export function runtimeSelectOptions\(c\) \{[\s\S]*?\n\}/.exec(js)?.[0];
+  assert.ok(opts, 'the select options are a function a test can read');
+  // the page puts `''` first for executor (the unset state) and every real option after
+  assert.match(opts, /\{ value: '', label: c\.name === 'executor' \? RUNTIME_DEFAULT_LABEL : '（未设）' \}/);
+  // an unset node has no runtime key to write: the group draws from `{}` and a change writes only that key
+  assert.match(js, /const rt = n\.runtime && typeof n\.runtime === 'object' \? n\.runtime : \{\};/);
+  assert.equal(/n\.runtime = \{ timeout_s: 120 \}/.test(js), false, 'no default runtime is invented any more');
 });

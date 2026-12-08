@@ -1204,20 +1204,16 @@ function bindWrite(node, pathArr, wrapperOrInput) {
 
 const CONTROL_PARENTS = new Set(['runtime']);
 
-// #67: the runtime group, shown only when the node already has one (or a part of one)
+// #69 (员工一号's review of #67): the runtime group always shows its fields. An unset
+// executor shows 「按 agent 规范 / 平台默认」 as the choice — not `opencode` looking already
+// chosen — and only a real change writes `runtime.executor`.
+export const RUNTIME_DEFAULT_LABEL = '按 agent 规范 / 平台默认';
+
 function panelRuntime(n) {
-  const rt = n.runtime && typeof n.runtime === 'object' ? n.runtime : null;
-  if (!rt || !Object.keys(rt).length) {
-    const p = elt('p', 'muted', '运行设置（runtime）：未设。需要时在下面的「运行设置」里加超时/模型等。');
-    const add = elt('button', '', '添加运行设置');
-    add.addEventListener('click', () => { n.runtime = { timeout_s: 120 }; markDirty(); render(); });
-    p.append(' ', add);
-    return p;
-  }
+  const rt = n.runtime && typeof n.runtime === 'object' ? n.runtime : {};
   const wrap = elt('fieldset', 'group');
   wrap.append(elt('legend', '', '运行设置（runtime）'));
-  const kids = formModelRuntime(n).map((c, i) => ({ c, el: buildRuntimeControl(n, c) }));
-  wrap.append(...kids.map((k) => k.el));
+  for (const c of formModelRuntime(n)) wrap.append(buildRuntimeControl(n, c));
   const clear = elt('button', '', '清空运行设置');
   clear.addEventListener('click', () => { delete n.runtime; markDirty(); render(); });
   wrap.append(clear);
@@ -1228,12 +1224,23 @@ function formModelRuntime(n) {
   return groupControls(nodeKind(n), 'runtime');
 }
 
+// A runtime select's first option is the unset state (`''`): picking it removes the key.
+// For the executor that state is worded 「按 agent 规范 / 平台默认」.
+export function runtimeSelectOptions(c) {
+  return [{ value: '', label: c.name === 'executor' ? RUNTIME_DEFAULT_LABEL : '（未设）' }, ...(c.options ?? []).map((o) => ({ value: o, label: o }))];
+}
+
 function buildRuntimeControl(n, c) {
+  const cur = n.runtime && typeof n.runtime === 'object' ? n.runtime[c.name] : undefined;
   let input;
-  if (c.control === 'checkbox') { input = document.createElement('input'); input.type = 'checkbox'; input.checked = n.runtime?.[c.name] === true; }
-  else if (c.control === 'number') { input = document.createElement('input'); input.type = 'number'; input.value = n.runtime?.[c.name] ?? ''; }
-  else if (c.control === 'select') { input = document.createElement('select'); for (const o of c.options ?? []) input.append(new Option(o, o)); input.value = n.runtime?.[c.name] ?? ''; }
-  else { input = document.createElement('input'); input.type = 'text'; input.value = n.runtime?.[c.name] ?? ''; }
+  if (c.control === 'checkbox') { input = document.createElement('input'); input.type = 'checkbox'; input.checked = cur === true; }
+  else if (c.control === 'number') { input = document.createElement('input'); input.type = 'number'; input.value = cur ?? ''; }
+  else if (c.control === 'select') {
+    input = document.createElement('select');
+    for (const o of runtimeSelectOptions(c)) input.append(new Option(o.label, o.value));
+    input.value = cur ?? '';
+  }
+  else { input = document.createElement('input'); input.type = 'text'; input.value = cur ?? ''; input.placeholder = '未设'; }
   input.addEventListener('change', (ev) => {
     if (ev?.target && !ev.target.isConnected) return;
     let v;

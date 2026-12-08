@@ -445,9 +445,9 @@ export function createPage(doc) {
       for (const row of products) {
         const tr = doc.createElement('tr');
         if (!row.ok) tr.className = 'not-ok';
-        // one row per product the event records: the path and kind it wrote for a step
-        // (an event without those columns shows nothing there — never a placeholder)
-        const cells = [row.stage, row.path, row.kind];
+        // one row per product the event records: the path and kind it wrote for a step;
+        // #69: a step that wrote none still gets a row, saying 「（无产物）」
+        const cells = [row.stage, row.none ? '（无产物）' : row.path, row.kind];
         for (const v of cells) {
           const td = doc.createElement('td');
           // a missing field shows nothing (an empty cell), never a substituted string
