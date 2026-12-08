@@ -102,3 +102,24 @@ test('#57 a step nobody knows nothing is shown; the close hides the detail again
   assert.equal(doc.getElementById('node-detail').hidden, true);
   assert.equal(doc.getElementById('node-detail').children.length, 0);
 });
+
+test('#71: a step with no artifacts but with outputs says the values went downstream — two cases', () => {
+  const doc = fakeDocument();
+  const page = createPage(doc);
+  const events71 = [
+    { seq: 1, stage: 's', iteration: 1, type: 'stage.start', payload: { timeout_s: 300 } },
+    { seq: 2, stage: 's', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { v: 1, status: 'ok', artifacts: [], summary: 's', evidence: [], outputs: { result: 1 } } } },
+    { seq: 3, stage: 't', iteration: 1, type: 'stage.start', payload: { timeout_s: 300 } },
+    { seq: 4, stage: 't', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { v: 1, status: 'ok', artifacts: [], summary: 't', evidence: [] } } },
+    { seq: 5, stage: 'u', iteration: 1, type: 'stage.start', payload: { timeout_s: 300 } },
+    { seq: 6, stage: 'u', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { v: 1, status: 'ok', artifacts: [{ path: 'u/out.json', kind: 'file' }], summary: 'u', evidence: [], outputs: { x: 1 } } } },
+  ];
+  const cells = page.productCellsForTest(events71);
+  // ① no artifacts + outputs -> the plain row plus the explanation
+  assert.deepEqual(cells[0].slice(0, 2), ['s', '（无产物）这一步只把值交给下游，没有写出文件']);
+  // ② neither -> the plain row, no explanation
+  assert.deepEqual(cells[1], ['t', '（无产物）', null]);
+  // ③ an artifact -> the path, no explanation
+  assert.deepEqual(cells[2].slice(0, 3), ['u', 'u/out.json', 'file']);
+  assert.equal(cells.filter((c) => String(c[1]).includes('这一步只把值交给下游')).length, 1, 'only the step with outputs says it');
+});
