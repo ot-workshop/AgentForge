@@ -252,13 +252,26 @@ export function artifactUrl(runId, p, { download = false } = {}) {
 }
 
 // #73: the run's registered products as one tar (only what the events register — an
-// archive node's files). With no product there is nothing to export: no button.
+// archive node's files). With no product there is nothing to export: no button. The
+// SAME rule the bundle uses (`registeredProducts` in src/bundle.js): an archive step's
+// artifacts, or a step's file other than the runtime's own plan.md.
 export function bundleUrl(runId) {
   if (!runId) return null;
   return `/records/artifact-bundle?run=${encodeURIComponent(runId)}`;
 }
 export function hasRegisteredProducts(events) {
-  return [...(events ?? [])].some((e) => e?.type === 'stage.end' && Array.isArray(e.payload?.submit?.artifacts) && e.payload.submit.artifacts.some((a) => a && typeof a.path === 'string' && a.path));
+  for (const e of events ?? []) {
+    if (e?.type !== 'stage.end') continue;
+    const byArchive = e.payload?.archive === true;
+    const arts = Array.isArray(e.payload?.submit?.artifacts) ? e.payload.submit.artifacts : [];
+    for (const a of arts) {
+      if (!a || typeof a.path !== 'string' || !a.path) continue;
+      // a design-style step's plan.md alone is every old flow's product, not a bundle
+      if (!byArchive && /(^|\/)plan\.md$/.test(a.path.replace(/\\/g, '/'))) continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 // How the drawer shows one file: text in a <pre>, HTML in a sandboxed iframe, anything

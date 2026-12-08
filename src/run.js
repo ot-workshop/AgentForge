@@ -674,7 +674,9 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
             type: 'stage.end',
             // §3: a stage stopped by a person says who and why on its own stage.end,
             // the same shape an agent node's abort has.
-            payload: { status: pjudged.status, submit: pres.submit, tools: [], ...(pjudged.error ? { error: pjudged.error } : {}), ...(pres.aborted ? { stoppedBy: { name: String(pres.aborted.name), at: pres.aborted.at ?? null }, reason: pres.aborted.reason ?? '' } : {}), ...(willRetry ? { retry: { attempt: attempt + 1, of: retries, next: attempt + 2 } } : {}), ...(reuseEnabled(nodeDef) && !willRetry ? { fingerprint: fingerprint(stepParts({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: reuseCreds(), stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) })) } : {}) },
+            // #74: an archive step's stage.end says so — the products it registered are
+            // files other nodes wrote (what the records page and the bundle look for)
+            payload: { status: pjudged.status, submit: pres.submit, tools: [], ...(pres.archive === true ? { archive: true } : {}), ...(pjudged.error ? { error: pjudged.error } : {}), ...(pres.aborted ? { stoppedBy: { name: String(pres.aborted.name), at: pres.aborted.at ?? null }, reason: pres.aborted.reason ?? '' } : {}), ...(willRetry ? { retry: { attempt: attempt + 1, of: retries, next: attempt + 2 } } : {}), ...(reuseEnabled(nodeDef) && !willRetry ? { fingerprint: fingerprint(stepParts({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: reuseCreds(), stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) })) } : {}) },
           });
           if (!willRetry) break;
           // Every retry opens its own stage.start (the first attempt's was written

@@ -276,3 +276,12 @@ test('#74 a reuse whose original files are gone fails the archive step, naming t
   assert.equal(err.code, 'E_ARCHIVE_NO_NODES');
   assert.match(err.fix.action, /no node of this run has written a file yet/);
 });
+
+test('#74: an archive step is marked on its stage.end (payload.archive), so a reader knows what registered the products', () => {
+  const { root, forge } = project();
+  const r = forge(['run', '--run', 'a7', '--flow', 'flows/arc.yaml']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const evs = eventsOf(root, 'a7');
+  assert.equal(endOf(evs, 'collect').payload.archive, true);
+  assert.equal(endOf(evs, 'make').payload.archive, undefined, 'an ordinary step is not marked');
+});

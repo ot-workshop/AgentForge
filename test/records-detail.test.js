@@ -172,12 +172,27 @@ test('#73: a file product carries an 「打开」 button, and opening it loads t
   assert.equal(doc.getElementById('artifact-drawer').hidden, false, 'the drawer opens');
 });
 
+test('#73: a run whose only product is the design plan.md has the bundle button inert too', () => {
+  const doc = fakeDocument();
+  const page = createPage(doc);
+  page.__setRunId('r1');
+  page.__setEvents([
+    { seq: 1, stage: 'design', iteration: 1, type: 'stage.start', payload: {} },
+    { seq: 2, stage: 'design', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { artifacts: [{ path: '.forge/runs/r1/node/design@1/plan.md', kind: 'file' }], summary: 's', evidence: [] } } },
+  ]);
+  page.renderRunFacts();
+  const a = doc.getElementById('bundle-link');
+  assert.equal(a.classList.contains('disabled'), true, 'plan.md alone is not a registered product');
+  assert.equal(doc.getElementById('bundle-note').textContent, '这次运行没有登记产物');
+});
+
 test('#73: 「下载全部产物」 links to the bundle; with no registered product it is inert and says so', () => {
   const doc = fakeDocument();
   const page = createPage(doc);
   page.__setRunId('r1');
   page.__setEvents([
-    { seq: 1, stage: 'p', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { artifacts: [{ path: 'node/p@1/plan.md', kind: 'file' }], summary: 'p', evidence: [] } } },
+    { seq: 1, stage: 'c', iteration: 1, type: 'stage.start', payload: {} },
+    { seq: 2, stage: 'c', iteration: 1, type: 'stage.end', payload: { status: 'ok', archive: true, submit: { artifacts: [{ path: 'node/p@1/cat-bike.html', kind: 'file' }], summary: 'c', evidence: [] } } },
   ]);
   page.renderRunFacts();
   let a = doc.getElementById('bundle-link');
