@@ -104,3 +104,11 @@ ol.steps li.todo { color: #1f2937; font-weight: 600; }
 #homer-log .meta { margin: 2px 0 0; font-size: 11px; color: #6b7280; }
 #homer-form { display: flex; gap: 6px; margin-top: 8px; align-items: flex-end; }
 #homer-form textarea { flex: 1; font: inherit; font-size: 13px; border: 1px solid #d1d5db; border-radius: 6px; padding: 6px; resize: vertical; }
+
+/* #68: the agent block under a selected agent node (block → spec → role, runtime source, prompt, memory) */
+.agent-info { margin: 10px 0 4px; border: 1px solid #d6dbe3; border-radius: 8px; padding: 8px 10px; background: #fbfcfe; }
+.agent-info h3 { margin: 0 0 6px; font-size: 13px; color: #33415c; }
+.agent-info .agent-row { margin: 2px 0; font-size: 12px; word-break: break-all; }
+.agent-info ul.agent-list, .agent-info ul.agent-memory { margin: 2px 0 6px 16px; font-size: 12px; }
+.agent-info pre.agent-prompt-text { max-height: 14rem; overflow: auto; font: 11px/1.4 ui-monospace, monospace; background: #f3f5f8; padding: 6px; border-radius: 6px; }
+.agent-info details.agent-prompt { margin: 4px 0; }

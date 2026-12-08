@@ -1400,6 +1400,89 @@ function renderNodeInspector(box, n) {
   });
   row.append(setEntry, del);
   box.append(row);
+  // #68 (shangxinha, step 1): an agent node is more than its block — show the chain it
+  // resolves through (block → agents/ → roles/), the executor/model in effect and where
+  // each comes from, the prompt prefix, and the memory that reaches this step. Read-only,
+  // from the files themselves; a field a file does not set is not shown.
+  if (!n.type && n.uses) {
+    box.append(agentInfoBlock(n));
+  }
+}
+
+// ---- #68: "这个 agent", read-only ------------------------------------------------
+function agentInfoBlock(n) {
+  const sec = elt('section', 'agent-info');
+  sec.id = 'agent-info';
+  const h = elt('h3', '', '这个 agent（只读）');
+  sec.append(h);
+  const body = elt('div', 'agent-info-body');
+  body.append(elt('p', 'muted', '正在读这个节点的文件…'));
+  sec.append(body);
+  fetch(`/agent-info?uses=${encodeURIComponent(n.uses)}&node=${encodeURIComponent(n.id)}&runtime=${encodeURIComponent(JSON.stringify(n.runtime ?? null))}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((info) => renderAgentInfo(body, info))
+    .catch(() => { body.replaceChildren(elt('p', 'muted', '读不到 agent 信息（服务不在线？）')); });
+  return sec;
+}
+
+function renderAgentInfo(body, info) {
+  body.replaceChildren();
+  if (!info) { body.append(elt('p', 'muted', '读不到 agent 信息。')); return; }
+  const row = (label, value) => {
+    if (value === null || value === undefined || value === '') return;
+    const p = elt('p', 'agent-row');
+    p.append(elt('b', '', `${label}：`), elt('span', '', String(value)));
+    body.append(p);
+  };
+  const list = (xs) => (Array.isArray(xs) && xs.length ? xs.join('、') : undefined);
+  // the chain: block → agent spec → role
+  if (info.block) {
+    row('块', `${info.block.file}（${info.block.id}@${info.block.version}${info.block.title ? ` · ${info.block.title}` : ''}）`);
+  } else row('块', info.blockMissing ?? null);
+  if (info.agent) {
+    row('agent 规范', info.agent.file);
+    row('允许的工具', list(info.agent.tools?.allow));
+    row('禁止的工具', list(info.agent.tools?.deny));
+  } else row('agent 规范', info.agentMissing ?? null);
+  if (info.role) {
+    row('角色', `${info.role.file}（${info.role.id}）`);
+    row('职责', info.role.mission);
+    if (Array.isArray(info.role.criteria) && info.role.criteria.length) {
+      const ul = elt('ul', 'agent-list');
+      for (const c of info.role.criteria) ul.append(elt('li', '', c));
+      body.append(elt('p', '', '判据：'), ul);
+    }
+    row('角色允许', list(info.role.may));
+    row('角色禁止', list(info.role.may_not));
+  } else if (info.roleMissing) row('角色', info.roleMissing);
+  // runtime: the executor and model in effect, with where each came from
+  const rtLine = (label, x, { runner = false } = {}) => {
+    if (!x) return;
+    if (x.default) { row(label, `按${x.source}`); return; }
+    // #68 review: an executor that comes from the spec's `runner:` says so
+    row(label, `${x.value}（${x.source}${runner && x.via === 'runner' ? ' · runner' : ''}${x.provider ? ` · provider ${x.provider}` : ''}）`);
+    // #68 review: `fake` is the spec's placeholder, not a real choice
+    if (x.value === 'fake') row(`${label}说明`, '规范里的占位值，真跑前要换成真执行器/模型');
+  };
+  rtLine('执行器', info.executor, { runner: true });
+  rtLine('模型', info.model);
+  if (info.prompt) {
+    const det = elt('details', 'agent-prompt');
+    det.append(elt('summary', '', `提示词：${info.prompt.file}（执行器 ${info.prompt.executor}）`));
+    const pre = elt('pre', 'agent-prompt-text', info.prompt.text);
+    det.append(pre);
+    const open = elt('button', '', '打开文件');
+    open.addEventListener('click', () => window.open(`/${info.prompt.file}`, '_blank'));
+    det.append(open);
+    body.append(det);
+  } else if (info.promptMissing) row('提示词', info.promptMissing);
+  if (Array.isArray(info.memory) && info.memory.length) {
+    body.append(elt('p', '', '记忆（只读）：'));
+    const ul = elt('ul', 'agent-memory');
+    // #68 review: the project's own memory is not this step's product — say so
+    for (const m of info.memory) ul.append(elt('li', `layer-${m.layer ?? '?'}`, `${m.id}（${m.layer ?? '?'} · ${m.scope ?? '?'}${m.fromThisStep === false ? ' · 项目记忆（非本步写入）' : ''}）：${m.body}`));
+    body.append(ul);
+  }
 }
 
 function renderEdgeInspector(box, idx) {
