@@ -17,7 +17,8 @@
 //
 // `required` is for the author's form; `bounds` is what the validator enforces.
 
-const NODE_KINDS = ['agent', 'script', 'judge', 'call'];
+// #74: `archive` registers the files other nodes of this run wrote (no process).
+const NODE_KINDS = ['agent', 'script', 'judge', 'call', 'archive'];
 const TYPES = ['text', 'json', 'file', 'tree', 'number', 'boolean'];
 
 const SLOT = (doc) => ({ kind: 'map', values: TYPES, doc });
@@ -89,6 +90,14 @@ export const FLOW_SCHEMA = {
           { name: 'with', kind: 'map', doc: 'the connector inputs; header values are cred://<name> only' },
           { name: 'outputs', ...SLOT('what the connector output provides (read by downstream nodes)') },
           { name: 'runtime', kind: 'object', fields: 'runtime', optional: true },
+        ],
+      },
+      archive: {
+        // #74: the only field is what to collect — a glob or a list of globs over the
+        // node directories this run has written so far (`**/*.html`, `design/cat-bike.html`)
+        when: { type: 'archive' },
+        fields: [
+          { name: 'include', kind: 'list', item: { kind: 'text' }, required: true, doc: 'globs of files other nodes wrote: "**/*.html" or ["**/*.html", "design/cat-bike.html"]' },
         ],
       },
       judge: {

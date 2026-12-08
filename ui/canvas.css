@@ -117,3 +117,8 @@ ol.steps li.todo { color: #1f2937; font-weight: 600; }
 .provider-status { margin: 2px 0; font-size: 12px; word-break: break-all; }
 .provider-msg { margin: 4px 0; font-size: 12px; }
 .provider-msg.bad { color: #b91c1c; }
+/* #74: an archive node has a colour of its own and an 「归档」 badge */
+.node.node-archive { border-color: #6d28d9; }
+.node.node-archive header { background: #efe9fb; }
+.node .badge.archive { background: #6d28d9; }
+#palette li.archive-entry { border-color: #c4b5fd; background: #faf8ff; }

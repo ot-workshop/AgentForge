@@ -124,6 +124,20 @@ function blockTitle(b) {
   return (b && typeof b.title === 'string' && b.title.trim()) ? b.title.trim() : (b?.id ?? '');
 }
 
+// #74: an archive node is not a block — it has no `uses`, so the block library cannot
+// offer it. It is offered here, next to the blocks, as one more thing to drag in.
+export const ARCHIVE_REF = 'archive:collect';
+function addArchiveNode(x, y) {
+  let id = 'collect';
+  let n = 1;
+  while (state.flow.nodes.some((x2) => x2.id === id)) id = `collect-${n++}`;
+  const node = { id, type: 'archive', include: ['**/*.html'], ui: { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) } };
+  state.flow.nodes.push(node);
+  if (!state.flow.entry) state.flow.entry = id;
+  markDirty();
+  return node;
+}
+
 function renderPalette() {
   const list = el('blocks');
   list.replaceChildren();
@@ -138,6 +152,21 @@ function renderPalette() {
       e.dataTransfer.setData('text/plain', b.ref);
       e.dataTransfer.effectAllowed = 'copy';
     });
+    list.append(li);
+  }
+  // #74: 「归档」 sits at the end of the library — it starts no process; it registers
+  // the files other nodes of the run wrote (its panel has one field, `include`).
+  {
+    const li = elt('li');
+    li.draggable = true;
+    li.dataset.ref = ARCHIVE_REF;
+    li.className = 'archive-entry';
+    li.append(elt('span', 'name', '归档'), elt('small', '', 'type: archive · 收集其它节点写出的文件，不跑进程'));
+    li.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData('text/plain', ARCHIVE_REF);
+      e.dataTransfer.effectAllowed = 'copy';
+    });
+    li.addEventListener('dblclick', () => { const n = addArchiveNode(40 + state.flow.nodes.length * 210, 60); state.sel = { kind: 'node', id: n.id }; render(); });
     list.append(li);
   }
   if (!state.blocks.length) list.append(elt('li', 'muted', '块库为空'));
@@ -298,6 +327,19 @@ function renderNodes() {
       const b = elt('span', `badge run ${statusClass(prog.cell.status)}`, `${prog.cell.key}·${prog.cell.status}`);
       b.title = prog.reason;
       head.append(b);
+    }
+    // #74: an archive node has its own colour and says what it collects
+    if (n.type === 'archive') {
+      node.classList.add('node-archive');
+      const inc = Array.isArray(n.include) ? n.include : (n.include ? [n.include] : []);
+      head.append(elt('span', 'badge archive', '归档'));
+      node.append(head);
+      node.append(elt('div', 'body', `收集 ${inc.join('、') || '（未设 include）'}`));
+      const pinA = elt('div', 'port in'); pinA.title = '输入端：接在写文件的节点之后'; pinA.dataset.in = n.id;
+      const poutA = elt('div', 'port out'); poutA.title = '输出端'; poutA.dataset.out = n.id;
+      node.append(pinA, poutA);
+      nodesLayer.append(node);
+      continue;
     }
     node.append(head);
     node.append(elt('div', 'body', blk ? `${n.id} · ${n.uses}` : (n.uses || '（未选块）')));
@@ -1727,10 +1769,19 @@ canvas.addEventListener('dragover', (e) => {
 canvas.addEventListener('drop', (e) => {
   e.preventDefault();
   const ref = e.dataTransfer.getData('text/plain');
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left) / state.zoom - NODE_W / 2;
+  const y = (e.clientY - rect.top) / state.zoom - NODE_H / 2;
+  // #74: the archive entry drags in a `type: archive` node, not a block
+  if (ref === ARCHIVE_REF) {
+    const a = addArchiveNode(x, y);
+    state.sel = { kind: 'node', id: a.id };
+    render();
+    return;
+  }
   const blk = state.blocks.find((b) => b.ref === ref);
   if (!blk) return;
-  const rect = canvas.getBoundingClientRect();
-  const n = addNode(blk, (e.clientX - rect.left) / state.zoom - NODE_W / 2, (e.clientY - rect.top) / state.zoom - NODE_H / 2);
+  const n = addNode(blk, x, y);
   state.sel = { kind: 'node', id: n.id };
   render();
 });

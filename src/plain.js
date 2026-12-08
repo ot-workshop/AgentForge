@@ -24,8 +24,11 @@
 // existing `on: {status: …}` edges branch on it without a new control flow.
 import fs from 'node:fs';
 import path from 'node:path';
+import { checkArchiveNode } from './archive.js';
 
-export const PLAIN_TYPES = ['script', 'judge'];
+// #74: `archive` is a plain node too — no process, no `with`, only `include` (the files
+// another node of this run wrote). Its own checker lives in src/archive.js.
+export const PLAIN_TYPES = ['script', 'judge', 'archive'];
 
 // Words that would need a shell to mean anything; any one of them means the
 // author wanted a shell, and that is refused (no shell, ever).
@@ -142,8 +145,9 @@ export function checkPlainNode(node) {
   const problems = [];
   const type = node?.type;
   if (!PLAIN_TYPES.includes(type)) {
-    return [{ action: `a plain node has type script | judge; unknown type ${JSON.stringify(type ?? null)} (agent nodes use uses: block:<id>@<n>)`, field: 'type' }];
+    return [{ action: `a plain node has type script | judge | archive; unknown type ${JSON.stringify(type ?? null)} (agent nodes use uses: block:<id>@<n>)`, field: 'type' }];
   }
+  if (type === 'archive') return checkArchiveNode(node);
   if (node.uses !== undefined) problems.push({ action: 'a plain node has no `uses:`; it names `type:` instead', field: 'uses' });
   if (node.agent !== undefined) problems.push({ action: 'a plain node has no `agent:`', field: 'agent' });
   const inputs = node.inputs ?? {};

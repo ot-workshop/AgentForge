@@ -30,6 +30,7 @@ import { validate as validateSchema, missingRequired, problemsText as schemaProb
 import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
+import { collectArchive } from './archive.js';
 import { providerLaunch, readProvider, providerNodeIds, PROVIDER_EXECUTORS } from './runtime/providers.mjs';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
@@ -1593,10 +1594,8 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     // #28: a node-level timeout overrides the run-level one for the real runtime too.
     ...(Number.isInteger(node.runtime?.timeout_s) && node.runtime.timeout_s > 0 ? { timeout_s: node.runtime.timeout_s } : {}),
     // `--runtime design --runtime-bin <path>` names the binary to run for this
-    // node whatever its executor is (tests and a deployment pin both use it). #72:
-    // without one, the node's executor is resolved to its file HERE, on this machine's
-    // PATH (a bare name when it is not there, which the adapter's probe reports).
-    runtime_bin: runtime?.bin ?? executorBinOf(exec.executor) ?? exec.executor,
+    // node whatever its executor is (tests and a deployment pin both use it).
+    runtime_bin: runtime?.bin ?? null,
     timeout_s: timeoutS,
     prev_seq: prevSeqs,
   };
@@ -1772,23 +1771,6 @@ function checkRuntimeSubmit(submit, stage, exec = null, contractOverride = undef
 // The nearest directory that has `blocks/`, starting at the flow's directory
 // and falling back to the run's root — the same rule the CLI's `validate`
 // uses to decide which block files a flow is judged against.
-// #72: the program an executor runs (its file on this machine's PATH, else nothing) —
-// the same resolution whatever spawns it, so a binary outside /usr/bin is found.
-const EXECUTOR_BINARY = { opencode: 'opencode', 'claude-code': 'claude', codex: 'codex' };
-function executorBinOf(executor) {
-  const name = EXECUTOR_BINARY[executor] ?? null;
-  if (!name) return null;
-  for (const dir of String(process.env.PATH ?? '').split(path.delimiter)) {
-    if (!dir) continue;
-    const f = path.join(dir, name);
-    try {
-      fs.accessSync(f, fs.constants.X_OK);
-      if (fs.statSync(f).isFile()) return f;
-    } catch { /* next */ }
-  }
-  return null;
-}
-
 function findProjectDir(start, fallback) {
   let dir = path.resolve(start);
   for (;;) {
@@ -2407,6 +2389,12 @@ async function runPlainNode({ node, kind, rootDir, runDir, stage, iteration, wit
   const started = Date.now();
   const timeoutErr = () => structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'stage', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise --stage-timeout', stage, timeout_s: stageTimeoutS } });
   const nodeDir = nodeWorkdir({ runDir, stage, iteration });
+  // #74: an archive node starts no process — it registers the files other nodes of this
+  // run wrote (src/archive.js), as its own artifacts.
+  if (kind === 'archive') {
+    const got = collectArchive({ runDir, stage, iteration, node, runId: path.basename(runDir), events: readEvents(path.join(runDir, 'events.jsonl')).events });
+    return { status: got.status, submit: got.submit, error: got.error ?? null, archive: true };
+  }
   const outputs = node.outputs && typeof node.outputs === 'object' ? node.outputs : {};
   if (kind === 'judge') {
     // The value a rule reads: `<nodeId>.<output>` (a script's declared output in
