@@ -202,6 +202,35 @@ test('writeProvider: node ids and fields are validated, and the file mode is 060
   assert.deepEqual(readProvider(root, 'design'), { executor: 'codex', model: 'gpt-5', base_url: 'https://a', auth: 'x-api-key', key: 'k' });
 });
 
+test('a provider stored for opencode says it is not injected (the answer and the node record)', async () => {
+  // ① the interface: the save's answer names it
+  const root = workspace({ executor: 'opencode' });
+  const server = createServer({ rootDir: root, scheduler: false, detect: async () => ({}) });
+  const port = await listen(server);
+  try {
+    const oc = await call(port, 'POST', '/node-provider', { node: 'design', flow: 'flows/p.yaml', executor: 'opencode', base_url: 'https://example.invalid/oc', auth: 'bearer', key: KEY });
+    assert.equal(oc.status, 200, oc.text);
+    assert.equal(oc.json.injected, false);
+    assert.match(oc.json.note, /not injected/);
+    assert.ok(!oc.text.includes(KEY), 'no key in the answer');
+    // a provider for claude carries no such flag: it IS injected
+    const cl = await call(port, 'POST', '/node-provider', { node: 'design', flow: 'flows/p.yaml', executor: 'claude-code', base_url: 'https://example.invalid', auth: 'bearer', key: KEY });
+    assert.equal(cl.status, 200, cl.text);
+    assert.equal(cl.json.injected, undefined);
+  } finally {
+    server.close();
+  }
+  // ② the run: the same file is stored, but this node's record says it was not used
+  writeProvider(root, 'design', { executor: 'opencode', base_url: 'https://example.invalid/oc', auth: 'bearer', key: KEY });
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  namedBin(binDir, 'fake-exec', runtimeBody({ mark: 'ok' }));
+  const res = run(root, 'p5', { FORGE_RUNTIME_BIN: path.join(binDir, 'fake-exec') });
+  const ev = readEvents(path.join(root, '.forge', 'runs', 'p5', 'events.jsonl')).events;
+  const end = ev.find((e) => e.type === 'stage.end' && e.stage === 'design');
+  assert.equal(end.payload.status, 'ok', JSON.stringify(end.payload.error ?? ''));
+  assert.equal(end.payload.submit.runtime.provider, 'not used: opencode needs a config file, not an environment switch');
+});
+
 test('parseOpencodeModels keeps exactly the opencode/<name> lines', () => {
   const out = '   \nopencode/a-free\nopencode/b\nbanner line\nopencode/a-free\n';
   assert.deepEqual(parseOpencodeModels(out), ['opencode/a-free', 'opencode/b']);

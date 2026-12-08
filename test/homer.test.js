@@ -971,6 +971,10 @@ test('#70 the canvas greys out an executor this machine does not have, and never
   assert.match(js, /'已配置'/, '已配置');
   assert.match(js, /elt\('button', '', '更换'\)/);
   assert.match(js, /elt\('button', 'danger', '清除'\)/);
+  // #70 review: choosing opencode says, in the form, that its provider is not injected
+  assert.match(js, /OPENCODE_PROVIDER_NOTE = 'opencode 暂不支持在这里配 provider：[^']*不会注入/);
+  assert.match(js, /exSel\.addEventListener\('change', syncNote\)/);
+  assert.match(js, /if \(st\.executor === 'opencode'\) body\.append/);
 });
 
 test('#70 the provider is stored per node, 0600, with only its status returned', () => {

@@ -638,8 +638,11 @@ function canvasRoute(req, res, url, { rootDir, uiDir, strictStart = undefined, a
 // GET /node-provider?node=ID          the same status for one node
 // POST /node-provider {node, flow, executor, model?, base_url, auth, key}
 //   writes .forge/credentials/NODE.json (0600) and answers the status — the key is
-//   never echoed back, not even one character of it.
+//   never echoed back, not even one character of it; for opencode it adds
+//   `injected: false` and a note (that file is stored but never reaches a run).
 // DELETE /node-provider?node=ID      delete the file; answers {configured: false}
+const OPENCODE_PROVIDER_NOTE = 'opencode reads a config file, not an environment switch: a provider stored for it is not injected into a run (the node record says so)';
+
 async function runtimeRoute(req, res, url, { rootDir, detect }) {
   const bad = (status, action, where, extra = {}) => sendJson(res, status, { ...extra, errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: where, ids: [], fix: { action } })] });
   const agentNodesOf = (flowRel) => {
@@ -689,7 +692,10 @@ async function runtimeRoute(req, res, url, { rootDir, detect }) {
   if (!nodes) return bad(400, 'flow must name an existing flows/<name>.yaml (or examples/<name>/flows/<name>.yaml)', 'POST /node-provider flow');
   if (!nodes.some((n) => n.id === node)) return bad(400, `flow ${input.flow} has no agent node ${JSON.stringify(node)}`, 'POST /node-provider node', { nodes: nodes.map((n) => n.id) });
   try {
-    return sendJson(res, 200, { node, ...writeProvider(rootDir, node, input) });
+    const status = writeProvider(rootDir, node, input);
+    // #70 review (员工一号): opencode's provider is stored but never injected at run
+    // time (opencode reads a config file); the answer says so where the save lands.
+    return sendJson(res, 200, { node, ...status, ...(status.executor === 'opencode' ? { injected: false, note: OPENCODE_PROVIDER_NOTE } : {}) });
   } catch (e) {
     return bad(400, String(e?.message ?? e).slice(0, 300), 'POST /node-provider');
   }

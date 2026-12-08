@@ -1269,6 +1269,9 @@ function panelRuntime(n) {
 }
 
 // ---- #70: a node's own provider (this machine only, write-only) ------------------
+// #70 review (员工一号): opencode reads a config FILE, not an environment switch, so a
+// provider stored for it is never injected. The form and the saved status say so.
+export const OPENCODE_PROVIDER_NOTE = 'opencode 暂不支持在这里配 provider：可以存，但跑节点时不会注入，节点记录上会写「not used」。';
 // The key never comes back: the panel shows 「已配置 · 更换 / 清除」 and an empty input.
 // The file is .forge/credentials/<node id>.json (0600), written by POST /node-provider.
 export function providerBlock(n) {
@@ -1287,6 +1290,12 @@ export function providerBlock(n) {
       exSel.append(new Option(e && !e.detected ? `${k}（本机未安装）` : k, k));
     }
     exSel.value = initial.executor ?? (n.runtime?.executor === 'codex' ? 'codex' : 'claude-code');
+    // #70 review (员工一号): a provider stored for opencode runs nowhere — say so in the
+    // form, at the moment the choice is made, not only after a confusing save/run.
+    const opencodeNote = elt('p', 'muted provider-note', OPENCODE_PROVIDER_NOTE);
+    opencodeNote.hidden = true;
+    const syncNote = () => { opencodeNote.hidden = exSel.value !== 'opencode'; };
+    exSel.addEventListener('change', syncNote);
     const model = add('模型', document.createElement('input'));
     model.type = 'text';
     model.placeholder = n.runtime?.model ?? '模型名（可留空，用节点/执行器的默认）';
@@ -1317,7 +1326,8 @@ export function providerBlock(n) {
         sayProvider(`没有保存：${e.message}`, true);
       }
     });
-    form.append(go);
+    form.append(opencodeNote, go);
+    syncNote();
     if (initial.configured) body.append(elt('p', 'muted', '更换：填好新的值再保存，会覆盖原来那份；清除：只删这台机器上的文件。'));
     body.append(form);
   };
@@ -1326,6 +1336,8 @@ export function providerBlock(n) {
     const p = elt('p', 'provider-status');
     if (st?.configured) {
       p.append(elt('b', '', '已配置'), elt('span', '', ` 执行器 ${st.executor ?? '（旧文件未记）'}${st.base_url ? ` · ${st.base_url}` : ''}${st.auth && st.auth !== 'none' ? ` · ${st.auth}` : ''}${st.model ? ` · 模型 ${st.model}` : ''}`));
+      // #70 review: a stored opencode provider is shown as configured AND as not used at run time
+      if (st.executor === 'opencode') body.append(elt('p', 'provider-msg warn', OPENCODE_PROVIDER_NOTE));
       const change = elt('button', '', '更换');
       const clear = elt('button', 'danger', '清除');
       change.addEventListener('click', () => { change.disabled = clear.disabled = true; save(st); });
