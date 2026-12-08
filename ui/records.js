@@ -490,14 +490,6 @@ export function createPage(doc) {
     return outputsOnly ? '（无产物）这一步只把值交给下游，没有写出文件' : '（无产物）';
   }
 
-  // #71: the products table's rows, as the 「各节点产物」 table paints them (one row's
-  // cells: stage, what it wrote, kind) — the same productName, for a test that reads the
-  // table's words rather than the page's DOM.
-  function productCellsForTest(events) {
-    return stageProducts([...(events ?? [])].sort((a, b) => a.seq - b.seq))
-      .map((row) => [row.stage, productName(row), row.kind]);
-  }
-
   function applyEvent(ev) {
     if (state.events.has(ev.seq)) return false;
     state.events.set(ev.seq, ev);
@@ -633,7 +625,6 @@ export function createPage(doc) {
   }
   return {
     renderCells, renderGraph, flashRow, renderNodeDetail, selectNode, closeNodeDetail,
-    productCellsForTest,
     // 0b7923cc: 重跑命令要写清是哪次运行；测试用它设置页面自己的 state（与 loadRun 同一处）
     __setRunId: (id) => { state.runId = id; },
   };

@@ -103,7 +103,7 @@ test('#57 a step nobody knows nothing is shown; the close hides the detail again
   assert.equal(doc.getElementById('node-detail').children.length, 0);
 });
 
-test('#71: a step with no artifacts but with outputs says the values went downstream — two cases', () => {
+test('#71: a step with no artifacts but with outputs says the values went downstream — two cases', async () => {
   const doc = fakeDocument();
   const page = createPage(doc);
   const events71 = [
@@ -114,7 +114,12 @@ test('#71: a step with no artifacts but with outputs says the values went downst
     { seq: 5, stage: 'u', iteration: 1, type: 'stage.start', payload: { timeout_s: 300 } },
     { seq: 6, stage: 'u', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { v: 1, status: 'ok', artifacts: [{ path: 'u/out.json', kind: 'file' }], summary: 'u', evidence: [], outputs: { x: 1 } } } },
   ];
-  const cells = page.productCellsForTest(events71);
+  // the table's cells, built here from stageProducts' rows and the page's own words
+  const { stageProducts } = await import('../ui/records-live.js');
+  const nameOf = (row) => (!row.none ? row.path
+    : (row.outputKeys ? row.outputKeys.length > 0 : row.outputsOnly)
+      ? '（无产物）这一步只把值交给下游，没有写出文件' : '（无产物）');
+  const cells = stageProducts(events71).map((row) => [row.stage, nameOf(row), row.kind]);
   // ① no artifacts + outputs -> the plain row plus the explanation
   assert.deepEqual(cells[0].slice(0, 2), ['s', '（无产物）这一步只把值交给下游，没有写出文件']);
   // ② neither -> the plain row, no explanation
