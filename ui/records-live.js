@@ -76,6 +76,65 @@ export function runParamsLine(events) {
   return `参数：${keys.map((k) => `${k}=${JSON.stringify(p[k])}`).join(' · ')}`;
 }
 
+// #67 (shangxinha): the three blocks a reader wants without opening every step.
+// All from events, never from the file system — an old record shows what it wrote.
+//   1. 启动参数  — run.start.payload.params as rows (a missing one is not shown)
+//   2. 各节点产物 — stage.end: submit.artifacts (path + kind) and submit.outputs
+//                   (name + declared type when the step wrote one); only fields the
+//                   event has are shown, nothing is filled in
+//   3. 最终产物  — the last ok terminal step's artifacts/outputs, else run.end's own
+//                   record of output files when it names any
+export function startParams(events) {
+  const start = [...(events ?? [])].find((e) => e.type === 'run.start');
+  const p = start?.payload?.params;
+  if (!p || typeof p !== 'object') return [];
+  return Object.keys(p).map((k) => ({ name: k, value: p[k] }));
+}
+
+// The products each step wrote. Two sources, both from the event: `submit.artifacts`
+// (a path and a kind — the files the step left) and `submit.outputs` (a name, and the
+// type when the block/node declared one — the values it handed downstream). A read
+// from a file system would not work for an old record, so neither is.
+export function stageProducts(events) {
+  const rows = [];
+  const list = [...(events ?? [])].filter((e) => e.type === 'stage.end');
+  const lastOk = new Map();
+  for (const e of list) if (e.payload?.status === 'ok') lastOk.set(e.stage, e);
+  for (const e of list) {
+    const s = e.payload?.submit ?? {};
+    const ok = lastOk.get(e.stage) === e;
+    const arts = Array.isArray(s.artifacts) ? s.artifacts : [];
+    const outs = s.outputs && typeof s.outputs === 'object' && !Array.isArray(s.outputs) ? s.outputs : null;
+    // a type only when the event itself carries one (an artifact or an output with
+    // `type`; a script's declared `outputs` are not in the event) — never inferred
+    const types = {};
+    for (const a of arts) if (a?.name && typeof a.type === 'string') types[a.name] = a.type;
+    if (arts.length) for (const a of arts) rows.push({ stage: e.stage, iteration: e.iteration, ok, path: a?.path ?? null, kind: a?.kind ?? null, name: a?.name ?? null, type: a?.type ?? null });
+    if (outs) for (const k of Object.keys(outs)) rows.push({ stage: e.stage, iteration: e.iteration, ok, path: null, kind: null, name: k, type: types[k] ?? (typeof outs[k]?.type === 'string' ? outs[k].type : null) });
+    else if (!arts.length) rows.push({ stage: e.stage, iteration: e.iteration, ok, path: null, kind: null, name: null, type: null });
+  }
+  return rows;
+}
+
+// The run's final products: the terminal step (the last ok one) — its artifacts and
+// outputs; a run.end that names output files is used when no step has any.
+export function finalProducts(events) {
+  const list = [...(events ?? [])];
+  const end = list.find((e) => e.type === 'run.end');
+  const ends = list.filter((e) => e.type === 'stage.end' && e.payload?.status === 'ok');
+  const last = ends[ends.length - 1];
+  const out = [];
+  if (last) {
+    const s = last.payload?.submit ?? {};
+    for (const a of Array.isArray(s.artifacts) ? s.artifacts : []) out.push({ stage: last.stage, kind: a.kind ?? null, path: a.path ?? null, name: null, from: 'stage.end.submit.artifacts' });
+    if (s.outputs && typeof s.outputs === 'object') for (const k of Object.keys(s.outputs)) out.push({ stage: last.stage, kind: null, path: null, name: k, from: 'stage.end.submit.outputs' });
+  }
+  if (!out.length && end?.payload && typeof end.payload === 'object') {
+    for (const k of ['outputs', 'artifacts', 'files']) if (end.payload[k] !== undefined) out.push({ stage: null, kind: 'run.end', path: null, name: k, from: `run.end.payload.${k}`, value: end.payload[k] });
+  }
+  return out;
+}
+
 // #55: the tokens and cost a step's runtime reported, as numbers it wrote (nothing
 // is estimated). '输入 29,581 · 输出 1,780 · 缓存读 205,440 · 费用 $0.0492 · 154 s';
 // empty when the runtime reported no usage (an older record, or opencode here).

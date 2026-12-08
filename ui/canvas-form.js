@@ -46,22 +46,51 @@ export function controlFor(field) {
   }
   if (control === 'map') c.doc = field.doc ?? '';
   if (field.doc) c.doc = field.doc;
+  // #67: an optional group (`runtime`) is drawn only once the node has it; the panel
+  // asks with this instead of always showing an empty form
+  if (field.optional === true) c.optional = true;
   return c;
 }
 
 // The form for one node kind: every field the catalog declares, in order. The
 // node's own `type` field only appears for kinds other than agent (an agent node
 // leaves `type` out, 员工一号 #31); the dropped field's value is kept by the caller.
-export function formModel(type) {
+export function formModel(type, { defaults = false } = {}) {
   const kind = nodeKind({ type });
   // An agent node has no `type` key (it names `uses`); other kinds keep theirs.
-  return nodeFields(kind).map(controlFor).filter((c) => !(kind === 'agent' && c.name === 'type'));
+  // #67: `ui` is the canvas's own position, never an authoring field; `runtime` is an
+  // optional group — the panel does not draw it until it is set (`defaults: true` gives
+  // the whole catalog, which the runtime editor itself reads).
+  return nodeFields(kind).map(controlFor)
+    .filter((c) => !(kind === 'agent' && c.name === 'type') && c.name !== 'ui')
+    .filter((c) => defaults || !c.optional);
+}
+
+// The controls inside an optional group (`runtime`), for the editor that shows them
+// only once the node has one.
+export function groupControls(type, group) {
+  const c = formModel(type, { defaults: true }).find((x) => x.name === group);
+  return c?.children ?? [];
+}
+
+// A judge's `test` as flat controls (#67): one per rule a person can use, in the
+// catalog's order, so the panel shows from/count/len/… instead of one opaque `test`
+// box. `flatPath` is where the control writes (`test.from`, `test.count.gte`…).
+export function testControls() {
+  const test = nodeFields('judge').find((f) => f.name === 'test');
+  return resolvedFields(test).map((f) => {
+    const c = controlFor(f);
+    c.flatPath = ['test', f.name];
+    return c;
+  });
 }
 
 // Split a node's fields into the ones the catalog knows and the others, which a
 // form must show read-only and never drop.
 export function extraFields(type, value) {
-  const known = new Set(nodeFields(type).map((f) => f.name));
+  // #67: `ui` was a canvas position; an old file's `ui:` is read for layout and is
+  // not a field to show (or to keep in that list)
+  const known = new Set([...nodeFields(type).map((f) => f.name), 'ui']);
   return Object.keys(value ?? {}).filter((k) => !known.has(k));
 }
 

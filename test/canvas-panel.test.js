@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { panelSpec, panelShape, inspectorSpec, buildControl, CONTROL_KINDS, supportedControls, setPath, getPath, paramsObject, undeclaredRefs } from '../ui/canvas-panel.js';
 import { FLOW_SCHEMA, nodeFields } from '../src/flow-schema.js';
-import { controlFor } from '../ui/canvas-form.js';
+import { controlFor, formModel } from '../ui/canvas-form.js';
 
 function recorder() {
   const calls = [];
@@ -43,13 +43,15 @@ test('#32 each node kind draws its fields in catalog order with the right contro
     const r = recorder();
     const spec = panelSpec(node, r);
     assert.equal(spec.kind, kind);
+    // #67: `ui` is not a field; `runtime` is an optional group the panel itself adds
+    const shown = (f) => !(kind === 'agent' && f.name === 'type') && f.name !== 'ui' && f.name !== 'runtime';
     const expected = nodeFields(kind)
-      .filter((f) => !(kind === 'agent' && f.name === 'type'))
+      .filter(shown)
       .map((f) => controlFor(f).control);
     assert.equal(spec.fields.length, expected.length, kind);
     // The outer shape of the panel, in catalog order, one builder per field.
     const shape = panelShape(kind);
-    assert.deepEqual(shape.map((x) => x.name), nodeFields(kind).map((f) => f.name).filter((n) => !(kind === 'agent' && n === 'type')), kind);
+    assert.deepEqual(shape.map((x) => x.name), nodeFields(kind).map((f) => f.name).filter((n) => !(kind === 'agent' && n === 'type') && n !== 'ui' && n !== 'runtime'), kind);
     const mapped = expected.map((c) => ({ select: 'select', group: 'group', number: 'number', checkbox: 'toggle', map: 'mapText', list: 'mapText', json: 'mapText', readonly: 'readonly' }[c] ?? 'field'));
     assert.ok(spec.fields.length === expected.length);
     assert.deepEqual(shape.map((x) => x.builder), mapped, kind);
@@ -63,7 +65,10 @@ test('#32 judge rules are a group of controls (from/equals/len/includes/count/nu
   const spec = panelSpec({ id: 'j', type: 'judge', test: { from: 'a.items', count: { gte: 3 } } }, r);
   const testGroup = spec.fields.find((c) => c.kind === 'group' && c.args[0] === 'test');
   assert.ok(testGroup, 'judge has a test group');
-  assert.ok(spec.fields.find((c) => c.kind === 'group' && c.args[0] === 'runtime'), 'judge has a runtime group');
+  // #67: `runtime` is an optional group the panel adds at the end (it used to be a
+  // default field of every kind); the catalog still carries its controls
+  assert.equal(spec.fields.some((c) => c.kind === 'group' && c.args[0] === 'runtime'), false, 'not a default field any more');
+  assert.ok(formModel('judge', { defaults: true }).find((f) => f.name === 'runtime')?.children.length >= 4, 'the runtime group still has its controls');
 });
 
 test('#32 unknown node fields are drawn read-only and kept', () => {

@@ -886,3 +886,57 @@ test('#65 the canvas has a save that goes through /save-flow (validated, no sile
   const flowYaml = fs.readFileSync(path.join(REPO, 'ui', 'flow-yaml.js'), 'utf8');
   assert.match(flowYaml, /fields: nodeFields\(n\)/, 'semantics() includes each node\'s own fields');
 });
+
+// ---- #67 (shangxinha): the panel's fields by kind, no `ui`, runtime only when set ----
+test('#67 the node panel has no ui; each kind shows its own fields first; runtime only once it is set; the judge rule is flat', async () => {
+  const { formModel, testControls } = await import('../ui/canvas-form.js');
+  const { exportFlow, parseFlow, semantics } = await import('../ui/flow-yaml.js');
+  for (const kind of ['agent', 'script', 'judge', 'call']) {
+    const names = formModel(kind).map((f) => f.name);
+    assert.equal(names.includes('ui'), false, `${kind}: no ui`);
+    if (kind === 'agent') assert.deepEqual(names.slice(1, 3), ['uses', 'with'], 'agent: uses then with (after the id)');
+    if (kind === 'script') assert.deepEqual(names.slice(1, 6), ['type', 'run', 'with', 'inputs', 'outputs'], 'script: run/with/inputs/outputs');
+    if (kind === 'judge') assert.deepEqual(names.slice(1, 3), ['type', 'test'], 'judge: test right after type');
+    if (kind === 'call') assert.deepEqual(names.slice(1, 3), ['type', 'connector'], 'call: connector');
+    // #67 review: `runtime` is an optional group — the catalog marks it, the panel
+    // draws it at the end in its own group (unset says so) instead of as a default form
+    const all = formModel(kind, { defaults: true });
+    assert.equal(all.find((f) => f.name === 'runtime')?.optional, true, `${kind}: runtime is optional`);
+    assert.equal(formModel(kind).some((f) => f.name === 'runtime'), false, `${kind}: not a default field`);
+    assert.ok(all.filter((c) => c.name === 'runtime')[0].children.length >= 4, `${kind}: its group has the runtime controls`);
+  }
+  // the judge's rule is flat: from/count/len/includes/equals/number, each with a path
+  const flat = testControls().map((c) => c.name);
+  assert.deepEqual(flat, ['from', 'equals', 'len', 'includes', 'count', 'number']);
+  // and a node's ui never reaches the exported YAML (old file → open → export)
+  const src = 'id: x\nversion: 1\nentry: a\nnodes:\n  - id: a\n    type: start\n  - id: b\n    type: script\n    run: echo hi\n    ui: { x: 10, y: 20 }\nedges:\n  - { from: a, to: b }\n';
+  const flow = parseFlow(src);
+  const out = exportFlow(flow);
+  assert.equal(/\bui:/.test(out), false, 'export has no ui:');
+  assert.equal(flow.nodes[1].ui.x, 10, 'the old position is still read for layout');
+  // dragging only moves memory: the meaning is the same with and without ui
+  const moved = { ...flow, nodes: flow.nodes.map((n) => ({ ...n, ui: n.ui ? { x: 99, y: 99 } : n.ui })) };
+  assert.equal(JSON.stringify(semantics(moved)), JSON.stringify(semantics(flow)), 'a moved node is not a change');
+});
+
+test('#67 the records page shows startup params, every step product and the final products — all from events', async () => {
+  const { startParams, stageProducts, finalProducts } = await import('../ui/records-live.js');
+  const events = [
+    { seq: 1, type: 'run.start', payload: { params: { goal: '看站点', limit: 3 } } },
+    { seq: 2, stage: 'a', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { artifacts: [{ path: 'out/a', kind: 'tree' }], outputs: { plan: { ok: true } } } } },
+    { seq: 3, stage: 'b', iteration: 1, type: 'stage.end', payload: { status: 'failed', submit: { artifacts: [], outputs: null } } },
+    { seq: 4, stage: 'b', iteration: 2, type: 'stage.end', payload: { status: 'ok', submit: { artifacts: [{ path: 'b/result.json', kind: 'file', name: 'result', type: 'json' }], outputs: { result: { x: 1 } } } } },
+    { seq: 5, type: 'run.end', payload: { status: 'ok' } },
+  ];
+  assert.deepEqual(startParams(events), [{ name: 'goal', value: '看站点' }, { name: 'limit', value: 3 }]);
+  const rows = stageProducts(events);
+  assert.ok(rows.some((r) => r.stage === 'a' && r.path === 'out/a' && r.kind === 'tree'), 'an artifact row: path + kind');
+  assert.ok(rows.some((r) => r.stage === 'a' && r.name === 'plan' && r.path === null), 'an output row: name');
+  assert.ok(rows.some((r) => r.stage === 'b' && r.name === 'result' && r.type === 'json'), 'a type only when the event has it');
+  assert.ok(rows.some((r) => r.stage === 'b' && r.iteration === 1 && r.ok === false), 'the failed attempt is marked');
+  const fin = finalProducts(events);
+  assert.ok(fin.some((f) => f.path === 'b/result.json' && f.stage === 'b'), 'the final product is the last successful step’s');
+  assert.deepEqual(finalProducts([]), [], 'nothing when there are no events');
+  const html = fs.readFileSync(path.join(REPO, 'ui', 'records.html'), 'utf8');
+  for (const id of ['facts-params', 'facts-products', 'facts-final', 'copy-params']) assert.ok(html.includes(`id="${id}"`), id);
+});

@@ -28,8 +28,10 @@ test('#32 controlFor maps every catalog kind to one control', () => {
 
 test('#32 formModel: each node kind gets its catalog fields in order (agent has no type)', () => {
   for (const kind of ['agent', 'script', 'judge', 'call']) {
+    // #67: `ui` is never a field; `runtime` is optional (the panel adds its group)
     const names = formModel(kind).map((c) => c.name);
-    assert.deepEqual(names, nodeFields(kind).map((f) => f.name).filter((n) => !(kind === 'agent' && n === 'type')), kind);
+    assert.deepEqual(names, nodeFields(kind).map((f) => f.name).filter((n) => !(kind === 'agent' && n === 'type') && n !== 'ui' && n !== 'runtime'), kind);
+    assert.ok(formModel(kind, { defaults: true }).some((c) => c.name === 'runtime'), kind);
   }
   assert.ok(formModel('agent').some((c) => c.name === 'uses'));
   assert.ok(formModel('judge').some((c) => c.name === 'test' && c.control === 'group'));
