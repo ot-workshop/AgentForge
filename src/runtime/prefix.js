@@ -16,6 +16,20 @@ export const EXECUTORS = ['opencode', 'claude-code', 'codex'];
 // slots are filled from the task; everything from the first slot on is variable
 export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID', '$MEMORY', '$OUTPUT_SCHEMA', '$PERMISSIONS'];
 
+// #72 (员工一号's real run): the prompt's fixed prefix and the argv must come from the
+// SAME answer to "which program runs". src/run.js used to pick the prefix by the NODE's
+// executor and the dialect by the program `--runtime-bin` named (a `claude` binary on an
+// opencode node got opencode's prefix with claude's `-p`). This is that answer, shared:
+// `design.js`'s programName (a program's own name, null for a script/wrapper) first,
+// then the configured executor (a harness's `fake` speaks opencode's dialect).
+export function dialectOf({ binary = null, executor = 'opencode' } = {}) {
+  const base = String(binary ?? '').split(/[\\/]/).pop() ?? '';
+  const program = !base || base === 'node' || /\.(?:js|mjs|cjs|sh|bat|exe)$/i.test(base) ? null : (/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(base) ? base : null);
+  if (program === 'claude') return 'claude-code';
+  if (program === 'codex') return 'codex';
+  return executor === 'fake' ? 'opencode' : executor;
+}
+
 export function promptFile(rootDir, executor) {
   return path.join(rootDir, 'prompts', `${executor}.md`);
 }
@@ -65,8 +79,12 @@ export function buildRuntimePrompt({ rootDir, executor, task }) {
     OUTPUT_SCHEMA: schemaPrompt(structuredOutputContract(task ?? null)) ?? '(none)',
     // #51: a node with `runtime.full_permissions: true` is NOT confined to its
     // directory; the prompt says so plainly (a variable part, never the prefix).
+    // #72 (员工一号): the prefix must not claim permissions the node does not have —
+    // the fixed text used to read "runs with full permissions" under "(none)". And when
+    // a write is refused, say so: a non-interactive CLI that answers "done" without
+    // writing is a lie the record cannot tell from a bug.
     PERMISSIONS: task?.full_permissions === true
-      ? 'You are not confined to this directory: this node runs with full permissions and may read and write any file this machine\'s user can reach. Still, this stage\'s products are only plan.md/report.md and the outputs its block declares; do not touch other files unless the task needs them.'
-      : '(none)',
+      ? 'You are not confined to this directory: this node runs with full permissions and may read and write any file this machine\'s user can reach. Still, this stage\'s products are only plan.md/report.md and the outputs its block declares; do not touch other files unless the task needs them. If a write is refused anyway, say which file and why in your answer — never claim you wrote a file you did not write.'
+      : 'This node runs with its own default permissions: it may write plan.md in its working directory and nothing more, and it cannot ask anyone for more during the run. If you cannot write plan.md, say which file was refused and why in your answer — never claim you wrote a file you did not write.',
   });
 }

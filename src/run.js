@@ -19,7 +19,8 @@ import { stronglyConnectedIds } from './graph.js';
 import { toolList, submitForEvent } from './tools.js';
 import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 import { resolveParams, expandParams } from './params.js';
-import { buildRuntimePrompt } from './runtime/prefix.js';
+import { buildRuntimePrompt, dialectOf } from './runtime/prefix.js';
+import { programName } from './runtime/design.js';
 import { writeMemories, recall, readableBy, groupOf, loadNotes, markSuperseded } from './memory.js';
 import { memoryHit, hitSubmit, PLAN_OUTPUT, targetHosts } from './memory-hit.js';
 import { isStartNode, startNodeOf, flowConfigOf, startSummary } from './flow-start.js';
@@ -858,6 +859,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       if (res && typeof res === 'object') {
         res.submit = redactValues(res.submit, providerKeys);
         if (res.submitError) res.submitError = redactValues(res.submitError, providerKeys);
+        // #72 (员工一号): a runtime that answered "I could not write it" and exited 0 is
+        // told apart, in the record, from one that ignored the prompt — one field, on
+        // the step's own error: `note: 'no-write'`.
+        if (res.submitError?.fix?.refused_by_runtime === true) res.submitError.fix.note = 'no-write';
       }
       // Node lifecycle §7: the stage's tool-call list rides on `stage.end` as
       // `payload.tools` — always present, `[]` when the Submit named none, cut and
@@ -1588,14 +1593,25 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     // #28: a node-level timeout overrides the run-level one for the real runtime too.
     ...(Number.isInteger(node.runtime?.timeout_s) && node.runtime.timeout_s > 0 ? { timeout_s: node.runtime.timeout_s } : {}),
     // `--runtime design --runtime-bin <path>` names the binary to run for this
-    // node whatever its executor is (tests and a deployment pin both use it).
-    runtime_bin: runtime?.bin ?? null,
+    // node whatever its executor is (tests and a deployment pin both use it). #72:
+    // without one, the node's executor is resolved to its file HERE, on this machine's
+    // PATH (a bare name when it is not there, which the adapter's probe reports).
+    runtime_bin: runtime?.bin ?? executorBinOf(exec.executor) ?? exec.executor,
     timeout_s: timeoutS,
     prev_seq: prevSeqs,
   };
-  // The prompt itself: one fixed prefix per executor, then this node's part. A
-  // harness executor ('fake') speaks opencode's dialect, so it gets opencode's prefix.
-  task.prompt = buildRuntimePrompt({ rootDir, executor: exec.executor === 'fake' ? 'opencode' : exec.executor, task }) ?? undefined;
+  // The prompt itself: one fixed prefix per executor, then this node's part. #72: the
+  // prefix follows the PROGRAM that will run, the same answer the adapter uses for its
+  // argv — a `--runtime-bin claude` on an opencode node must get claude's prefix, not
+  // opencode's (it got opencode's and claude answered without writing a file). A harness
+  // executor ('fake') speaks opencode's dialect.
+  // A pinned binary's own name says which program it is; without a pin, the program the
+  // orchestrator resolved for the executor (src/cli.js starts the adapter with
+  // `bin: 'opencode'` when `--runtime` has no `--runtime-bin` — that is the adapter's own
+  // name, not the runtime's, so it does not count).
+  const pinnedName = runtime?.pinned ? programName(runtime.bin) : null;
+  const runtimeDialect = dialectOf({ binary: pinnedName, executor: exec.executor });
+  task.prompt = buildRuntimePrompt({ rootDir, executor: runtimeDialect, task }) ?? undefined;
   // #70: the node's provider on THIS machine, when one is stored for the executor
   // that will run. It travels to the adapter in the task book (a field the prompt never
   // prints), so the adapter hands it to the runtime alone — and only to the program it
@@ -1628,6 +1644,11 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    // #72: the task book travels in the environment, so the adapter's stdin can stay
+    // CLOSED — the adapter writes the prompt to the runtime itself (opencode reads it
+    // from stdin; claude's `--print` with an empty stdin answers nothing at all). An
+    // open, never-written pipe here is what kept a prompt from arriving.
+    child.stdin.end();
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -1677,10 +1698,6 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     child.on('error', (e) => finish({ submitError: unavailable(e.code ?? e.message, 'install the runtime or check FORGE_RUNTIME_BIN'), submit: null }));
     child.stdout.on('data', (c) => (stdout += c));
     child.stderr.on('data', (c) => (stderr += c));
-    child.stdin.on('error', () => { /* the adapter may exit before reading its input */ });
-    // Kept for an adapter that still reads the book from stdin; the current one
-    // uses FORGE_TASK_BOOK, because opencode needs stdin for its prompt.
-    child.stdin.end(JSON.stringify(task));
     child.on('close', async (code, signal) => {
       // Node lifecycle §4: the exit is clean only when the node's whole group is
       // gone after close. Measured here, recorded by the caller; never changes rc.
@@ -1755,6 +1772,23 @@ function checkRuntimeSubmit(submit, stage, exec = null, contractOverride = undef
 // The nearest directory that has `blocks/`, starting at the flow's directory
 // and falling back to the run's root — the same rule the CLI's `validate`
 // uses to decide which block files a flow is judged against.
+// #72: the program an executor runs (its file on this machine's PATH, else nothing) —
+// the same resolution whatever spawns it, so a binary outside /usr/bin is found.
+const EXECUTOR_BINARY = { opencode: 'opencode', 'claude-code': 'claude', codex: 'codex' };
+function executorBinOf(executor) {
+  const name = EXECUTOR_BINARY[executor] ?? null;
+  if (!name) return null;
+  for (const dir of String(process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    const f = path.join(dir, name);
+    try {
+      fs.accessSync(f, fs.constants.X_OK);
+      if (fs.statSync(f).isFile()) return f;
+    } catch { /* next */ }
+  }
+  return null;
+}
+
 function findProjectDir(start, fallback) {
   let dir = path.resolve(start);
   for (;;) {

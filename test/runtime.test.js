@@ -318,3 +318,59 @@ test('a real-runtime design node with flow params and a model pin gets an expand
   assert.match(prompt, /Task: plan ai/, 'the request is the expanded one');
   assert.ok(!prompt.includes('{{params.topic}}'), 'no unexpanded template reaches the runtime');
 });
+
+test('#72: an empty plan.md is no plan (E_RUNTIME_NO_ARTIFACT), not a product', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-empty-plan-'));
+  const bin = path.join(dir, 'empty-plan.cjs');
+  fs.writeFileSync(bin, [
+    '#!/usr/bin/env node',
+    "process.argv[2] === '--version' && (console.log('empty-plan 1.0'), process.exit(0));",
+    "require('fs').writeFileSync('plan.md', '');",
+    "process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'done' } }) + String.fromCharCode(10));",
+  ].join('\n'), { mode: 0o755 });
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-empty-run-'));
+  await assert.rejects(
+    () => runDesign({ binary: bin, task: { v: 1, run_id: 'e1', stage: 'design', iteration: 1, doc: null, request: 'x', prompt: 'x', node_dir: runDir }, runDir, timeoutS: 20 }),
+    (e) => { assert.equal(e.code, 'E_RUNTIME_NO_ARTIFACT', JSON.stringify(e)); return true; },
+  );
+});
+
+test('#72: a runtime that says its write was refused is reported as such (no-write), not as "ignored the prompt"', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-refused-'));
+  const bin = path.join(dir, 'refused-claude.cjs');
+  // claude's own behaviour on this machine: exit 0, is_error false, a sentence saying
+  // the write was blocked; nothing written
+  fs.writeFileSync(bin, [
+    '#!/usr/bin/env node',
+    "process.argv[2] === '--version' && (console.log('2.1.335 (fake claude)'), process.exit(0));",
+    "process.stdin.resume();",
+    "process.stdin.on('end', () => process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: 'I tried to write plan.md, but the write was blocked because permission was not granted.' }) + String.fromCharCode(10)));",
+  ].join('\n'), { mode: 0o755 });
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-refused-run-'));
+  const task = { v: 1, run_id: 'rf1', stage: 'design', iteration: 1, doc: null, request: 'x', prompt: 'x', node_dir: runDir, executor: 'claude-code' };
+  await assert.rejects(
+    () => runDesign({ binary: bin, task, runDir, timeoutS: 20 }),
+    (e) => {
+      assert.equal(e.code, 'E_RUNTIME_NO_ARTIFACT');
+      assert.equal(e.fix.note, 'no-write', JSON.stringify(e.fix));
+      assert.equal(e.fix.refused_by_runtime, true);
+      assert.match(e.fix.action, /could not write plan\.md/);
+      assert.match(e.fix.action, /runtime\.full_permissions/);
+      assert.match(e.fix.answer, /write was blocked/);
+      return true;
+    },
+  );
+});
+
+test('#72: the full-permissions case says it may not claim a file it did not write; a normal node says its real permissions', async () => {
+  const { buildRuntimePrompt } = await import('../src/runtime/prefix.js');
+  const repoRoot = new URL('..', import.meta.url).pathname;
+  const base = { stage: 'design', request: 'x', doc: { nodes: [] }, run_id: 'r1' };
+  const plain = buildRuntimePrompt({ rootDir: repoRoot, executor: 'claude-code', task: base });
+  const full = buildRuntimePrompt({ rootDir: repoRoot, executor: 'claude-code', task: { ...base, full_permissions: true } });
+  assert.ok(!plain.includes('this node runs with full permissions'), 'a normal node makes no such claim');
+  assert.match(plain, /runs with its own default permissions/);
+  assert.match(plain, /never claim you wrote a file you did not write/);
+  assert.match(full, /never claim you wrote a file you did not write/);
+  assert.match(full, /this node runs with full permissions/);
+});

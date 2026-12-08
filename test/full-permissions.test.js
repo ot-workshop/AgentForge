@@ -121,15 +121,25 @@ process.stdin.on('end', () => {
   assert.equal(permissionsBadge(end).label, '权限选项已忽略');
 });
 
+function full0(REPO_, ex, base) {
+  return buildRuntimePrompt({ rootDir: REPO_, executor: ex, task: { ...base, full_permissions: true } });
+}
+
 test('#51 the prompt of a full-permissions node says it is not confined; a normal node does not', () => {
   const doc = { nodes: [{ id: 'design', uses: 'block:design@1' }] };
   const base = { stage: 'design', request: 'x', doc, run_id: 'r1' };
   for (const ex of ['opencode', 'claude-code', 'codex']) {
     const plain = buildRuntimePrompt({ rootDir: REPO, executor: ex, task: base });
     assert.ok(plain.startsWith(fixedPrefix(REPO, ex)), `${ex}: prefix unchanged`);
-    assert.match(plain, /Permissions for this node[\s\S]*?\n\(none\)\n$/);
+    // #72: the node's real permissions, and no claim it does not have (the slot used to
+    // read "(none)" while the fixed prefix said "runs with full permissions")
+    assert.match(plain, /Permissions for this node[\s\S]*?runs with its own default permissions: it may write plan\.md/);
+    assert.ok(!plain.includes('this node runs with full permissions'));
     assert.ok(!plain.includes('not confined to this directory'));
-    const full = buildRuntimePrompt({ rootDir: REPO, executor: ex, task: { ...base, full_permissions: true } });
+    assert.match(plain, /If you cannot write plan\.md, say which file was refused and why/);
+    // neither version may claim a file was written that was not
+    assert.match(full0(REPO, ex, base), /never claim you wrote a file you did not write/);
+    const full = full0(REPO, ex, base);
     assert.ok(full.startsWith(fixedPrefix(REPO, ex)), `${ex}: prefix unchanged with the flag`);
     assert.match(full, /not confined to this directory: this node runs with full permissions/);
   }

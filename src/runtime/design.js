@@ -375,6 +375,15 @@ export function programName(binary) {
   return /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(base) ? base : null;
 }
 
+// #72: the dialect (argv, event parsing AND the prompt's fixed prefix) for the program
+// that will run — the same answer src/run.js gives when it builds the prompt.
+export function dialectOf({ binary = null, executor = 'opencode' } = {}) {
+  const program = programName(binary);
+  if (program === 'claude') return 'claude-code';
+  if (program === 'codex') return 'codex';
+  return executor;
+}
+
 export function executorArgs(executor, task = {}) {
   if (executor === 'fake') {
     // Harness only: the binary is --runtime-bin and its dialect is opencode's.
@@ -435,6 +444,28 @@ function readRuntimeVersion(binary, cwd) {
   });
 }
 
+// A bare program name -> the first file on PATH that names it (executable); the name
+// itself when nothing matches (the spawn's own error then names what was looked for).
+function resolveOnPath(name, pathValue = process.env.PATH ?? '') {
+  const n = String(name ?? '');
+  if (!n || n.includes('/')) return n || null;
+  for (const dir of String(pathValue).split(path.delimiter)) {
+    if (!dir) continue;
+    const f = path.join(dir, n);
+    try {
+      fs.accessSync(f, fs.constants.X_OK);
+      if (fs.statSync(f).isFile()) return f;
+    } catch { /* next */ }
+  }
+  return n;
+}
+
+// #72: does the runtime's own answer say a write was refused? (claude's non-interactive
+// mode answers e.g. "the write was blocked because permission … wasn't granted").
+function refusalIn(text) {
+  return /permission|denied|not granted|not allowed|read-only|cannot write|can't write|unable to write|refused/i.test(String(text ?? ''));
+}
+
 // Run one design stage with `opencode run --archived --format json`.
 // No credential is read or forwarded by us: opencode uses its own state, and a
 // node credential, if the flow names one, arrives in `env` (the orchestrator's
@@ -448,7 +479,23 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
   // orchestrator (the node's executor, or an explicit pin) — else the node's
   // executor name by default — else the constructor's `binary`. The version probe
   // asks the SAME program that runs the node (a codex node once reported "opencode").
-  binary = process.env.FORGE_RUNTIME_BIN || binary || task.executor;
+  // #72 (员工一号's trace request, and a real fault it found): in a run
+  // FORGE_RUNTIME_BIN is the node's EXECUTOR NAME (`claude-code`) — not a program — and
+  // #70's order ran it as one ("runtime claude-code could not start: ENOENT", recorded
+  // in .forge-runtime-trace.json). What runs is: a PIN's path (FORGE_RUNTIME_BIN with a
+  // slash), else the binary the caller gave (the adapter's caller resolves the node's
+  // executor to its file on this machine), else the name — resolved on THIS process's
+  // PATH (the runtime's env is a cleaned copy, where a bare name finds nothing).
+  {
+    const fromEnv = process.env.FORGE_RUNTIME_BIN;
+    const pin = fromEnv && fromEnv.includes('/') ? fromEnv : null;
+    const given = typeof binary === 'string' && binary ? binary : null;
+    // a task book that names the binary (src/run.js's `runtime_bin`) is the caller's
+    // answer when the caller passed none
+    binary = given ?? (typeof task.runtime_bin === 'string' && task.runtime_bin ? task.runtime_bin : null);
+    const name = binary ?? (fromEnv && !fromEnv.includes('/') ? fromEnv : null) ?? task.executor ?? null;
+    binary = pin ?? (name && !String(name).includes('/') ? resolveOnPath(String(name)) : name);
+  }
   const version = await readRuntimeVersion(binary, runDir);
   // #26: one fixed prefix per executor, then the variable part.
   // prompts/<executor>.md lives in the PROJECT, not in the node's cwd: the
@@ -473,8 +520,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     // the platform default — must still speak THAT program's dialect: claude got
     // opencode's `--archived` and refused it (员工一号 84d9729f). argv and event
     // parsing follow the program that actually runs.
-    const program = programName(binary);
-    const dialect = program === 'claude' ? 'claude-code' : program === 'codex' ? 'codex' : executor;
+    const dialect = dialectOf({ binary, executor });
     const argv = executorArgs(dialect, task);
     // #51: an explicit `runtime.full_permissions: true` (claude-code only, decided by
     // src/run.js) is claude's own escape of the write gate; nothing else turns it on.
@@ -491,10 +537,27 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     // binary (claude/codex) gets it and no other executor does. It is never printed:
     // argv is unchanged and every error path below scrubs the values.
     const providerEnv = task.provider && typeof task.provider === 'object' && !Array.isArray(task.provider) ? Object.fromEntries(Object.entries(task.provider).filter(([k, v]) => /^[A-Z][A-Z0-9_]*$/.test(k) && typeof v === 'string' && v)) : {};
+    const runtimeChildEnv = { ...runtimeEnv(executor, process.env), ...providerEnv };
+    // #72 (员工一号's request): FORGE_RUNTIME_TRACE=1 records what is actually spawned —
+    // argv, the env's names that differ from this process (values masked when their name
+    // looks like a key), HOME/config dirs — to <node dir>/.forge-runtime-trace.json.
+    // Off by default; never a value of a credential-shaped name.
+    if (process.env.FORGE_RUNTIME_TRACE === '1' || process.env.FORGE_RUNTIME_PROMPT_DUMP) {
+      // 员工一号's step 1: the prompt as it is about to be written to the runtime's stdin
+      try { fs.writeFileSync(process.env.FORGE_RUNTIME_PROMPT_DUMP || path.join(runDir, '.forge-runtime-prompt.txt'), prompt); } catch { /* best effort */ }
+    }
+    if (process.env.FORGE_RUNTIME_TRACE === '1') {
+      const mask = (k, v) => (/(KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL)/i.test(k) && String(v).length ? '[masked]' : v);
+      const missing = Object.keys(process.env).filter((k) => !(k in runtimeChildEnv));
+      const names = ['PATH', 'HOME', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'];
+      try {
+        fs.writeFileSync(path.join(runDir, '.forge-runtime-trace.json'), JSON.stringify({ binary, argv, cwd: runDir, removed: missing, env: Object.fromEntries(names.map((k) => [k, k in runtimeChildEnv ? mask(k, runtimeChildEnv[k]) : '(unset)'])), providerKeys: task.provider ? Object.keys(task.provider) : [] }, null, 2) + '\n');
+      } catch { /* a trace is best effort */ }
+    }
     const child = spawn(binary, argv, {
       cwd: runDir,
       // The prompt is on stdin; opencode must not pre-read it as its own message.
-      env: { ...runtimeEnv(executor, process.env), ...providerEnv },
+      env: runtimeChildEnv,
       detached: process.env.FORGE_NODE_LEADER !== '1',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -561,11 +624,12 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       }
       // Exit 0 is not success: the runtime must have said something in its JSON
       // event stream and must have written plan.md. A conversation alone proves
-      // nothing (员工一号 3d9f848d / #24).
+      // nothing (员工一号 3d9f848d / #24). #72: an empty plan.md is no plan either —
+      // it used to pass this gate and be published as a product.
       const abs = path.join(runDir, 'plan.md');
       const planPath = planPathOf(task, abs);
       const planText = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-      if (timedOut && !planText) {
+      if (timedOut && !planText.trim()) {
         return reject(fail('E_RUNTIME_TIMEOUT', {
           action: 'none: rerun to retry',
           stage: 'design',
@@ -576,13 +640,20 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
           finished_at: endsAt,
         }));
       }
-      if (!planText) {
+      if (!planText.trim()) {
+        // #72 (员工一号): a non-interactive CLI can answer "I could not write it" and
+        // still exit 0 — say so, and say what the step needs, in the error itself.
+        const refused = refusalIn(tail(reply || '', 300)) || refusalIn(tail(detail, 300));
         return reject(fail('E_RUNTIME_NO_ARTIFACT', {
-          action: 'make the runtime write plan.md in its own directory, or fix the prompt/runtime',
+          action: refused
+            ? 'the runtime answered that it could not write plan.md (a non-interactive program refuses file writes unless the node grants them: this node needs runtime.full_permissions: true on this machine, which a person decides)'
+            : 'make the runtime write plan.md in its own directory, or fix the prompt/runtime',
           artifact: planPath,
           exit: code,
           events: parsed.events,
           bad_lines: parsed.bad,
+          ...(refused ? { note: 'no-write', refused_by_runtime: true } : {}),
+          ...(reply ? { answer: tail(reply, 300) } : {}),
           detail: timedOutNote ? `${timedOutNote}; ${detail}` : detail,
           evidence: [{ check: 'plan-written', cmd: `test -s ${planPath}`, exit: 1, log: detail }],
           finished_at: endsAt,
@@ -590,7 +661,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       }
       if (parsed.events === 0) {
         return reject(fail('E_RUNTIME_NO_ARTIFACT', {
-          action: 'the runtime printed no JSON events; pass --format json through and check its version',
+          action: 'the runtime printed no JSON events: check that it got the prompt on stdin (an empty one is no task) and that --format json reaches it',
           artifact: planPath,
           exit: code,
           events: 0,

@@ -414,7 +414,11 @@ export async function main(argv = process.argv.slice(2)) {
           // #48: with a pin, the pinned program IS the executor's binary — the argv
           // must stay the node's executor's (a claude binary got opencode's
           // `--archived` otherwise). The pin never changes which argv is used.
-          runtime: runtimeStage ? { stage: runtimeStage, bin: process.env.FORGE_RUNTIME_BIN || 'opencode' } : null,
+          // #72: a `FORGE_RUNTIME_BIN` that is a PATH is a pin; one that is a NAME is the
+          // run's own record of the node's executor, not a pin. Passing it here made an
+          // agent node read as pinned, and src/run.js then handed its runtime the
+          // executor's name as if it were a program.
+          runtime: runtimeStage ? { stage: runtimeStage, bin: process.env.FORGE_RUNTIME_BIN && process.env.FORGE_RUNTIME_BIN.includes('/') ? process.env.FORGE_RUNTIME_BIN : null } : null,
           maxRuntimeCalls: maxCalls,
         });
         // One shape for both modes: -e prints a JSON error object; plain forks
