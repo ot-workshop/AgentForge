@@ -19,6 +19,7 @@ import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.
 import { startNodeOf } from './flow-start.js';
 import { loadNotesUncached } from './memory.js';
 import { resolveArtifact, previewKind } from './artifacts.js';
+import { buildBundle, runEvents, validRunId } from './bundle.js';
 import { parseYaml } from './yamlish.js';
 import { validateFlow, validateP0, applyStrictStart, strictStartFrom } from './validate.js';
 
@@ -414,6 +415,38 @@ function recordsRoute(req, res, url, { rootDir, uiDir }) {
     res.writeHead(200, headers);
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(got.file).pipe(res);
+    return true;
+  }
+  // #73: the run's REGISTERED products as one tar (员工一号: only what the events
+  // register — an archive node's files — with manifest.txt; nothing when there is none).
+  if (url.pathname === '/records/artifact-bundle') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      methodNotAllowed(res, ['GET', 'HEAD']);
+      return true;
+    }
+    const runId = url.searchParams.get('run') ?? '';
+    if (!validRunId(runId)) {
+      sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'GET /records/artifact-bundle', ids: [`run:${runId}`], fix: { action: 'run is a run id (its directory name under .forge/runs/)' } })] });
+      return true;
+    }
+    const runDir = path.join(rootDir, '.forge', 'runs', runId);
+    if (!fs.existsSync(runDir)) {
+      sendJson(res, 404, { errors: [structuredError({ code: 'E_UNKNOWN_RUN', severity: 'block', locatable: false, path: 'GET /records/artifact-bundle', ids: [`run:${runId}`], fix: { action: 'no run directory with this id' } })] });
+      return true;
+    }
+    const got = buildBundle(rootDir, runId, runEvents(runDir));
+    if (got.error) return sendJson(res, got.error.code === 'E_BUNDLE_TOO_LARGE' ? 413 : 404, { errors: [got.error] });
+    res.writeHead(200, {
+      'Content-Type': 'application/x-tar',
+      'Content-Length': String(got.tar.length),
+      'Content-Disposition': `attachment; filename="run-${runId}.tar"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'X-Bundle-Files': String(got.files.length),
+      ...(got.skipped.length ? { 'X-Bundle-Skipped': String(got.skipped.length) } : {}),
+    });
+    if (req.method === 'HEAD') return res.end();
+    res.end(got.tar);
     return true;
   }
   const m = /^\/records\/run\/([^/]+)$/.exec(url.pathname);

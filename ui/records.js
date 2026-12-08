@@ -3,7 +3,7 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine, startParams, stageProducts, finalProducts, artifactUrl, artifactPreview } from './records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine, startParams, stageProducts, finalProducts, artifactUrl, artifactPreview, bundleUrl, hasRegisteredProducts } from './records-live.js';
 import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 
 // 员工一号 2026-12-03: the page used to be ONE self-invoking closure. Any error thrown
@@ -418,8 +418,28 @@ export function createPage(doc) {
   }
 
   // #67 (shangxinha): the three blocks under the run's one-line facts, from events only.
+  if (typeof $('bundle-link')?.addEventListener === 'function') {
+    $('bundle-link').addEventListener('click', (ev) => { if ($('bundle-link').classList?.contains?.('disabled')) ev?.preventDefault?.(); });
+  }
+  // #73: 「下载全部产物」 — the run's registered products as one tar; with none, the
+  // button is inert and says so (员工一号: no empty archive).
+  function renderBundleLink(events) {
+    const a = $('bundle-link');
+    if (!a) return;
+    const has = hasRegisteredProducts(events);
+    a.href = has ? (bundleUrl(state.runId) ?? '#') : '#';
+    a.download = has ? `run-${state.runId}.tar` : '';
+    if (a.classList) { if (has) a.classList.remove('disabled'); else a.classList.add('disabled'); }
+    a.setAttribute('aria-disabled', has ? 'false' : 'true');
+    const note = $('bundle-note');
+    if (note) note.textContent = has
+      ? '只含本次运行登记的产物；包内 manifest.txt 列出每个文件与大小'
+      : '这次运行没有登记产物';
+  }
+
   function renderRunFacts() {
     const events = [...state.events.values()].sort((a, b) => a.seq - b.seq);
+    renderBundleLink(events);
     const params = startParams(events);
     const pBody = $('facts-params')?.querySelector('tbody');
     if (pBody) {

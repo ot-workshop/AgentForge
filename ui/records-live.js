@@ -251,6 +251,16 @@ export function artifactUrl(runId, p, { download = false } = {}) {
   return `/records/artifact?run=${encodeURIComponent(runId)}&path=${encodeURIComponent(p)}${download ? '&download=1' : ''}`;
 }
 
+// #73: the run's registered products as one tar (only what the events register — an
+// archive node's files). With no product there is nothing to export: no button.
+export function bundleUrl(runId) {
+  if (!runId) return null;
+  return `/records/artifact-bundle?run=${encodeURIComponent(runId)}`;
+}
+export function hasRegisteredProducts(events) {
+  return [...(events ?? [])].some((e) => e?.type === 'stage.end' && Array.isArray(e.payload?.submit?.artifacts) && e.payload.submit.artifacts.some((a) => a && typeof a.path === 'string' && a.path));
+}
+
 // How the drawer shows one file: text in a <pre>, HTML in a sandboxed iframe, anything
 // else as a download. The size (from the response, when known) decides the over-size case.
 const TEXT_EXT = /\.(md|markdown|txt|json|yaml|yml|csv|log)$/i;
