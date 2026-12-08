@@ -423,3 +423,188 @@ test('#72: a binary named by PATH runs as the file PATH names, and keeps its dia
   // and the dialect stayed claude's: a single `result` document was read as the answer
   assert.match(JSON.stringify(end.payload.submit), /wrote plan/);
 });
+
+// #72: the prompt reaches the program the adapter starts. The run's own prompt lives
+// in the task book; a prompt that never arrives is a run with nothing to do (claude's
+// `--print` with an empty stdin answers nothing) — so a whole prompt must be on the
+// runtime's stdin, starting with the executor's fixed prefix and carrying the request.
+test('#72: the runtime gets the prompt on stdin (a whole one), not an empty pipe', () => {
+  const root = workspace({ executor: 'claude-code' });
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  // a claude-shaped fake: says what version it is, reads its stdin to EOF, writes
+  // plan.md and answers with the first line of what it got (one JSON document)
+  const body = [
+    "if (process.argv[2] === '--version') { console.log('2.1.335 (fake claude)'); process.exit(0); }",
+    "let input = '';",
+    "process.stdin.on('data', (c) => (input += c));",
+    "process.stdin.on('end', () => {",
+    "  require('fs').writeFileSync('plan.md', '# plan by the fake claude\\n');",
+    "  process.stdout.write(JSON.stringify({ type: 'result', result: 'got ' + input.length + ' bytes | ' + input.split(String.fromCharCode(10)).find((l) => l.trim()) }) + String.fromCharCode(10));",
+    "});",
+  ].join('\n');
+  namedBin(binDir, 'claude', body);
+  const res = run(root, 'p8', withPath(binDir, { FORGE_RUNTIME_BIN: path.join(binDir, 'claude') }));
+  const ev = readEvents(path.join(root, '.forge', 'runs', 'p8', 'events.jsonl')).events;
+  const end = ev.find((e) => e.type === 'stage.end' && e.stage === 'design');
+  assert.ok(end, res.stderr);
+  const submit = end.payload.submit;
+  assert.ok(submit, JSON.stringify(end.payload.error ?? {}));
+  assert.equal(submit.status, 'ok');
+  // the answer is the fake's sentence about the prompt it received
+  const m = /got (\d+) bytes \| (.*)$/.exec(submit.summary ?? '');
+  assert.ok(m, submit.summary);
+  assert.ok(Number(m[1]) > 500, `the prompt arrived whole (${m[1]} bytes)`);
+  // it starts with the executor's fixed prefix (prompts/claude-code.md up to its first slot)
+  const prefixFile = fs.readFileSync(path.join(REPO, 'prompts', 'claude-code.md'), 'utf8');
+  const cut = /\$[A-Z_]+/.exec(prefixFile)?.index ?? prefixFile.length;
+  const fixed = prefixFile.slice(0, cut).split('\n').find((l) => l.trim());
+  assert.ok(m[2].includes(fixed.trim()), `the prompt opens with the prefix line: ${m[2]}`);
+});
+
+test('#72: a pinned claude binary on an opencode node gets claude\'s prefix, flag by flag with the argv that runs', () => {
+  // The node names no executor: it resolves to the AgentSpec's runner (opencode). The
+  // pin is a program named `claude`. Prefix and argv must follow the PROGRAM (claude) —
+  // before this fix the prefix was opencode's while the argv was claude's, and a real
+  // claude answered without writing a file (员工一号's run on #124).
+  const root = workspace({ executor: null });
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  const body = [
+    "if (process.argv[2] === '--version') { console.log('2.1.335 (fake claude)'); process.exit(0); }",
+    "let input = '';",
+    "const argv = process.argv.slice(2).join(' ');",
+    "process.stdin.on('data', (c) => (input += c));",
+    "process.stdin.on('end', () => {",
+    "  require('fs').writeFileSync('plan.md', '# plan\\n');",
+    // one JSON document; the headers of the prompt it got (the first three `[AgentForge …]` lines)
+    "  const heads = input.split(String.fromCharCode(10)).filter((l) => l.includes('AgentForge runtime prefix')).slice(0, 3).join(' / ');",
+    "  process.stdout.write(JSON.stringify({ type: 'result', result: 'argv=' + argv + ' | prefixes=' + heads }) + String.fromCharCode(10));",
+    "});",
+  ].join('\n');
+  namedBin(binDir, 'claude', body);
+  const res = run(root, 'p9', withPath(binDir, { FORGE_RUNTIME_BIN: path.join(binDir, 'claude') }));
+  const ev = readEvents(path.join(root, '.forge', 'runs', 'p9', 'events.jsonl')).events;
+  const end = ev.find((e) => e.type === 'stage.end' && e.stage === 'design');
+  assert.ok(end, res.stderr);
+  const submit = end.payload.submit;
+  assert.ok(submit, JSON.stringify(end.payload.error ?? {}));
+  const m = /argv=(.*?) \| prefixes=(.*)$/.exec(submit.summary ?? '');
+  assert.ok(m, submit.summary);
+  assert.match(m[1], /-p --output-format json/, "claude's argv");
+  // the prompt starts with claude's fixed prefix and never carries opencode's
+  assert.ok(m[2].startsWith('[AgentForge runtime prefix: claude-code]'), `claude's prefix first: ${m[2]}`);
+  assert.ok(!m[2].includes('[AgentForge runtime prefix: opencode]'), `not opencode's prefix: ${m[2]}`);
+});
+
+test('#72: FORGE_RUNTIME_TRACE=1 records what the runtime was spawned with, key values masked', () => {
+  const root = workspace({ executor: 'claude-code' });
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  namedBin(binDir, 'claude', runtimeBody({ mark: 'ok' }));
+  writeProvider(root, 'design', { executor: 'claude-code', base_url: 'https://example.invalid/api', auth: 'bearer', key: KEY });
+  // a `claude` name gives claude's argv; the run itself may end without a plan, which
+  // is not what this test reads
+  const res = run(root, 'p10', { FORGE_RUNTIME_BIN: path.join(binDir, 'claude'), FORGE_RUNTIME_TRACE: '1', ANTHROPIC_API_KEY: KEY });
+  assert.ok([0, 1].includes(res.status), res.stderr);
+  const trace = JSON.parse(fs.readFileSync(path.join(root, '.forge/runs', 'p10', 'node', 'design@1', '.forge-runtime-trace.json'), 'utf8'));
+  assert.ok(Array.isArray(trace.argv) && trace.argv.includes('--output-format'));
+  // the FORGE_* names this process was started with are the ones the runtime never sees
+  const forgeNames = Object.keys({ FORGE_ROOT: 1, FORGE_FAKE: 1, FORGE_RUNTIME_BIN: 1, FORGE_RUNTIME_TRACE: 1, ...{ FORGE_TASK_BOOK: 1 } });
+  assert.ok(trace.removed.includes('FORGE_TASK_BOOK'), trace.removed.join(','));
+  assert.ok(!trace.removed.some((k) => !k.startsWith('FORGE_')), 'only the harness names are removed');
+  void forgeNames;
+  assert.ok(!JSON.stringify(trace).includes(KEY), 'no key value in the trace');
+  assert.equal(trace.env.HOME, process.env.HOME);
+});
+
+test('#72: the directive names the file by the name the node was given (no doubled directory)', async () => {
+  // 员工一号's real run: the last line of the prompt said
+  // `.forge/runs/<id>/node/design@1/.forge/runs/<id>/node/design@1/plan.md` — a path that
+  // cannot be written (ENOENT), so a model that follows it writes nothing (and a model
+  // that does not follow it would break the node's contract).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-prompt-dir-'));
+  const bin = path.join(dir, 'fake.cjs');
+  fs.writeFileSync(bin, `#!/usr/bin/env node\n${[
+    "const fs = require('fs');",
+    "if (process.argv[2] === '--version') { console.log('fake 1'); process.exit(0); }",
+    // the whole prompt, saved by the runtime; a plan, so the run itself is fine
+    "let input = '';",
+    "process.stdin.on('data', (c) => (input += c));",
+    "process.stdin.on('end', () => { fs.writeFileSync(process.env.PROMPT_DUMP, input); fs.writeFileSync('plan.md', '# p\\n'); process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'ok' } }) + String.fromCharCode(10)); });",
+  ].join('\n')}\n`, { mode: 0o755 });
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-prompt-run-'));
+  const dump = path.join(dir, 'prompt.txt');
+  const nodeDir = path.join(runDir, 'node', 'design@1');
+  fs.mkdirSync(nodeDir, { recursive: true });
+  // the orchestrator's own directive (buildPrompt), with the absolute node_dir it hands
+  const task = { v: 1, run_id: 'pd1', stage: 'design', iteration: 1, doc: null, request: 'write a plan', node_dir: nodeDir, project_dir: dir };
+  const old = process.env.PROMPT_DUMP;
+  process.env.PROMPT_DUMP = dump;
+  try {
+    await runDesign({ binary: bin, task, runDir, timeoutS: 20 });
+  } finally {
+    if (old === undefined) delete process.env.PROMPT_DUMP; else process.env.PROMPT_DUMP = old;
+  }
+  const prompt = fs.readFileSync(dump, 'utf8');
+  const occurrences = prompt.split(nodeDir).length - 1;
+  assert.equal(occurrences, 1, `the node dir is named once: ${prompt}`);
+  assert.ok(prompt.includes(`${nodeDir}/plan.md`), prompt);
+  assert.ok(!prompt.includes(`${nodeDir}/${nodeDir}`), 'no doubled path');
+});
+
+test('#72: the trace and the prompt dump are written only when asked, and the trace never carries a key', () => {
+  const root = workspace({ executor: 'claude-code' });
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  namedBin(binDir, 'claude', runtimeBody({ mark: 'ok' }));
+  writeProvider(root, 'design', { executor: 'claude-code', base_url: 'https://example.invalid/api', auth: 'bearer', key: KEY });
+  const dirOf = (runId) => path.join(root, '.forge', 'runs', runId, 'node', 'design@1');
+  const traceOf = (runId) => path.join(dirOf(runId), '.forge-runtime-trace.json');
+  const dumpOf = (runId) => path.join(dirOf(runId), '.forge-runtime-prompt.txt');
+  // off: neither file
+  const off = run(root, 'e0', { FORGE_RUNTIME_BIN: path.join(binDir, 'claude'), ANTHROPIC_API_KEY: KEY });
+  void off;
+  assert.equal(fs.existsSync(traceOf('e0')), false, 'no trace unless asked');
+  assert.equal(fs.existsSync(dumpOf('e0')), false, 'no prompt dump unless asked');
+  // on: both, under .forge/runs/<id>/, and no key value in either
+  const on = run(root, 'e1', { FORGE_RUNTIME_BIN: path.join(binDir, 'claude'), FORGE_RUNTIME_TRACE: '1', ANTHROPIC_API_KEY: KEY });
+  void on;
+  assert.ok(fs.existsSync(traceOf('e1')), 'trace written when asked');
+  const trace = fs.readFileSync(traceOf('e1'), 'utf8');
+  assert.ok(!trace.includes(KEY), 'no key value in the trace');
+  assert.ok('env' in JSON.parse(trace));
+  // a prompt dump path outside the run dir is used when the variable names one
+  const dumpPath = path.join(root, 'outside-prompt.txt');
+  run(root, 'e2', { FORGE_RUNTIME_BIN: path.join(binDir, 'claude'), FORGE_RUNTIME_PROMPT_DUMP: dumpPath });
+  assert.ok(fs.existsSync(dumpPath), 'the named dump path is used');
+  assert.match(fs.readFileSync(dumpPath, 'utf8'), /AgentForge runtime prefix/);
+});
+
+test('#72: a binary NAME is not a file — runDesign resolves it on PATH, never spawns it as given', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-name-'));
+  const binDir = path.join(dir, 'bin');
+  fs.mkdirSync(binDir);
+  // a program named `fake-claude` that answers a version and leaves a marker
+  const marker = path.join(dir, 'ran');
+  const body = [
+    "const fs = require('fs');",
+    "fs.writeFileSync(process.env.MARKER, 'ran');",
+    "if (process.argv[2] === '--version') { console.log('fake 7.0'); process.exit(0); }",
+    "fs.writeFileSync('plan.md', '# p');",
+    "process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'ok' } }) + String.fromCharCode(10));",
+  ].join('\n');
+  fs.writeFileSync(path.join(binDir, 'fake-claude'), `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 });
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-name-run-'));
+  const oldPath = process.env.PATH;
+  const oldMarker = process.env.MARKER;
+  process.env.PATH = `${binDir}${path.delimiter}${oldPath}`;
+  process.env.MARKER = marker;
+  try {
+    // the name alone (a task book's `runtime_bin` on a machine where PATH has it)
+    const submit = await runDesign({ binary: 'fake-claude', task: { v: 1, run_id: 'n1', stage: 'design', executor: 'fake', prompt: 'x', project_dir: dir, node_dir: runDir }, runDir, timeoutS: 20 });
+    assert.equal(submit.status, 'ok', JSON.stringify(submit));
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'ran', 'the file PATH names ran');
+    assert.equal(submit.runtime.version, 'fake 7.0');
+    assert.equal(submit.runtime.program, path.join(binDir, 'fake-claude'), 'the resolved file is what ran');
+  } finally {
+    process.env.PATH = oldPath;
+    if (oldMarker === undefined) delete process.env.MARKER; else process.env.MARKER = oldMarker;
+  }
+});

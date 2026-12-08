@@ -11,8 +11,15 @@ async function main() {
   let task;
   try {
     // src/run.js hands the book in FORGE_TASK_BOOK: opencode reads stdin as its
-    // prompt, so stdin cannot carry the book to the runtime below.
-    task = JSON.parse(process.env.FORGE_TASK_BOOK || fs.readFileSync(0, 'utf8'));
+    // prompt, so stdin cannot carry the book to the runtime below. #72: when the book
+    // came that way, stdin still belongs to the caller (src/run.js closes it right
+    // after the spawn) — reading it drains the pipe, so nothing is left open.
+    if (process.env.FORGE_TASK_BOOK) {
+      try { fs.readFileSync(0, 'utf8'); } catch { /* no stdin at all */ }
+      task = JSON.parse(process.env.FORGE_TASK_BOOK);
+    } else {
+      task = JSON.parse(fs.readFileSync(0, 'utf8'));
+    }
   } catch {
     process.stderr.write('design-runtime: task book is not JSON\n');
     return 2;
@@ -37,10 +44,11 @@ async function main() {
   // would then only see "timeout" and no reason. Leave a margin for the group kill.
   const limit = task.timeout_s ?? 120;
   const submit = await runDesign({
-    // The orchestrator hands the adapter the binary to run (FORGE_RUNTIME_BIN: the
-    // node's executor, or a pin); only without one does the adapter fall back to
-    // the node's executor name, then its own built-in.
-    binary: process.env.FORGE_RUNTIME_BIN || task.executor || 'opencode',
+    // #72: the program to run — what the caller passed, else the task book's
+    // `runtime_bin` (src/run.js names it: a pin's path, or the node's executor resolved
+    // on this machine), else runDesign's own resolution. FORGE_RUNTIME_BIN is the
+    // node's EXECUTOR NAME in a run, and is NOT passed here as if it were a program.
+    binary: undefined,
     task,
     runDir: process.cwd(),
     timeoutS: Math.max(1, limit - 2),
