@@ -446,11 +446,13 @@ export function agentInfo(rootDir, { uses, nodeId = '', nodeRuntime = null }) {
     if (typeof specRuntime[key] === 'string' && specRuntime[key]) return { value: specRuntime[key], from: 'agent' };
     return null;
   };
-  const executor = pick('executor') ?? (typeof specRuntime.runner === 'string' && specRuntime.runner ? { value: specRuntime.runner, from: 'agent' } : null);
+  // #68 review: when the executor comes from the spec's `runner:`, say so — the panel
+  // shows the word `runner` beside it, so it cannot be read as `runtime.executor`
+  const executor = pick('executor') ?? (typeof specRuntime.runner === 'string' && specRuntime.runner ? { value: specRuntime.runner, from: 'agent', via: 'runner' } : null);
   const model = (() => {
     if (typeof rt.model === 'string' && rt.model) return { value: rt.model, from: 'node' };
     const sm = spec.model && typeof spec.model === 'object' ? spec.model : null;
-    if (sm && typeof sm.model === 'string' && sm.model) return { value: sm.model, from: 'agent', provider: typeof sm.provider === 'string' ? sm.provider : undefined };
+    if (sm && typeof sm.model === 'string' && sm.model) return { value: sm.model, from: 'agent', provider: typeof sm.provider === 'string' ? sm.provider : undefined, via: 'model' };
     if (typeof specRuntime.model === 'string' && specRuntime.model) return { value: specRuntime.model, from: 'agent' };
     return null;
   })();
@@ -465,13 +467,14 @@ export function agentInfo(rootDir, { uses, nodeId = '', nodeRuntime = null }) {
   } else {
     out.promptMissing = `${promptFile} is not there (executor ${ex})`;
   }
-  // the memory notes that reach this stage: L1 of this node, the AgentSpec's group, L3
+  // the memory notes that reach this stage: L1 of this node, the AgentSpec's group, and
+  // the project's own (L3 — not written by this step; the panel labels it as such)
   const notes = loadNotesUncached(rootDir);
   const group = typeof spec.group === 'string' ? spec.group : null;
   out.group = group;
   out.memory = notes
     .filter((n) => (n.meta?.layer === 'L1' && n.meta?.owner === nodeId) || (n.meta?.layer === 'L2' && group && n.meta?.owner === group) || (n.meta?.layer === 'L3' && n.meta?.owner === 'project'))
-    .map((n) => ({ id: n.id, layer: n.meta?.layer ?? null, scope: n.meta?.scope ?? null, body: n.body }));
+    .map((n) => ({ id: n.id, layer: n.meta?.layer ?? null, scope: n.meta?.scope ?? null, body: n.body, fromThisStep: !(n.meta?.layer === 'L3' && n.meta?.owner === 'project') }));
   return out;
 }
 

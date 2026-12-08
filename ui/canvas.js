@@ -1456,12 +1456,15 @@ function renderAgentInfo(body, info) {
     row('角色禁止', list(info.role.may_not));
   } else if (info.roleMissing) row('角色', info.roleMissing);
   // runtime: the executor and model in effect, with where each came from
-  const rtLine = (label, x) => {
+  const rtLine = (label, x, { runner = false } = {}) => {
     if (!x) return;
-    if (x.default) row(label, `按${x.source}`);
-    else row(label, `${x.value}（${x.source}${x.provider ? ` · provider ${x.provider}` : ''}）`);
+    if (x.default) { row(label, `按${x.source}`); return; }
+    // #68 review: an executor that comes from the spec's `runner:` says so
+    row(label, `${x.value}（${x.source}${runner && x.via === 'runner' ? ' · runner' : ''}${x.provider ? ` · provider ${x.provider}` : ''}）`);
+    // #68 review: `fake` is the spec's placeholder, not a real choice
+    if (x.value === 'fake') row(`${label}说明`, '规范里的占位值，真跑前要换成真执行器/模型');
   };
-  rtLine('执行器', info.executor);
+  rtLine('执行器', info.executor, { runner: true });
   rtLine('模型', info.model);
   if (info.prompt) {
     const det = elt('details', 'agent-prompt');
@@ -1476,7 +1479,8 @@ function renderAgentInfo(body, info) {
   if (Array.isArray(info.memory) && info.memory.length) {
     body.append(elt('p', '', '记忆（只读）：'));
     const ul = elt('ul', 'agent-memory');
-    for (const m of info.memory) ul.append(elt('li', `layer-${m.layer ?? '?'}`, `${m.id}（${m.layer ?? '?'} · ${m.scope ?? '?'}）：${m.body}`));
+    // #68 review: the project's own memory is not this step's product — say so
+    for (const m of info.memory) ul.append(elt('li', `layer-${m.layer ?? '?'}`, `${m.id}（${m.layer ?? '?'} · ${m.scope ?? '?'}${m.fromThisStep === false ? ' · 项目记忆（非本步写入）' : ''}）：${m.body}`));
     body.append(ul);
   }
 }

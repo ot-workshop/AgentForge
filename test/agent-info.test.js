@@ -28,7 +28,8 @@ test('#68 build/analyze/digest: block → agent → role, the executor and model
   assert.match(build.role.mission, /设计计划/);
   assert.deepEqual(build.role.may_not, ['modify_checks', 'modify_frozen', 'network']);
   // the AgentSpec says runner: fake, so that is the executor and its source is the spec
-  assert.deepEqual(build.executor, { value: 'fake', from: 'agent', source: 'AgentSpec 里写的' });
+  // #68 review: an executor from the spec's `runner:` says so (`via: runner`)
+  assert.deepEqual(build.executor, { value: 'fake', from: 'agent', via: 'runner', source: 'AgentSpec 里写的' });
   assert.equal(build.model.value, 'fake');
   // the prompt is the one of the executor in effect
   // `fake` has no prompt file of its own, so the block says so instead of inventing one
@@ -60,6 +61,7 @@ test('#68 a missing field is left out, never filled: no role, no model, no memor
   assert.equal(info.role, undefined, 'no responsibility → no role block');
   assert.equal(info.roleMissing, undefined);
   assert.deepEqual(info.executor, { default: true, source: '平台默认' }, 'no executor anywhere → platform default, said as such');
+  assert.equal(info.executor.via, undefined);
   assert.deepEqual(info.model, { default: true, source: '平台默认' });
   assert.deepEqual(info.memory, []);
   assert.equal(info.prompt.file, 'prompts/opencode.md', 'the platform default executor is opencode');
@@ -93,7 +95,14 @@ test('#68 the memory shown is the one that reaches this step: L1 of the node, L2
   const info = agentInfo(root, { uses: 'block:build@1', nodeId: 'build' });
   const layers = info.memory.map((m) => m.layer).sort();
   assert.deepEqual(layers, ['L1', 'L2']);
-  assert.ok(info.memory.some((m) => m.body === '节点自己的经验' && m.scope === 'agent'));
+  assert.ok(info.memory.some((m) => m.body === '节点自己的经验' && m.scope === 'agent' && m.fromThisStep === true));
   assert.ok(info.memory.some((m) => m.body === '这组 agent 的约定' && m.scope === 'group'));
   assert.equal(info.memory.some((m) => m.body === '别的节点的经验'), false);
+  // #68 review: the project's own memory is listed but labelled as not written by this step
+  const projectId = 'l3-project-project-aaaa';
+  fs.writeFileSync(path.join(root, '.forge', 'memory', `${projectId}.md`), '---\nlayer: L3\nscope: project\nowner: project\nstage: x\niteration: 1\nrun: r0\nat: 2026-01-01T00:00:00.000Z\nupdated: 2026-01-01T00:00:00.000Z\nuse: 0\ntitle: t\ncontentHash: abc\nsubject: t\n---\n\n项目自己的记录\n');
+  const again = agentInfo(root, { uses: 'block:build@1', nodeId: 'build' });
+  const p3 = again.memory.find((m) => m.layer === 'L3');
+  assert.ok(p3, 'L3 is listed');
+  assert.equal(p3.fromThisStep, false);
 });
