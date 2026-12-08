@@ -3,7 +3,7 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine, startParams, stageProducts, finalProducts } from './records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine, startParams, stageProducts, finalProducts, artifactUrl, artifactPreview } from './records-live.js';
 import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 
 // 员工一号 2026-12-03: the page used to be ONE self-invoking closure. Any error thrown
@@ -14,6 +14,7 @@ import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 // one that follows the browser's rule (appendChild takes a Node, nothing else).
 export function createPage(doc) {
   const $ = (id) => doc.getElementById(id);
+  const elt = (tag, cls, text) => { const e = doc.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = String(text); return e; };
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const state = { version: null, runId: null, events: new Map(), source: null, lastSeq: 0 };
 
@@ -459,6 +460,8 @@ export function createPage(doc) {
           if (v !== null && v !== undefined) td.textContent = String(v);
           tr.appendChild(td);
         }
+        // #73: a file a step wrote opens from here (text in place, HTML sandboxed)
+        tr.appendChild(openCell(row.none ? null : row.path));
         tBody.appendChild(tr);
       }
       const empty = $('facts-products')?.querySelector('.empty');
@@ -474,11 +477,84 @@ export function createPage(doc) {
         const bits = [f.stage, f.name, f.kind, f.path].filter((v) => v !== null && v !== undefined);
         li.textContent = bits.join(' · ') + (f.value !== undefined ? ` · ${JSON.stringify(f.value)}` : '');
         li.title = f.from;
+        // #73: the final product opens the same way
+        if (f.path) li.appendChild(openLink(f.path, ` · 打开`));
         ul.appendChild(li);
       }
       const empty = $('facts-final')?.querySelector('.empty');
       if (empty) empty.hidden = final.length > 0;
     }
+  }
+
+  // #73: 「打开」 — the table's last cell is a button that loads the file into the drawer
+  // (#artifact-drawer); the final-product list carries the same link.
+  function openCell(p) {
+    const td = doc.createElement('td');
+    if (!p) return td;
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'open-artifact';
+    b.textContent = '打开';
+    b.addEventListener('click', () => openArtifact(p));
+    td.appendChild(b);
+    return td;
+  }
+  function openLink(p, text) {
+    const a = doc.createElement('a');
+    a.href = '#';
+    a.className = 'open-artifact';
+    a.textContent = text;
+    a.addEventListener('click', (ev) => { ev?.preventDefault?.(); openArtifact(p); });
+    return a;
+  }
+  // Load one product through GET /records/artifact and show it in the drawer. An error
+  // (404, too large, not a product) is shown as the interface said it — never silent.
+  function openArtifact(p) {
+    const drawer = $('artifact-drawer');
+    const body = $('artifact-body');
+    const note = $('artifact-note');
+    const nameEl = $('artifact-name');
+    const dl = $('artifact-download');
+    if (!drawer || !body) return null;
+    const runId = state.runId;
+    const url = artifactUrl(runId, p);
+    drawer.hidden = false;
+    if (nameEl) nameEl.textContent = p;
+    body.replaceChildren();
+    if (dl) { dl.href = artifactUrl(runId, p, { download: true }); dl.download = p.split('/').pop() ?? 'download'; }
+    const kind = artifactPreview(p);
+    if (note) { note.hidden = kind !== 'html'; note.textContent = 'HTML 预览在沙箱中，脚本不会访问本页面数据。'; }
+    if (typeof fetch !== 'function') return url;
+    fetch(url, { headers: { accept: '*/*' } }).then(async (r) => {
+      const text = () => r.text().catch(() => '');
+      if (!r.ok) {
+        const t = await text();
+        let why = t;
+        try { why = JSON.parse(t)?.errors?.[0]?.fix?.action ?? t; } catch { /* not JSON */ }
+        body.replaceChildren(elt('p', 'artifact-error', `打不开（HTTP ${r.status}）：${why}`));
+        return;
+      }
+      const size = Number(r.headers?.get?.('content-length') ?? 0);
+      const shown = artifactPreview(p, size);
+      drawPreview(body, p, r, shown, () => text());
+    }).catch((e) => { body.replaceChildren(elt('p', 'artifact-error', `打不开：${e?.message ?? e}`)); });
+    return url;
+  }
+  function drawPreview(body, p, r, shown, text) {
+    if (shown === 'text') {
+      text().then((t) => body.replaceChildren(elt('pre', 'artifact-text', t)));
+      return;
+    }
+    if (shown === 'html') {
+      // sandboxed twice: this attribute (no allow-same-origin) and the response's CSP
+      const frame = doc.createElement('iframe');
+      frame.className = 'artifact-frame';
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.src = r.url ?? artifactUrl(state.runId, p);
+      body.replaceChildren(frame);
+      return;
+    }
+    body.replaceChildren(elt('p', 'muted', r.headers?.get?.('x-preview') === 'download' ? '这个文件太大或不是文本，只能下载（见下方「下载」）。' : '这个类型只提供下载（见下方「下载」）。'));
   }
 
   // #71: one product row's 「产物」 cell — the path it wrote, or 「（无产物）」, which for a
@@ -623,10 +699,18 @@ export function createPage(doc) {
     window.addEventListener('hashchange', route);
     route();
   }
+  // #73: the drawer's close button
+  if (typeof $('artifact-close')?.addEventListener === 'function') {
+    $('artifact-close').addEventListener('click', () => { const d = $('artifact-drawer'); if (d) d.hidden = true; });
+  }
+
   return {
-    renderCells, renderGraph, flashRow, renderNodeDetail, selectNode, closeNodeDetail,
+    renderCells, renderGraph, flashRow, renderNodeDetail, selectNode, closeNodeDetail, renderRunFacts,
     // 0b7923cc: 重跑命令要写清是哪次运行；测试用它设置页面自己的 state（与 loadRun 同一处）
     __setRunId: (id) => { state.runId = id; },
+    // #73: a test's window on the page's own state (the live tick calls the same pair)
+    __setEvents: (events) => { state.events = new Map(events.map((e) => [e.seq, e])); state.lastSeq = Math.max(0, ...events.map((e) => e.seq)); },
+    __setCells: (cells) => { state.cells = cells; },
   };
 }
 

@@ -14,9 +14,10 @@ function fakeEl(tag = 'div') {
     set innerHTML(v) { this._html = String(v); },
     classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, contains(c) { return this._s.has(c); } },
     appendChild(c) { this.children.push(c); return c; },
+    // #73: the page wires 「打开」 through addEventListener; keep ONE implementation
+    addEventListener(t, fn) { (this._ls ??= {}); (this._ls[t] ??= []).push(fn); },
     append(...xs) { this.children.push(...xs); },
     replaceChildren(...xs) { this.children = xs; this._html = ''; },
-    addEventListener() {},
     setAttribute() {},
     querySelector() { if (!this._child) this._child = fakeEl(); return this._child; },
     querySelectorAll() { return []; },
@@ -127,4 +128,46 @@ test('#71: a step with no artifacts but with outputs says the values went downst
   // ③ an artifact -> the path, no explanation
   assert.deepEqual(cells[2].slice(0, 3), ['u', 'u/out.json', 'file']);
   assert.equal(cells.filter((c) => String(c[1]).includes('这一步只把值交给下游')).length, 1, 'only the step with outputs says it');
+});
+
+test('#73: a file product carries an 「打开」 button, and opening it loads the file', async () => {
+  // The fake DOM ignores innerHTML as HTML and gives one stand-in for querySelector:
+  // the table's rows land on that stand-in (`facts-products`' child), so this test looks
+  // for the button there and dispatches its own click handler.
+  const doc = fakeDocument();
+  const page = createPage(doc);
+  const events73 = [
+    { seq: 1, stage: 'p', iteration: 1, type: 'stage.start', payload: { timeout_s: 300 } },
+    { seq: 2, stage: 'p', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { v: 1, status: 'ok', artifacts: [{ path: '.forge/runs/r1/node/p@1/plan.md', kind: 'file' }], summary: 'p', evidence: [] } } },
+    { seq: 3, stage: 'q', iteration: 1, type: 'stage.start', payload: { timeout_s: 300 } },
+    { seq: 4, stage: 'q', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { v: 1, status: 'ok', artifacts: [], summary: 'q', evidence: [] } } },
+  ];
+  page.__setRunId('r1');
+  page.__setEvents(events73);
+  page.renderRunFacts();
+  const table = doc.getElementById('facts-products');
+  const tbody = table.querySelector('tbody');
+  assert.equal(tbody.children.length, 2, 'two product rows');
+  const buttons = [];
+  const walk = (node) => {
+    for (const c of node.children ?? []) {
+      if (String(c.tagName ?? c.tag).toLowerCase() === 'button') buttons.push(c);
+      walk(c);
+    }
+  };
+  walk(tbody.children[0]);
+  assert.equal(buttons.length, 1, 'one openable product (a step that wrote nothing has no button)');
+  assert.equal(buttons[0].textContent, '打开');
+  // the click goes to the artifact route, and the drawer opens
+  const seen = [];
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => { seen.push(String(url)); return { ok: true, url: String(url), headers: { get: (k) => (k === 'content-length' ? '8' : null) }, text: async () => '# plan\n' }; };
+  try {
+    ((buttons[0]._ls?.click) ?? []).forEach((fn) => fn());
+    await new Promise((r) => setTimeout(r, 0));
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+  assert.match(seen[0] ?? '', /\/records\/artifact\?run=r1&path=\.forge%2Fruns%2Fr1%2Fnode%2Fp%401%2Fplan\.md/);
+  assert.equal(doc.getElementById('artifact-drawer').hidden, false, 'the drawer opens');
 });
