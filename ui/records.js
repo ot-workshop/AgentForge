@@ -236,6 +236,10 @@ export function createPage(doc) {
     if (err) {
       const fix = err.fix ?? {};
       section('失败原因与修法', `<div><code>${esc(err.code ?? '')}</code> ${esc(fix.action ?? '')}</div>` +
+        // #72: a runtime that answered "I could not write it" (claude's non-interactive
+        // mode) says so on the step itself — `fix.note` and its own words in `fix.answer`
+        (fix.note ? `<div class="muted">${esc(fix.note === 'no-write' ? '运行时明确拒绝了写文件（no-write）：它没有写出这一步的产物，页面上的文件来自别处或没有' : `note: ${fix.note}`)}</div>` : '') +
+        (fix.answer ? `<div>运行时原话：</div><pre>${esc(String(fix.answer))}</pre>` : '') +
         (fix.problems ? `<div>${(fix.problems ?? []).map((x) => `<div><code>${esc(x.path)}</code> ${esc(x.message)}</div>`).join('')}</div>` : '') +
         (fix.declared || fix.produced ? `<div>声明 ${esc((fix.declared ?? []).join(', ') || '—')} · 产出 ${esc((fix.produced ?? []).join(', ') || '—')}</div>` : '') +
         (fix.detail ? `<pre>${esc(String(fix.detail))}</pre>` : ''));

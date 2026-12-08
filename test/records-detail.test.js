@@ -33,6 +33,9 @@ const ev = (seq, stage, iteration, type, payload) => ({ seq, stage, iteration, t
 const STAGES = [
   ['analyze', 1, 'ok', 3, { name: 'claude', version: '2.1.335 (Claude Code)', model: 'free-model', duration_ms: 154214, usage: { input_tokens: 29581, output_tokens: 1780, total_cost_usd: 0.0492 } }, { plan: { kind: 'feed' } }, null],
   ['check', 1, 'failed', 6, { name: 'script', duration_ms: 81 }, { plan_ok: { ok: 0 } }, { code: 'E_JUDGE_FALSE', fix: { action: 'fix the rule', detail: 'fact: 0 is not 1' } }],
+  // #72: a runtime that said it could not write (claude, non-interactive) — the step's
+  // own note and the runtime's words, as design.js records them
+  ['design', 1, 'failed', 8, null, null, { code: 'E_RUNTIME_NO_ARTIFACT', fix: { action: 'the runtime could not write plan.md (needs runtime.full_permissions: true, a person decides)', note: 'no-write', refused_by_runtime: true, answer: 'the write to plan.md was refused — the permission request was denied', exit: 0, events: 1 } }],
 ];
 function events() {
   const out = [];
@@ -47,6 +50,7 @@ function events() {
 const CELLS = [
   { key: 'analyze@1', stage: 'analyze', iteration: 1, status: 'ok', lastSeq: 3 },
   { key: 'check@1', stage: 'check', iteration: 1, status: 'failed', lastSeq: 6 },
+  { key: 'design@1', stage: 'design', iteration: 1, status: 'failed', lastSeq: 8 },
 ];
 
 const textOf = (node) => (typeof node === 'string' ? node : `${node.textContent ?? ''}${node._html ?? ''}${(node.children ?? []).map(textOf).join('')}`);
@@ -69,6 +73,16 @@ test('#57 a step\'s detail shows status, timing, usage, outputs, failure and raw
   assert.match(text, /出参/, 'outputs section');
   assert.match(text, /plan_ok/, 'the outputs it reported');
   assert.match(text, /原始事件/, 'the raw events');
+
+  // #72: 「被拒写」在记录页上看得见——note 与运行时原话，不只是 action
+  const refused = page.renderNodeDetail('design@1', { cells: CELLS, events: new Map(events().map((e) => [e.seq, e])) });
+  assert.ok(refused);
+  const rText = textOf(doc.getElementById('node-detail'));
+  assert.match(rText, /E_RUNTIME_NO_ARTIFACT/);
+  assert.match(rText, /拒绝了写文件（no-write）/, 'the note is explained');
+  assert.match(rText, /运行时原话/, 'the runtime\'s own words are shown');
+  assert.match(rText, /permission request was denied/);
+  assert.match(rText, /runtime\.full_permissions/);
 
   const ok = page.renderNodeDetail('analyze@1', { cells: CELLS, events: new Map(events().map((e) => [e.seq, e])) });
   assert.ok(ok);
