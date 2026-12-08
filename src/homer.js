@@ -715,12 +715,6 @@ export function checkFlowShape(flow) {
   return out;
 }
 
-// The one response shape the butler's generation route answers with, whatever the step.
-export function withShape(result, flow) {
-  const shape = flow ? checkFlowShape(flow) : [];
-  return { ...result, ...(shape.length ? { shape } : { shape: [] }) };
-}
-
 export function proposeFlow({ rootDir, question, timeoutMs = TIMEOUT_MS, spawn = nodeSpawn, bin = process.env.HOMER_BIN || 'claude', model = process.env.HOMER_MODEL || 'free-model', deps = {}, prompt = pipelinePrompt, ask = askHomer, kind = 'pipeline', run = null } = {}) {
   const chat = kind === 'question';
   const askPipeline = (args) => (chat
