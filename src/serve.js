@@ -15,6 +15,7 @@ import { runLinear } from './run.js';
 import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './triggers.js';
 import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
 import { startNodeOf } from './flow-start.js';
+import { loadNotesUncached } from './memory.js';
 import { parseYaml } from './yamlish.js';
 import { validateFlow, validateP0, applyStrictStart, strictStartFrom } from './validate.js';
 
@@ -394,6 +395,86 @@ function recordsRoute(req, res, url, { rootDir, uiDir }) {
   return false;
 }
 
+// #68: one agent node, as its files describe it. `nodeRuntime` is the node's own
+// `runtime:` (as the canvas currently holds it); the AgentSpec's runtime/model are a
+// fallback for fields the node does not set, and the source of each is named.
+export function agentInfo(rootDir, { uses, nodeId = '', nodeRuntime = null }) {
+  const out = { node: nodeId || null, uses: uses || null };
+  const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(uses ?? ''));
+  if (!m) { out.blockMissing = 'the node names no block:<id>@<v>'; return out; }
+  const blockFile = `blocks/${m[1]}/v${m[2]}.yaml`;
+  let block = null;
+  try { block = parseYaml(fs.readFileSync(path.join(rootDir, blockFile), 'utf8'), blockFile); } catch { block = null; }
+  if (!block) { out.blockMissing = `${blockFile} is not there`; return out; }
+  out.block = { file: blockFile, id: block.id ?? m[1], version: block.version ?? Number(m[2]), title: block.title ?? null };
+  const am = /^([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(block.agent ?? ''));
+  if (!am) return out;
+  const specFile = `agents/${am[1]}.yaml`;
+  let spec = null;
+  try { spec = parseYaml(fs.readFileSync(path.join(rootDir, specFile), 'utf8'), specFile); } catch { spec = null; }
+  if (!spec) { out.agentMissing = `${specFile} is not there`; return out; }
+  out.agent = {
+    file: specFile,
+    name: spec.name ?? am[1],
+    version: spec.version ?? Number(am[2]),
+    responsibility: spec.responsibility ?? null,
+    tools: spec.tools && typeof spec.tools === 'object' ? { allow: Array.isArray(spec.tools.allow) ? spec.tools.allow : undefined, deny: Array.isArray(spec.tools.deny) ? spec.tools.deny : undefined } : undefined,
+  };
+  const rid = spec.responsibility;
+  if (typeof rid === 'string') {
+    const roleFile = `roles/${rid}.yaml`;
+    let role = null;
+    try { role = parseYaml(fs.readFileSync(path.join(rootDir, roleFile), 'utf8'), roleFile); } catch { role = null; }
+    if (role && typeof role === 'object') {
+      out.role = {
+        file: roleFile,
+        id: role.id ?? rid,
+        mission: typeof role.mission === 'string' ? role.mission : undefined,
+        criteria: Array.isArray(role.criteria) ? role.criteria : undefined,
+        may: Array.isArray(role.may) ? role.may : undefined,
+        may_not: Array.isArray(role.may_not) ? role.may_not : undefined,
+      };
+    } else {
+      out.roleMissing = `${roleFile} is not there`;
+    }
+  }
+  // the executor/model in effect, with where each comes from
+  const rt = nodeRuntime && typeof nodeRuntime === 'object' ? nodeRuntime : {};
+  const specRuntime = spec.runtime && typeof spec.runtime === 'object' ? spec.runtime : {};
+  const pick = (key) => {
+    if (typeof rt[key] === 'string' && rt[key]) return { value: rt[key], from: 'node' };
+    if (typeof specRuntime[key] === 'string' && specRuntime[key]) return { value: specRuntime[key], from: 'agent' };
+    return null;
+  };
+  const executor = pick('executor') ?? (typeof specRuntime.runner === 'string' && specRuntime.runner ? { value: specRuntime.runner, from: 'agent' } : null);
+  const model = (() => {
+    if (typeof rt.model === 'string' && rt.model) return { value: rt.model, from: 'node' };
+    const sm = spec.model && typeof spec.model === 'object' ? spec.model : null;
+    if (sm && typeof sm.model === 'string' && sm.model) return { value: sm.model, from: 'agent', provider: typeof sm.provider === 'string' ? sm.provider : undefined };
+    if (typeof specRuntime.model === 'string' && specRuntime.model) return { value: specRuntime.model, from: 'agent' };
+    return null;
+  })();
+  const keep = (x) => (x ? { ...x, source: x.from === 'node' ? '节点上写的' : 'AgentSpec 里写的' } : { default: true, source: '平台默认' });
+  out.executor = keep(executor);
+  out.model = keep(model);
+  // the fixed prompt prefix of the executor in effect
+  const ex = executor?.value ?? 'opencode';
+  const promptFile = `prompts/${ex}.md`;
+  if (fs.existsSync(path.join(rootDir, promptFile))) {
+    out.prompt = { file: promptFile, executor: ex, text: fs.readFileSync(path.join(rootDir, promptFile), 'utf8') };
+  } else {
+    out.promptMissing = `${promptFile} is not there (executor ${ex})`;
+  }
+  // the memory notes that reach this stage: L1 of this node, the AgentSpec's group, L3
+  const notes = loadNotesUncached(rootDir);
+  const group = typeof spec.group === 'string' ? spec.group : null;
+  out.group = group;
+  out.memory = notes
+    .filter((n) => (n.meta?.layer === 'L1' && n.meta?.owner === nodeId) || (n.meta?.layer === 'L2' && group && n.meta?.owner === group) || (n.meta?.layer === 'L3' && n.meta?.owner === 'project'))
+    .map((n) => ({ id: n.id, layer: n.meta?.layer ?? null, scope: n.meta?.scope ?? null, body: n.body }));
+  return out;
+}
+
 // `/ui/…` serves exactly these files; `canvas-live.js` is the pure progress module the
 // canvas page imports (#流水线:#17).
 const uiPaths = new Set(['/', '/index.html', '/canvas.html', '/canvas.js', '/canvas.css', '/canvas-live.js', '/canvas-layout.js', '/flow-yaml.js', '/canvas-form.js', '/canvas-panel.js', '/flow-schema.js', '/blocks.json', '/samples.json']);
@@ -475,6 +556,18 @@ function canvasRoute(req, res, url, { rootDir, uiDir, strictStart = undefined, a
       fs.writeFileSync(target, input.flow.endsWith('\n') ? input.flow : `${input.flow}\n`);
       return sendJson(res, 200, { saved: rel, errors: [], runnable: runsAllowed(allowRun) });
     }).catch((e) => sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /save-flow', ids: [], fix: { action: 'the request body could not be read', detail: String(e?.message ?? e).slice(0, 200) } })] }));
+  }
+  // #68 (shangxinha, step 1): what an agent node IS, read-only, for the canvas's
+  // "这个 agent" block — block → agents/<name>.yaml → roles/<responsibility>.yaml, the
+  // executor/model in effect and where each comes from, prompts/<executor>.md, and the
+  // memory notes that reach this stage. Every value comes from a file that already
+  // exists; a field a file does not set is left out (never filled with a default).
+  if (url.pathname === '/agent-info') {
+    if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
+    const uses = url.searchParams.get('uses') ?? '';
+    const nodeId = url.searchParams.get('node') ?? '';
+    const nodeRuntime = (() => { try { const j = url.searchParams.get('runtime'); return j ? JSON.parse(j) : null; } catch { return null; } })();
+    return sendJson(res, 200, agentInfo(rootDir, { uses, nodeId, nodeRuntime }));
   }
   if (url.pathname === '/validate') {
     if (req.method !== 'POST') {
