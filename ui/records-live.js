@@ -120,6 +120,9 @@ export function stageProducts(events) {
 
 // The run's final products: the terminal step (the last ok one) — its artifacts and
 // outputs; a run.end that names output files is used when no step has any.
+// #74: the run's products are what its last ok step DECLARED — a step that ran the
+// executor itself (plan.md) or an archive node (the files it registered, `from_run` for
+// a reused one) — else the run's own `run.end` fields.
 export function finalProducts(events) {
   const list = [...(events ?? [])];
   const end = list.find((e) => e.type === 'run.end');
@@ -128,7 +131,7 @@ export function finalProducts(events) {
   const out = [];
   if (last) {
     const s = last.payload?.submit ?? {};
-    for (const a of Array.isArray(s.artifacts) ? s.artifacts : []) out.push({ stage: last.stage, kind: a.kind ?? null, path: a.path ?? null, name: null, from: 'stage.end.submit.artifacts' });
+    for (const a of Array.isArray(s.artifacts) ? s.artifacts : []) out.push({ stage: last.stage, kind: a.kind ?? null, path: a.path ?? null, name: a.name ?? null, from_run: a.from_run ?? null, from: 'stage.end.submit.artifacts' });
     if (s.outputs && typeof s.outputs === 'object') for (const k of Object.keys(s.outputs)) out.push({ stage: last.stage, kind: null, path: null, name: k, from: 'stage.end.submit.outputs' });
   }
   if (!out.length && end?.payload && typeof end.payload === 'object') {

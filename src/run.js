@@ -30,6 +30,7 @@ import { validate as validateSchema, missingRequired, problemsText as schemaProb
 import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
+import { collectArchive } from './archive.js';
 import { providerLaunch, readProvider, providerNodeIds, PROVIDER_EXECUTORS } from './runtime/providers.mjs';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
@@ -2407,6 +2408,12 @@ async function runPlainNode({ node, kind, rootDir, runDir, stage, iteration, wit
   const started = Date.now();
   const timeoutErr = () => structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'stage', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise --stage-timeout', stage, timeout_s: stageTimeoutS } });
   const nodeDir = nodeWorkdir({ runDir, stage, iteration });
+  // #74: an archive node starts no process — it registers the files other nodes of this
+  // run wrote (src/archive.js), as its own artifacts.
+  if (kind === 'archive') {
+    const got = collectArchive({ runDir, stage, iteration, node, runId: path.basename(runDir), events: readEvents(path.join(runDir, 'events.jsonl')).events });
+    return { status: got.status, submit: got.submit, error: got.error ?? null, archive: true };
+  }
   const outputs = node.outputs && typeof node.outputs === 'object' ? node.outputs : {};
   if (kind === 'judge') {
     // The value a rule reads: `<nodeId>.<output>` (a script's declared output in

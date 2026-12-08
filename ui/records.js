@@ -453,7 +453,8 @@ export function createPage(doc) {
         // one row per product the event records: the path and kind it wrote for a step;
         // #69: a step that wrote none still gets a row, saying 「（无产物）」
         // #71: 「有 outputs、没写文件」的那一步在「（无产物）」旁边说清：值交给了下游
-        const cells = [row.stage, productName(row), row.kind];
+        // #74: a product a reused step registered is the ORIGINAL run's file
+        const cells = [row.stage, productName(row) + (row.from_run ? ` · 来自运行 ${row.from_run}` : ''), row.kind];
         for (const v of cells) {
           const td = doc.createElement('td');
           // a missing field shows nothing (an empty cell), never a substituted string
@@ -475,7 +476,7 @@ export function createPage(doc) {
       for (const f of final) {
         const li = doc.createElement('li');
         const bits = [f.stage, f.name, f.kind, f.path].filter((v) => v !== null && v !== undefined);
-        li.textContent = bits.join(' · ') + (f.value !== undefined ? ` · ${JSON.stringify(f.value)}` : '');
+        li.textContent = bits.join(' · ') + (f.from_run ? ` · 来自运行 ${f.from_run}` : '') + (f.value !== undefined ? ` · ${JSON.stringify(f.value)}` : '');
         li.title = f.from;
         // #73: the final product opens the same way
         if (f.path) li.appendChild(openLink(f.path, ` · 打开`));
