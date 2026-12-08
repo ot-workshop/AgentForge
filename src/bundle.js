@@ -11,21 +11,30 @@ import { structuredError } from './errors.js';
 export const BUNDLE_MAX_BYTES = 50 * 1024 * 1024;
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-// Every product path the run's own events declare, once each, in event order:
-//   [{ path (run-relative), from, from_run }]
-// `from_run` is set for a reuse's file (still the original run's path).
+// Every product the run's own events declare, once each, in event order:
+//   [{ path, from, from_run?, archive? }]
+// `from_run` is set for a reuse's file (still the original run's path). #73 (员工一号's
+// review): the ONE answer to "does this run have a product to export" — the page and
+// the bundle both call this, never their own check. What counts:
+//   - a step that ran as an archive node (`stage.end.payload.archive: true`), whose
+//     artifacts are files other nodes wrote;
+//   - a step that declared a file artifact that is NOT only the runtime's own plan.md.
+// A design-style step's `plan.md` alone is every old flow's product, and the bundle is
+// not about it — such a run has nothing to export.
 export function registeredProducts(events) {
   const out = [];
   const seen = new Set();
   for (const e of events ?? []) {
     if (e?.type !== 'stage.end') continue;
     const arts = Array.isArray(e.payload?.submit?.artifacts) ? e.payload.submit.artifacts : [];
+    const byArchive = e.payload?.archive === true;
     for (const a of arts) {
       if (!a || typeof a.path !== 'string' || !a.path) continue;
       const rel = a.path.replace(/\\/g, '/');
+      if (!byArchive && /(^|\/)plan\.md$/.test(rel)) continue;
       if (seen.has(rel)) continue;
       seen.add(rel);
-      out.push({ path: rel, from: `${e.stage}@${e.iteration}`, ...(e.payload.reused ? { from_run: e.payload.reused.from_run ?? null } : {}) });
+      out.push({ path: rel, from: `${e.stage}@${e.iteration}`, ...(byArchive ? { archive: true } : {}), ...(e.payload.reused ? { from_run: e.payload.reused.from_run ?? null } : {}) });
     }
   }
   return out;

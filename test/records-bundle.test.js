@@ -9,7 +9,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { createServer } from '../src/serve.js';
-import { buildBundle, BUNDLE_MAX_BYTES } from '../src/bundle.js';
+import { buildBundle, registeredProducts, BUNDLE_MAX_BYTES } from '../src/bundle.js';
 import { bundleUrl, hasRegisteredProducts } from '../ui/records-live.js';
 
 // A tiny tar reader for what this route writes (ustar, regular files only).
@@ -73,6 +73,20 @@ test('#73 the bundle holds the registered products once, with a manifest — no 
   const sha = createHash('sha256').update(body).digest('hex');
   assert.equal(files['manifest.txt'], `node/design@1/cat-bike.html\t${body.length}\t${sha}\n`);
   assert.ok(!Object.keys(files).some((k) => /events\.jsonl|manifest\.json|notes\.txt/.test(k)), 'bookkeeping and unregistered files stay out');
+});
+
+test('#73 a design-style run whose product is only plan.md has nothing to export (员工一号\'s review)', () => {
+  const ev = [
+    { seq: 1, stage: 'design', iteration: 1, type: 'stage.start', payload: {} },
+    { seq: 2, stage: 'design', iteration: 1, type: 'stage.end', payload: { status: 'ok', submit: { artifacts: [{ path: '.forge/runs/r1/node/design@1/plan.md', kind: 'file' }], summary: 's', evidence: [] } } },
+    { seq: 3, stage: 'collect', iteration: 1, type: 'stage.start', payload: {} },
+    { seq: 4, stage: 'collect', iteration: 1, type: 'stage.end', payload: { status: 'ok', archive: true, submit: { artifacts: [{ path: 'node/collect@1/report.md', kind: 'file' }], summary: 'c', evidence: [] } } },
+  ];
+  // plan.md alone: not a registered product; the archive step's report.md is
+  assert.deepEqual(buildBundle('/tmp', 'r1', ev.slice(0, 2)).error?.code, 'E_BUNDLE_EMPTY');
+  assert.equal(hasRegisteredProducts(ev.slice(0, 2)), false, 'the page greys the button out for the same run');
+  assert.deepEqual(registeredProducts(ev).map((p) => [p.path, Boolean(p.archive)]), [['node/collect@1/report.md', true]]);
+  assert.equal(hasRegisteredProducts(ev), true);
 });
 
 test('#73 no registered product: the bundle refuses (no empty archive) and the page would grey the button out', () => {
