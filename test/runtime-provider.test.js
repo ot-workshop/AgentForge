@@ -460,3 +460,37 @@ test('#72: the runtime gets the prompt on stdin (a whole one), not an empty pipe
   const fixed = prefixFile.slice(0, cut).split('\n').find((l) => l.trim());
   assert.ok(m[2].includes(fixed.trim()), `the prompt opens with the prefix line: ${m[2]}`);
 });
+
+test('#72: a pinned claude binary on an opencode node gets claude\'s prefix, flag by flag with the argv that runs', () => {
+  // The node names no executor: it resolves to the AgentSpec's runner (opencode). The
+  // pin is a program named `claude`. Prefix and argv must follow the PROGRAM (claude) —
+  // before this fix the prefix was opencode's while the argv was claude's, and a real
+  // claude answered without writing a file (员工一号's run on #124).
+  const root = workspace({ executor: null });
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  const body = [
+    "if (process.argv[2] === '--version') { console.log('2.1.335 (fake claude)'); process.exit(0); }",
+    "let input = '';",
+    "const argv = process.argv.slice(2).join(' ');",
+    "process.stdin.on('data', (c) => (input += c));",
+    "process.stdin.on('end', () => {",
+    "  require('fs').writeFileSync('plan.md', '# plan\\n');",
+    // one JSON document; the headers of the prompt it got (the first three `[AgentForge …]` lines)
+    "  const heads = input.split(String.fromCharCode(10)).filter((l) => l.includes('AgentForge runtime prefix')).slice(0, 3).join(' / ');",
+    "  process.stdout.write(JSON.stringify({ type: 'result', result: 'argv=' + argv + ' | prefixes=' + heads }) + String.fromCharCode(10));",
+    "});",
+  ].join('\n');
+  namedBin(binDir, 'claude', body);
+  const res = run(root, 'p9', withPath(binDir, { FORGE_RUNTIME_BIN: path.join(binDir, 'claude') }));
+  const ev = readEvents(path.join(root, '.forge', 'runs', 'p9', 'events.jsonl')).events;
+  const end = ev.find((e) => e.type === 'stage.end' && e.stage === 'design');
+  assert.ok(end, res.stderr);
+  const submit = end.payload.submit;
+  assert.ok(submit, JSON.stringify(end.payload.error ?? {}));
+  const m = /argv=(.*?) \| prefixes=(.*)$/.exec(submit.summary ?? '');
+  assert.ok(m, submit.summary);
+  assert.match(m[1], /-p --output-format json/, "claude's argv");
+  // the prompt starts with claude's fixed prefix and never carries opencode's
+  assert.ok(m[2].startsWith('[AgentForge runtime prefix: claude-code]'), `claude's prefix first: ${m[2]}`);
+  assert.ok(!m[2].includes('[AgentForge runtime prefix: opencode]'), `not opencode's prefix: ${m[2]}`);
+});

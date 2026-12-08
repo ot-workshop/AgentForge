@@ -19,7 +19,8 @@ import { stronglyConnectedIds } from './graph.js';
 import { toolList, submitForEvent } from './tools.js';
 import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 import { resolveParams, expandParams } from './params.js';
-import { buildRuntimePrompt } from './runtime/prefix.js';
+import { buildRuntimePrompt, dialectOf } from './runtime/prefix.js';
+import { programName } from './runtime/design.js';
 import { writeMemories, recall, readableBy, groupOf, loadNotes, markSuperseded } from './memory.js';
 import { memoryHit, hitSubmit, PLAN_OUTPUT, targetHosts } from './memory-hit.js';
 import { isStartNode, startNodeOf, flowConfigOf, startSummary } from './flow-start.js';
@@ -1593,9 +1594,18 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     timeout_s: timeoutS,
     prev_seq: prevSeqs,
   };
-  // The prompt itself: one fixed prefix per executor, then this node's part. A
-  // harness executor ('fake') speaks opencode's dialect, so it gets opencode's prefix.
-  task.prompt = buildRuntimePrompt({ rootDir, executor: exec.executor === 'fake' ? 'opencode' : exec.executor, task }) ?? undefined;
+  // The prompt itself: one fixed prefix per executor, then this node's part. #72: the
+  // prefix follows the PROGRAM that will run, the same answer the adapter uses for its
+  // argv — a `--runtime-bin claude` on an opencode node must get claude's prefix, not
+  // opencode's (it got opencode's and claude answered without writing a file). A harness
+  // executor ('fake') speaks opencode's dialect.
+  // A pinned binary's own name says which program it is; without a pin, the program the
+  // orchestrator resolved for the executor (src/cli.js starts the adapter with
+  // `bin: 'opencode'` when `--runtime` has no `--runtime-bin` — that is the adapter's own
+  // name, not the runtime's, so it does not count).
+  const pinnedName = runtime?.pinned ? programName(runtime.bin) : null;
+  const runtimeDialect = dialectOf({ binary: pinnedName, executor: exec.executor });
+  task.prompt = buildRuntimePrompt({ rootDir, executor: runtimeDialect, task }) ?? undefined;
   // #70: the node's provider on THIS machine, when one is stored for the executor
   // that will run. It travels to the adapter in the task book (a field the prompt never
   // prints), so the adapter hands it to the runtime alone — and only to the program it

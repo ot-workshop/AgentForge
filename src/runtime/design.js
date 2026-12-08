@@ -375,6 +375,15 @@ export function programName(binary) {
   return /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(base) ? base : null;
 }
 
+// #72: the dialect (argv, event parsing AND the prompt's fixed prefix) for the program
+// that will run — the same answer src/run.js gives when it builds the prompt.
+export function dialectOf({ binary = null, executor = 'opencode' } = {}) {
+  const program = programName(binary);
+  if (program === 'claude') return 'claude-code';
+  if (program === 'codex') return 'codex';
+  return executor;
+}
+
 export function executorArgs(executor, task = {}) {
   if (executor === 'fake') {
     // Harness only: the binary is --runtime-bin and its dialect is opencode's.
@@ -473,8 +482,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     // the platform default — must still speak THAT program's dialect: claude got
     // opencode's `--archived` and refused it (员工一号 84d9729f). argv and event
     // parsing follow the program that actually runs.
-    const program = programName(binary);
-    const dialect = program === 'claude' ? 'claude-code' : program === 'codex' ? 'codex' : executor;
+    const dialect = dialectOf({ binary, executor });
     const argv = executorArgs(dialect, task);
     // #51: an explicit `runtime.full_permissions: true` (claude-code only, decided by
     // src/run.js) is claude's own escape of the write gate; nothing else turns it on.
