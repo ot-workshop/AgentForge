@@ -46,7 +46,6 @@ export const FLOW_SCHEMA = {
     common: [
       { name: 'id', kind: 'text', required: true },
       { name: 'type', kind: 'enum', options: NODE_KINDS, doc: 'agent nodes leave it out and name `uses`; script/judge set it' },
-      { name: 'ui', kind: 'object', fields: [{ name: 'x', kind: 'number' }, { name: 'y', kind: 'number' }], doc: 'canvas position only' },
     ],
     // `runtime` is shared by every node that starts a process.
     runtime: [
@@ -59,13 +58,16 @@ export const FLOW_SCHEMA = {
       { name: 'full_permissions', kind: 'boolean', doc: 'claude-code only: during an automatic run the model may read and write any file this machine\'s user can, and reach the network. Off unless set true.' },
     ],
     kinds: {
+      // #67: the fields of each kind come in the order a person fills them — the kind's
+      // own fields first, then the ones they share. `runtime` is the same group for
+      // every kind that starts a process, but the panel only shows it once it is set.
       agent: {
         when: { uses: { kind: 'ref', refTo: 'block', required: true } },
         fields: [
           { name: 'uses', kind: 'ref', refTo: 'block', required: true },
           { name: 'with', kind: 'map', doc: 'inputs for the block; `{{node.output}}`, `{{params.k}}`' },
           { name: 'env', kind: 'map', values: ['cred'], doc: 'credential references only: cred://<name>' },
-          { name: 'runtime', kind: 'object', fields: 'runtime' },
+          { name: 'runtime', kind: 'object', fields: 'runtime', optional: true },
         ],
       },
       script: {
@@ -76,7 +78,7 @@ export const FLOW_SCHEMA = {
           { name: 'inputs', ...SLOT('declared inputs (name → {type, required?})') },
           { name: 'outputs', ...SLOT('each output is written as <name>.json'), required: true },
           { name: 'env', kind: 'map', values: ['cred'] },
-          { name: 'runtime', kind: 'object', fields: 'runtime' },
+          { name: 'runtime', kind: 'object', fields: 'runtime', optional: true },
         ],
       },
       call: {
@@ -85,7 +87,7 @@ export const FLOW_SCHEMA = {
           { name: 'connector', kind: 'text', required: true, doc: 'a name in connectors/<name>.yaml' },
           { name: 'with', kind: 'map', doc: 'the connector inputs; header values are cred://<name> only' },
           { name: 'outputs', ...SLOT('what the connector output provides (read by downstream nodes)') },
-          { name: 'runtime', kind: 'object', fields: 'runtime' },
+          { name: 'runtime', kind: 'object', fields: 'runtime', optional: true },
         ],
       },
       judge: {
@@ -100,7 +102,7 @@ export const FLOW_SCHEMA = {
             { name: 'number', kind: 'object', fields: ['gt', 'gte', 'lt', 'lte', 'eq', 'ne'].map((k) => ({ name: k, kind: 'number' })) },
           ] },
           { name: 'with', kind: 'map' },
-          { name: 'runtime', kind: 'object', fields: 'runtime' },
+          { name: 'runtime', kind: 'object', fields: 'runtime', optional: true },
         ],
       },
     },
@@ -118,7 +120,6 @@ export const FLOW_SCHEMA = {
       ] },
       { name: 'max_iterations', kind: 'integer', min: 1 },
       { name: 'on_exhausted', kind: 'text', doc: 'fail | human_gate:<id>' },
-      { name: 'ui', kind: 'object', fields: [{ name: 'x', kind: 'number' }, { name: 'y', kind: 'number' }] },
     ],
   },
   // ---- what the records page shows, by event payload ------------------------

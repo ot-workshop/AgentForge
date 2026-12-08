@@ -7,8 +7,8 @@ import { NODE_W, NODE_H, layout as layoutFlow, routeEdges } from './canvas-layou
 // Pure progress rules (no DOM): tested by node --test in test/canvas-live.test.js.
 import { pickRun, cellForNode, statusClass, endLine, failureNote, mergeEvents, roundLines } from './canvas-live.js';
 // #32 step 2: the node panel is built from the catalog's form model.
-import { panelSpec, paramsObject, undeclaredRefs } from './canvas-panel.js';
-import { nodeKind, formModel } from './canvas-form.js';
+import { panelSpec, paramsObject, undeclaredRefs, getPath } from './canvas-panel.js';
+import { nodeKind, formModel, groupControls, testControls } from './canvas-form.js';
 import { setPath } from './canvas-panel.js';
 
 // Node size and the default placement live in the pure layout module (#42 ③) so a
@@ -1188,6 +1188,10 @@ function bindWrite(node, pathArr, wrapperOrInput) {
     ? wrapperOrInput
     : wrapperOrInput?.querySelector?.('input, select, textarea');
   if (!target || target.tagName === 'TEXTAREA') return; // mapText writes through its own onChange
+  // #67: keep what the field had as its placeholder, so an empty input still reads as
+  // its current value (and clearing it writes `undefined`, which deletes the field)
+  const had = getPath(node, pathArr);
+  if (had !== undefined && had !== null && typeof had !== 'object' && !target.placeholder) target.placeholder = String(had);
   target.addEventListener('change', (ev) => {
     if (ev?.target && !ev.target.isConnected) return;
     let v;
@@ -1199,6 +1203,106 @@ function bindWrite(node, pathArr, wrapperOrInput) {
 }
 
 const CONTROL_PARENTS = new Set(['runtime']);
+
+// #67: the runtime group, shown only when the node already has one (or a part of one)
+function panelRuntime(n) {
+  const rt = n.runtime && typeof n.runtime === 'object' ? n.runtime : null;
+  if (!rt || !Object.keys(rt).length) {
+    const p = elt('p', 'muted', '运行设置（runtime）：未设。需要时在下面的「运行设置」里加超时/模型等。');
+    const add = elt('button', '', '添加运行设置');
+    add.addEventListener('click', () => { n.runtime = { timeout_s: 120 }; markDirty(); render(); });
+    p.append(' ', add);
+    return p;
+  }
+  const wrap = elt('fieldset', 'group');
+  wrap.append(elt('legend', '', '运行设置（runtime）'));
+  const kids = formModelRuntime(n).map((c, i) => ({ c, el: buildRuntimeControl(n, c) }));
+  wrap.append(...kids.map((k) => k.el));
+  const clear = elt('button', '', '清空运行设置');
+  clear.addEventListener('click', () => { delete n.runtime; markDirty(); render(); });
+  wrap.append(clear);
+  return wrap;
+}
+
+function formModelRuntime(n) {
+  return groupControls(nodeKind(n), 'runtime');
+}
+
+function buildRuntimeControl(n, c) {
+  let input;
+  if (c.control === 'checkbox') { input = document.createElement('input'); input.type = 'checkbox'; input.checked = n.runtime?.[c.name] === true; }
+  else if (c.control === 'number') { input = document.createElement('input'); input.type = 'number'; input.value = n.runtime?.[c.name] ?? ''; }
+  else if (c.control === 'select') { input = document.createElement('select'); for (const o of c.options ?? []) input.append(new Option(o, o)); input.value = n.runtime?.[c.name] ?? ''; }
+  else { input = document.createElement('input'); input.type = 'text'; input.value = n.runtime?.[c.name] ?? ''; }
+  input.addEventListener('change', (ev) => {
+    if (ev?.target && !ev.target.isConnected) return;
+    let v;
+    if (input.type === 'checkbox') v = input.checked;
+    else if (input.type === 'number') v = input.value === '' ? undefined : Number(input.value);
+    else v = input.value === '' ? undefined : input.value;
+    const rt = { ...(n.runtime && typeof n.runtime === 'object' ? n.runtime : {}) };
+    if (v === undefined) delete rt[c.name]; else rt[c.name] = v;
+    if (Object.keys(rt).length) n.runtime = rt; else delete n.runtime;
+    markDirty();
+    render();
+  });
+  return field(c.name, input);
+}
+
+// #67: a judge's rule as flat rows, written to test.<name>; clearing every row removes `test`
+function panelTest(n) {
+  const wrap = elt('fieldset', 'group');
+  wrap.append(elt('legend', '', '判断条件（test）'));
+  const current = n.test && typeof n.test === 'object' ? n.test : {};
+  for (const c of testControls()) {
+    let input;
+    const cur = c.name === 'from' || c.name === 'includes' ? current[c.name] ?? '' : current[c.name] ?? '';
+    if (c.control === 'group') {
+      // count / number: one row per range key, all optional
+      const inner = elt('fieldset', 'group');
+      inner.append(elt('legend', '', c.name === 'count' ? 'count（列表长度）' : 'number（数值）'));
+      const range = current[c.name] && typeof current[c.name] === 'object' ? current[c.name] : {};
+      for (const k of c.children ?? []) {
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.value = range[k.name] ?? '';
+        inp.placeholder = k.name;
+        inp.addEventListener('change', (ev) => {
+          if (ev?.target && !ev.target.isConnected) return;
+          const r = { ...(n.test?.[c.name] && typeof n.test[c.name] === 'object' ? n.test[c.name] : {}) };
+          if (inp.value === '') delete r[k.name]; else r[k.name] = Number(inp.value);
+          setTestPath(n, [c.name], Object.keys(r).length ? r : undefined);
+          markDirty();
+          render();
+        });
+        inner.append(field(k.name, inp));
+      }
+      wrap.append(inner);
+      continue;
+    }
+    if (c.control === 'number') { input = document.createElement('input'); input.type = 'number'; input.value = cur ?? ''; }
+    else { input = document.createElement('input'); input.type = 'text'; input.value = cur ?? ''; }
+    input.placeholder = c.name === 'from' ? '<node>.<output> 或 stage.iteration' : c.name;
+    input.addEventListener('change', (ev) => {
+      if (ev?.target && !ev.target.isConnected) return;
+      let v;
+      if (input.type === 'number') v = input.value === '' ? undefined : Number(input.value);
+      else v = input.value === '' ? undefined : input.value;
+      setTestPath(n, [c.name], v);
+      markDirty();
+      render();
+    });
+    wrap.append(field(c.name, input));
+  }
+  return wrap;
+}
+
+function setTestPath(n, pathArr, value) {
+  const test = { ...(n.test && typeof n.test === 'object' ? n.test : {}) };
+  if (value === undefined) delete test[pathArr[0]];
+  else test[pathArr[0]] = value;
+  if (Object.keys(test).length) n.test = test; else delete n.test;
+}
 
 function setNodePath(node, pathArr, value) {
   if (pathArr.length === 1) { delete node[pathArr[0]]; if (value !== undefined) node[pathArr[0]] = value; }
@@ -1220,8 +1324,8 @@ function setNodeField(node, name, value) {
 }
 
 // the catalog's own field tree for this node (names + children), for the write-back paths
-function formModelControls(n) {
-  return formModel(nodeKind(n));
+function formModelControls(n, opts = {}) {
+  return formModel(nodeKind(n), opts);
 }
 
 function renderNodeInspector(box, n) {
@@ -1263,11 +1367,23 @@ function renderNodeInspector(box, n) {
     }
   }
   const form = panelSpec(n, panelMakers(n));
-  // #65: the catalog fields are wired to the node (top-level names only)
-  const controls = formModelControls(n);
-  form.fields.forEach((c, i) => wireControl(n, controls[i], c));
+  // #65: the catalog fields are wired to the node. Every catalog field keeps its place
+  // (a missing one is an empty slot), so the n-th built control is still the n-th
+  // field — #67 left `runtime` out of the default list and that shifted every path.
+  const controls = formModelControls(n, { defaults: true });
+  const built = new Map(controls.map((c, i) => [c.name, form.fields[i]]));
+  for (const [name, c] of built) if (c) wireControl(n, controls.find((x) => x.name === name), c);
+  // #67: a judge's `test` is flat — from / count / len / includes / equals / number,
+  // each written to `test.<name>` (an empty one is not written); the opaque object
+  // control the catalog would build is not shown
+  if (nodeKind(n) === 'judge' && built.get('test')) built.set('test', panelTest(n));
   // (some builders return their own wrapper — textareas — so no instanceof gate)
-  for (const c of [...form.fields, ...form.extra]) box.append(c);
+  for (const c of controls.map((ctl) => built.get(ctl.name))) box.append(c);
+  for (const c of form.extra) box.append(c);
+  // #67: `runtime` is optional — its group is offered at the end and says "未设" until
+  // the node has one; a set runtime is editable in place (each control writes
+  // node.runtime.<name>)
+  box.append(panelRuntime(n));
   const row = elt('div', 'row');
   const setEntry = elt('button', '', '设为 entry');
   setEntry.addEventListener('click', () => {
@@ -1623,6 +1739,10 @@ function refreshRuns() {
     const opt = sel.options[sel.selectedIndex];
     if (opt?.dataset.yaml) openText(opt.dataset.yaml, opt.dataset.file ?? opt.value);
   });
+  // #67: the canvas's own state is reachable from the first paint, not only after the
+  // run list has loaded — a headless check that opens a sample early used to find
+  // `window.__canvas` undefined
+  window.__canvas = { state, ready: true, openText, select: (s) => { state.sel = s; render(); }, exportText: () => exportFlow(state.flow) };
   render();
   if (srv) {
     await loadRuns();
@@ -1640,6 +1760,7 @@ function refreshRuns() {
   // Read-only hooks for the headless self-check (no server-side equivalent):
   // open a flow, add blocks, connect, export.
   window.__canvas = {
+    ...(window.__canvas ?? {}),
     state,
     ready: true,
     openText,

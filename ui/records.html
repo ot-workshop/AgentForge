@@ -24,6 +24,25 @@
     <h2 id="detail-title"></h2>
     <p id="detail-state"></p>
     <p id="detail-why" class="hint"></p>
+    <!-- #67 (shangxinha): three blocks a reader wants without opening every step — all
+         read from this run's events (an old record shows what it wrote). -->
+    <div id="run-facts">
+      <section id="facts-params" class="fact">
+        <h3>启动参数 <button id="copy-params" type="button" class="small">复制</button></h3>
+        <table><thead><tr><th>名字</th><th>值</th></tr></thead><tbody></tbody></table>
+        <p class="empty" hidden>这次运行没有参数。</p>
+      </section>
+      <section id="facts-products" class="fact">
+        <h3>各节点产物</h3>
+        <table><thead><tr><th>节点</th><th>产物名</th><th>类型</th><th>路径</th><th>种类</th></tr></thead><tbody></tbody></table>
+        <p class="empty" hidden>这次运行没有节点写出产物。</p>
+      </section>
+      <section id="facts-final" class="fact">
+        <h3>最终产物</h3>
+        <ul></ul>
+        <p class="empty" hidden>这次运行没有最终产物记录。</p>
+      </section>
+    </div>
     <!-- #45: one run, one picture — a square per step, coloured by what happened.
          #57: the graph stays in view and the picked step's detail opens beside it. -->
     <div id="graph-row">

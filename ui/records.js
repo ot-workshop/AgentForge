@@ -3,7 +3,7 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine } from './records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine, startParams, stageProducts, finalProducts } from './records-live.js';
 import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 
 // 员工一号 2026-12-03: the page used to be ONE self-invoking closure. Any error thrown
@@ -412,6 +412,69 @@ export function createPage(doc) {
     }
   }
 
+  // #67 (shangxinha): the three blocks under the run's one-line facts, from events only.
+  function renderRunFacts() {
+    const events = [...state.events.values()].sort((a, b) => a.seq - b.seq);
+    const params = startParams(events);
+    const pBody = $('facts-params')?.querySelector('tbody');
+    if (pBody) {
+      pBody.innerHTML = '';
+      for (const row of params) {
+        const tr = doc.createElement('tr');
+        const name = doc.createElement('td'); name.textContent = row.name;
+        const value = doc.createElement('td'); value.className = 'value';
+        value.textContent = typeof row.value === 'string' ? row.value : JSON.stringify(row.value);
+        tr.append(name, value);
+        pBody.appendChild(tr);
+      }
+      const empty = $('facts-params')?.querySelector('.empty');
+      if (empty) empty.hidden = params.length > 0;
+    }
+    const copy = $('copy-params');
+    if (copy && !copy.dataset.wired) {
+      copy.dataset.wired = '1';
+      copy.addEventListener('click', () => {
+        const text = startParams([...state.events.values()].sort((a, b) => a.seq - b.seq)).map((r) => `${r.name}=${typeof r.value === 'string' ? r.value : JSON.stringify(r.value)}`).join('\n');
+        try { navigator.clipboard?.writeText(text); copy.textContent = '已复制'; setTimeout(() => (copy.textContent = '复制'), 1200); } catch { /* no clipboard: the table is selectable */ }
+      });
+    }
+    const products = stageProducts(events);
+    const tBody = $('facts-products')?.querySelector('tbody');
+    if (tBody) {
+      tBody.innerHTML = '';
+      for (const row of products) {
+        const tr = doc.createElement('tr');
+        if (!row.ok) tr.className = 'not-ok';
+        // one row per PRODUCT: an artifact names a path (+kind), an output names a name
+        // (+type when the step declared one); a judgment that is neither is one row
+        const cells = [row.stage, row.name, row.type, row.path, row.kind];
+        for (const v of cells) {
+          const td = doc.createElement('td');
+          // a missing field shows nothing (an empty cell), never a substituted string
+          if (v !== null && v !== undefined) td.textContent = String(v);
+          tr.appendChild(td);
+        }
+        tBody.appendChild(tr);
+      }
+      const empty = $('facts-products')?.querySelector('.empty');
+      if (empty) empty.hidden = products.length > 0;
+    }
+    const final = finalProducts(events);
+    const ul = $('facts-final')?.querySelector('ul');
+    if (ul) {
+      ul.innerHTML = '';
+      for (const f of final) {
+        const li = doc.createElement('li');
+        const bits = [f.stage, f.name, f.kind, f.path].filter((v) => v !== null && v !== undefined);
+        li.textContent = bits.join(' · ') + (f.value !== undefined ? ` · ${JSON.stringify(f.value)}` : '');
+        li.title = f.from;
+        ul.appendChild(li);
+      }
+      const empty = $('facts-final')?.querySelector('.empty');
+      if (empty) empty.hidden = final.length > 0;
+    }
+  }
+
   function applyEvent(ev) {
     if (state.events.has(ev.seq)) return false;
     state.events.set(ev.seq, ev);
@@ -426,6 +489,7 @@ export function createPage(doc) {
       state.cells = cells;
       renderCells(cells);
       renderGraph(cells);
+      renderRunFacts();
       $('detail-state').textContent = `进行中，已收到 ${state.events.size} 条事件（最新 seq ${state.lastSeq}）`;
     }
     if (ev.type === 'run.end') {
@@ -524,6 +588,7 @@ export function createPage(doc) {
     for (const ev of body.events ?? []) { state.events.set(ev.seq, ev); if (ev.seq > state.lastSeq) state.lastSeq = ev.seq; }
     renderCells(state.cells);
     renderGraph(state.cells);
+    renderRunFacts();
     renderTimeline();
     const end = [...state.events.values()].find((e) => e.type === 'run.end');
     const t = endText(end, [...state.events.values()]);
