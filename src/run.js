@@ -1594,8 +1594,10 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     // #28: a node-level timeout overrides the run-level one for the real runtime too.
     ...(Number.isInteger(node.runtime?.timeout_s) && node.runtime.timeout_s > 0 ? { timeout_s: node.runtime.timeout_s } : {}),
     // `--runtime design --runtime-bin <path>` names the binary to run for this
-    // node whatever its executor is (tests and a deployment pin both use it).
-    runtime_bin: runtime?.bin ?? null,
+    // node whatever its executor is (tests and a deployment pin both use it). #72:
+    // without one, the node's executor is resolved to its file HERE, on this machine's
+    // PATH (a bare name when it is not there, which the adapter's probe reports).
+    runtime_bin: runtime?.bin ?? executorBinOf(exec.executor) ?? exec.executor,
     timeout_s: timeoutS,
     prev_seq: prevSeqs,
   };
@@ -1771,6 +1773,23 @@ function checkRuntimeSubmit(submit, stage, exec = null, contractOverride = undef
 // The nearest directory that has `blocks/`, starting at the flow's directory
 // and falling back to the run's root — the same rule the CLI's `validate`
 // uses to decide which block files a flow is judged against.
+// #72: the program an executor runs (its file on this machine's PATH, else nothing) —
+// the same resolution whatever spawns it, so a binary outside /usr/bin is found.
+const EXECUTOR_BINARY = { opencode: 'opencode', 'claude-code': 'claude', codex: 'codex' };
+function executorBinOf(executor) {
+  const name = EXECUTOR_BINARY[executor] ?? null;
+  if (!name) return null;
+  for (const dir of String(process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    const f = path.join(dir, name);
+    try {
+      fs.accessSync(f, fs.constants.X_OK);
+      if (fs.statSync(f).isFile()) return f;
+    } catch { /* next */ }
+  }
+  return null;
+}
+
 function findProjectDir(start, fallback) {
   let dir = path.resolve(start);
   for (;;) {
