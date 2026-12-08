@@ -11,7 +11,9 @@ import { snapshot, project } from './project.js';
 import { structuredError } from './errors.js';
 import { scanBlocks, validateText, readBody, MAX_VALIDATE_BYTES } from './canvas-api.js';
 import { buildHomerContext, askHomer, proposeFlow, appendChat, readChat, listChat, sessionFileSafe, DEFAULT_SESSION, timeoutSentence } from './homer.js';
-import { runLinear } from './run.js';
+import { runLinear, resolveExecutor } from './run.js';
+import { detectRuntimes } from './runtime/detect.js';
+import { PROVIDER_EXECUTORS, writeProvider, clearProvider, providerStatus } from './runtime/providers.mjs';
 import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './triggers.js';
 import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
 import { startNodeOf } from './flow-start.js';
@@ -173,7 +175,7 @@ export function startScheduler({ rootDir, now = () => Date.now(), startRun = run
   };
 }
 
-export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined, homer = undefined, env = process.env }) {
+export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined, homer = undefined, env = process.env, detect = detectRuntimes }) {
   // #43 ②: strict-start is its own switch (independent of allowRun): a missing
   // start node is a block in `/validate`, `POST /run` and the schedule tick.
   const strict = strictStart === undefined ? strictStartFrom(false) : strictStart === true;
@@ -257,6 +259,10 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     // The butler (#58, AG-1): answer questions about this checkout from what it
     // holds. Additive and read-only; nothing here writes a flow or starts a run.
     if (url.pathname.startsWith('/homer/')) return homerRoute(req, res, url, { rootDir, homer, env });
+    // #70: which pre-supported CLIs this machine has, and a node's own provider.
+    if (url.pathname === '/runtime-info' || url.pathname === '/node-provider') {
+      return runtimeRoute(req, res, url, { rootDir, detect }).catch((e) => sendJson(res, 500, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: url.pathname, ids: [], fix: { action: 'retry', detail: String(e?.message ?? e).slice(0, 200) } })] }));
+    }
     // Canvas "run this flow" (#32 step 3): additive, and off unless enabled.
     if (url.pathname === '/run') {
       return canvasRun(req, res, { rootDir, allowRun, strictStart: strict });
@@ -621,6 +627,72 @@ function canvasRoute(req, res, url, { rootDir, uiDir, strictStart = undefined, a
     return true;
   }
   return false;
+}
+
+// GET /runtime-info[?flow=flows/x.yaml]
+//   `executors`: one answer per pre-supported CLI — whether it is installed here, its
+//   version, the models it can be asked for (`opencode models`; null = type it in), and
+//   for claude the local settings' model mapping. With `flow`, also `nodes`: one per
+//   agent node — the executor it resolves to, where that comes from, its model, and the
+//   status of its provider on this machine. Never a key.
+// GET /node-provider?node=ID          the same status for one node
+// POST /node-provider {node, flow, executor, model?, base_url, auth, key}
+//   writes .forge/credentials/NODE.json (0600) and answers the status — the key is
+//   never echoed back, not even one character of it.
+// DELETE /node-provider?node=ID      delete the file; answers {configured: false}
+async function runtimeRoute(req, res, url, { rootDir, detect }) {
+  const bad = (status, action, where, extra = {}) => sendJson(res, status, { ...extra, errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: where, ids: [], fix: { action } })] });
+  const agentNodesOf = (flowRel) => {
+    if (typeof flowRel !== 'string' || !isFlowPath(flowRel)) return null;
+    const abs = path.resolve(rootDir, flowRel);
+    const rel = path.relative(path.resolve(rootDir), abs);
+    if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(abs)) return null;
+    let doc = null;
+    try { doc = parseYaml(fs.readFileSync(abs, 'utf8'), abs); } catch { return null; }
+    if (!doc || Array.isArray(doc) || !Array.isArray(doc.nodes)) return null;
+    // the same nodes the run hands to a runtime: no `type`, no plain `run`
+    return doc.nodes.filter((n) => n && typeof n.id === 'string' && n.type === undefined && typeof n.run !== 'string');
+  };
+  if (url.pathname === '/runtime-info') {
+    if (req.method !== 'GET') return methodNotAllowed(res, ['GET']);
+    const executors = await detect({ cwd: rootDir });
+    const flow = url.searchParams.get('flow');
+    const body = { executors };
+    if (flow) {
+      const nodes = agentNodesOf(flow);
+      body.flow = flow;
+      body.nodes = (nodes ?? []).map((n) => {
+        const e = resolveExecutor({ nodes: [n] }, rootDir, n.id);
+        return { node: n.id, executor: e.executor, from: e.from, model: e.model ?? null, provider: providerStatus(rootDir, n.id) };
+      });
+      if (!nodes) body.flowMissing = 'flow must name an existing flows/<name>.yaml (or examples/<name>/flows/<name>.yaml)';
+    }
+    return sendJson(res, 200, body);
+  }
+  if (req.method === 'GET') {
+    const node = url.searchParams.get('node') ?? '';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(node)) return bad(400, 'node is an agent node id', 'GET /node-provider node');
+    return sendJson(res, 200, { node, ...providerStatus(rootDir, node) });
+  }
+  if (req.method === 'DELETE') {
+    const node = url.searchParams.get('node') ?? '';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(node)) return bad(400, 'node is an agent node id', 'DELETE /node-provider node');
+    return sendJson(res, 200, { node, ...clearProvider(rootDir, node) });
+  }
+  if (req.method !== 'POST') return methodNotAllowed(res, ['GET', 'POST', 'DELETE']);
+  let input;
+  try { input = JSON.parse(await readBody(req, 64 * 1024)); } catch { return bad(400, 'send {"node": "<agent node id>", "flow": "flows/<name>.yaml", "executor", "base_url", "auth", "key"}', 'POST /node-provider'); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return bad(400, 'send a JSON object', 'POST /node-provider');
+  const node = input.node;
+  if (typeof node !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(node)) return bad(400, 'node is an agent node id', 'POST /node-provider node');
+  const nodes = agentNodesOf(input.flow);
+  if (!nodes) return bad(400, 'flow must name an existing flows/<name>.yaml (or examples/<name>/flows/<name>.yaml)', 'POST /node-provider flow');
+  if (!nodes.some((n) => n.id === node)) return bad(400, `flow ${input.flow} has no agent node ${JSON.stringify(node)}`, 'POST /node-provider node', { nodes: nodes.map((n) => n.id) });
+  try {
+    return sendJson(res, 200, { node, ...writeProvider(rootDir, node, input) });
+  } catch (e) {
+    return bad(400, String(e?.message ?? e).slice(0, 300), 'POST /node-provider');
+  }
 }
 
 // `path` is display-only: it is copied into the returned error objects and

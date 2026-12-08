@@ -951,3 +951,37 @@ test('#69 an unset runtime select offers 「按 agent 规范 / 平台默认」 f
   assert.match(js, /const rt = n\.runtime && typeof n\.runtime === 'object' \? n\.runtime : \{\};/);
   assert.equal(/n\.runtime = \{ timeout_s: 120 \}/.test(js), false, 'no default runtime is invented any more');
 });
+
+// ---- #70 (shangxinha 2026-12-08): runtime detection and a node's own provider ----
+test('#70 the canvas greys out an executor this machine does not have, and never puts a key back', () => {
+  const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
+  const fn = /export function executorOptions\(c\) \{[\s\S]*?\n\}/.exec(js)?.[0];
+  assert.ok(fn, 'executorOptions is a function a test can read');
+  // an undetected executor keeps its place in the list, disabled, and says why
+  assert.match(fn, /undetected: true/);
+  assert.match(fn, /本机未安装/);
+  // the select disables those options and only them
+  assert.match(js, /if \(o\.undetected\) opt\.disabled = true;/);
+  // 「重新检测」 asks again with force; the page asks once otherwise
+  assert.match(js, /loadRuntimeInfo\(\{ force: true \}\)/);
+  // the provider form is write-only: a password input, emptied after a save
+  assert.match(js, /key\.type = 'password'/);
+  assert.match(js, /key\.value = '';/);
+  // and the status line is the two states the task names
+  assert.match(js, /'已配置'/, '已配置');
+  assert.match(js, /elt\('button', '', '更换'\)/);
+  assert.match(js, /elt\('button', 'danger', '清除'\)/);
+});
+
+test('#70 the provider is stored per node, 0600, with only its status returned', () => {
+  const js = fs.readFileSync(path.join(REPO, 'src', 'runtime', 'providers.mjs'), 'utf8');
+  assert.match(js, /\[A-Za-z0-9\]\[A-Za-z0-9\._-\]\{0,63\}/, 'the node id becomes a file name and nothing else');
+  assert.match(js, /mode: 0o600/);
+  assert.match(js, /PROVIDER_AUTH = \['x-api-key', 'bearer'\]/);
+  // the status answer names the key nowhere
+  const status = /export function providerStatus\([\s\S]*?\n\}/.exec(js)?.[0];
+  assert.ok(status && !/key/.test(status), 'providerStatus carries no key');
+  const server = fs.readFileSync(path.join(REPO, 'src', 'serve.js'), 'utf8');
+  assert.match(server, /url\.pathname === '\/runtime-info' \|\| url\.pathname === '\/node-provider'/);
+  assert.match(server, /'\/runtime-info' \|\| url\.pathname === '\/node-provider'\s*\)\s*\{\s*return runtimeRoute/);
+});

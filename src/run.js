@@ -29,6 +29,7 @@ import { validate as validateSchema, missingRequired, problemsText as schemaProb
 import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
+import { providerLaunch, readProvider, providerNodeIds } from './runtime/providers.mjs';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
 const DEFAULT_STAGE_TIMEOUT_S = 120;
@@ -161,6 +162,20 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
   const paramRes = resolveParams(flowCfg.params, params);
   if (paramRes.error) return { exitCode: 1, runId: runId ?? null, beforeWrite: true, error: paramRes.error };
   const runParams = paramRes.params;
+  // #70: a provider key stored on this machine for one of the flow's nodes is never
+  // printed or recorded. The values travel to the run's own scrub list, and a step
+  // that would run under one never asks for a cached answer it did not pay for.
+  const providerKeys = providerNodeIds(rootDir)
+    .map((n) => readProvider(rootDir, n)?.key)
+    .filter((k) => typeof k === 'string' && k.length > 0);
+  const providerNodes = new Set(providerNodeIds(rootDir));
+  // The key this step's own provider would hand its executor (null when none would).
+  const providerLaunchOf = (stage) => {
+    try {
+      const r = providerLaunch(rootDir, stage, resolveExecutor(doc, rootDir, stage).executor);
+      return r && r.key ? { key: r.key } : null;
+    } catch { return null; }
+  };
   // The validator's executor rule, applied the way `run` applies every other rule:
   // a name the platform cannot start refuses the run before any event.
   {
@@ -414,7 +429,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // #30: what each `call` node has produced so far (node id → outputs).
     const callValues = new Map();
     const FIN_DONE = new Set();
-    const maybeFinally = () => runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done: FIN_DONE, lock, runStart: runStart.ts });
+    const maybeFinally = () => runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done: FIN_DONE, lock, runStart: runStart.ts, providerKeys });
     const gotoCount = new Map(resume ? Object.entries(resume.gotoCount) : []);
     const visitCount = new Map(resume ? Object.entries(resume.visitCount) : []);
     if (resume) {
@@ -549,8 +564,12 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       // inputs, params and credentials). A hit writes the same shape of stage.end
       // with `reused`, skips the wake-up, and hands the earlier outputs on so a
       // downstream node sees them like any other step's.
-      if (reuseEnabled(nodeDef)) {
-        const hit = findReusable({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: creds.env, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) });
+      // #70: a step that runs under a provider has a different fingerprint from one
+      // that would not, so a cached answer is never handed on for a run that pays.
+      const provider = providerLaunchOf(stage);
+      const reuseCreds = () => ({ ...creds.env, ...(provider ? { provider: provider.key } : {}) });
+      if (reuseEnabled(nodeDef) && !providerNodes.has(stage)) {
+        const hit = findReusable({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: reuseCreds(), stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) });
         if (hit) {
           const payload = reusedPayload({ candidate: hit.candidate, submit: hit.submit });
           payload.fingerprint = hit.fingerprint;
@@ -649,7 +668,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
             type: 'stage.end',
             // §3: a stage stopped by a person says who and why on its own stage.end,
             // the same shape an agent node's abort has.
-            payload: { status: pjudged.status, submit: pres.submit, tools: [], ...(pjudged.error ? { error: pjudged.error } : {}), ...(pres.aborted ? { stoppedBy: { name: String(pres.aborted.name), at: pres.aborted.at ?? null }, reason: pres.aborted.reason ?? '' } : {}), ...(willRetry ? { retry: { attempt: attempt + 1, of: retries, next: attempt + 2 } } : {}), ...(reuseEnabled(nodeDef) && !willRetry ? { fingerprint: fingerprint(stepParts({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: creds.env, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) })) } : {}) },
+            payload: { status: pjudged.status, submit: pres.submit, tools: [], ...(pjudged.error ? { error: pjudged.error } : {}), ...(pres.aborted ? { stoppedBy: { name: String(pres.aborted.name), at: pres.aborted.at ?? null }, reason: pres.aborted.reason ?? '' } : {}), ...(willRetry ? { retry: { attempt: attempt + 1, of: retries, next: attempt + 2 } } : {}), ...(reuseEnabled(nodeDef) && !willRetry ? { fingerprint: fingerprint(stepParts({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: reuseCreds(), stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) })) } : {}) },
           });
           if (!willRetry) break;
           // Every retry opens its own stage.start (the first attempt's was written
@@ -814,7 +833,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const judged = judgeSubmit({ res, checksWritten, id, stage, flowRecord });
       // #40: record this step's fingerprint so a later run can ask about it.
       let reuseFp = null;
-      if (reuseEnabled(nodeDef)) reuseFp = fingerprint(stepParts({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: creds.env, stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) }));
+      if (reuseEnabled(nodeDef)) reuseFp = fingerprint(stepParts({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: reuseCreds(), stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) }));
       // #35: a node's Submit may carry `memory_writes` (L1/L2). They become notes
       const memWrites = Array.isArray(res.submit?.memory_writes) ? res.submit.memory_writes.filter((w) => w && typeof w === 'object' && !Array.isArray(w)) : [];
       const memWritten = writeMemories({ rootDir, doc, stage, runId: id, iteration, writes: memWrites, clean: scrubSubmit });
@@ -824,6 +843,11 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const supersededNote = memWrites.find((w) => typeof w.supersedes_note === 'string' && w.supersedes_note)?.supersedes_note ?? null;
       if (supersededNote && supersededNote === memHit?.id) markSuperseded({ rootDir, id: supersededNote, by: memWritten[0]?.id ?? id, provenance: { run: id, stage, iteration, at: new Date().toISOString() } });
       if (res && typeof res === 'object' && res.submit && typeof res.submit === 'object') res.submit = scrubSubmit(res.submit);
+      // #70: whatever a runtime echoed of this machine's provider key is masked too.
+      if (res && typeof res === 'object') {
+        res.submit = redactValues(res.submit, providerKeys);
+        if (res.submitError) res.submitError = redactValues(res.submitError, providerKeys);
+      }
       // Node lifecycle §7: the stage's tool-call list rides on `stage.end` as
       // `payload.tools` — always present, `[]` when the Submit named none, cut and
       // masked by src/tools.js before anything reaches the event stream.
@@ -1072,6 +1096,9 @@ async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime,
       } else {
         res = await invokeRunner({ rootDir, flowPath, fake, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, checksFile, timeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S, abortWatch, credentialEnv: creds.env, doc });
       }
+      // #70: this machine's own provider for the node (if any) leaves with the step:
+      // a codex temporary CODEX_HOME would otherwise still hold the key on disk.
+      res.providerCleanup?.();
       abortWatch.now();
       await abortSeen;
       const aborted = abortWatch.request ?? readAbort(runDir);
@@ -1153,7 +1180,8 @@ export function finallyNodesOut(doc) {
 // through the same executors every other node uses. Their own failure is recorded
 // on their stage.end and reported as `finallyErrors` on the run's end; it never
 // changes the run's status (a finally fixes things up, it is not the product).
-async function runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done, lock, runStart }) {
+async function runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done, lock, runStart, providerKeys = null }) {
+  providerKeys ??= providerNodeIds(rootDir).map((n) => readProvider(rootDir, n)?.key).filter((k) => typeof k === 'string' && k.length > 0);
   const errors = [];
   const fake = process.env.FORGE_FAKE ?? null;
   for (const stageId of finallyNodesOut(doc)) {
@@ -1192,6 +1220,7 @@ async function runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writ
         const executorRuntime = process.env.FORGE_RUNTIME_BIN ? { stage: stageId, bin: process.env.FORGE_RUNTIME_BIN, pinned: true } : null;
         const turn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime: executorRuntime, runtimePinned: Boolean(process.env.FORGE_RUNTIME_BIN), runtimePinnedWasFlag: false, quota: 1, runtimeCalls: 0, runParams: {}, runId: id, runDir, stage: stageId, iteration, writer, creds, nodeDef, stageTimeoutS: null, startStageStart: true, recalled: [] });
         res = turn.res;
+        res.submit = redactValues(res.submit, providerKeys);
       }
     } catch (e) {
       if (e && e.interrupted) { lock.release(); process.exit(130); }
@@ -1556,6 +1585,16 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
   // The prompt itself: one fixed prefix per executor, then this node's part. A
   // harness executor ('fake') speaks opencode's dialect, so it gets opencode's prefix.
   task.prompt = buildRuntimePrompt({ rootDir, executor: exec.executor === 'fake' ? 'opencode' : exec.executor, task }) ?? undefined;
+  // #70: the node's provider on THIS machine, when one is stored for the executor
+  // that will run. It travels to the adapter in the task book (a field the prompt never
+  // prints), so the adapter hands it to the runtime alone — and only to the program it
+  // was written for. The key never reaches the adapter's environment.
+  const provider = providerLaunch(rootDir, stage, exec.executor);
+  if (provider?.provider) task.provider = provider.provider;
+  if (provider?.mismatch) task.providerNote = `本机为节点 ${stage} 存的 provider 是给 ${provider.mismatch} 的，本次执行器是 ${exec.executor}，没有使用`;
+  // A model the provider names is used only when nothing else pins one (the node's
+  // own `runtime.model` — exec.model — still wins).
+  if (provider?.model && !exec.model) { exec.model = provider.model; task.model = provider.model; }
   const started = Date.now();
   return new Promise((resolve) => {
     // Run the adapter IN this pid instead of as its child: a Node child spawned
@@ -1595,12 +1634,31 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     };
     process.once('SIGINT', onSignal);
     process.once('SIGTERM', onSignal);
+    // #70: the provider key never leaves this function in text — the runtime could have
+    // echoed its environment, so the adapter's answer is masked here, before anything
+    // is checked or recorded.
+    const providerKey = typeof provider?.key === 'string' && provider.key ? provider.key : null;
+    const maskKey = (x) => {
+      if (!providerKey || !x || typeof x !== 'object') return x;
+      const f = (v) => (typeof v === 'string' ? v.split(providerKey).join('[masked]') : v);
+      if (x.submit && typeof x.submit === 'object') {
+        x.submit.summary = f(x.submit.summary);
+        for (const e of Array.isArray(x.submit.evidence) ? x.submit.evidence : []) { e.cmd = f(e.cmd); e.check = f(e.check); e.log = f(e.log); }
+        if (x.submit.fix) x.submit.fix = f(x.submit.fix);
+      }
+      if (x.submitError?.fix) { x.submitError.fix.detail = f(x.submitError.fix.detail); x.submitError.fix.action = f(x.submitError.fix.action); }
+      if (x.stderr) x.stderr = f(x.stderr);
+      return x;
+    };
     const finish = (result) => {
       clearTimeout(timer);
       process.removeListener('SIGINT', onSignal);
       process.removeListener('SIGTERM', onSignal);
       if (interrupted) result.interrupted = true;
-      resolve(result);
+      // #70: the codex temporary CODEX_HOME is gone whatever the outcome (the caller's
+      // own cleanup covers the runner path).
+      try { provider?.cleanup?.(); } catch { /* already gone */ }
+      resolve(maskKey(result));
     };
     // §3: the abort request lands while the node runs -> kill its group now;
     // the caller reads the request and writes the abort itself.
@@ -1645,6 +1703,11 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
       if (exec.executor !== 'claude-code' && task.doc?.nodes?.find((n) => n.id === stage)?.runtime?.full_permissions === true) {
         submit.runtime.permissions = 'ignored (executor 不支持 full_permissions)';
       }
+      // #70: a provider is handed only to the program it can reach; where it was not
+      // used (another executor, or opencode's config-file shape), the record says so.
+      if (provider?.mismatch) submit.runtime.provider = `not used: stored for ${provider.mismatch}`;
+      else if (provider?.unsupported) submit.runtime.provider = `not used: ${provider.unsupported} needs a config file, not an environment switch`;
+      else if (provider?.provider) submit.runtime.provider = 'local provider';
       finish({ submit, procLeft });
     });
   });
