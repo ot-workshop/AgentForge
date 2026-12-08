@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from '../src/serve.js';
 import { runDesign } from '../src/runtime/design.js';
 import { detectRuntimes, parseOpencodeModels, localClaudeModels, EXECUTOR_BINARIES } from '../src/runtime/detect.js';
@@ -187,6 +187,42 @@ test('a codex provider is a temporary CODEX_HOME, deleted when the step ends', (
   for (const t of everyText(root)) assert.ok(!t.includes(KEY), `the key appears in a file the run wrote: ${t.slice(0, 80)}`);
 });
 
+test('a codex temporary CODEX_HOME is removed even when the step is aborted (#72)', { skip: process.platform !== 'linux' }, async () => {
+  const root = workspace({ executor: 'codex' });
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  // this fake codex hangs: a person aborts the step before it ever answers
+  const body = [
+    "process.argv[2] === '--version' && (console.log('fake-runtime 1.0'), process.exit(0));",
+    "setInterval(() => {}, 1000);",
+  ].join('\n');
+  namedBin(binDir, 'codex', body);
+  writeProvider(root, 'design', { executor: 'codex', base_url: 'https://example.invalid/codex', auth: 'x-api-key', key: KEY });
+  const env = { ...process.env, FORGE_ROOT: root, FORGE_FAKE: 'ok', FORGE_RUNTIME_BIN: path.join(binDir, 'codex') };
+  const child = spawn(process.execPath, [FORGE, 'run', '--run', 'p6', '--flow', 'flows/p.yaml'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.on('data', (c) => (out += c));
+  child.stderr.on('data', (c) => (out += c));
+  const credDir = path.join(root, '.forge', 'credentials');
+  const homes = () => (fs.existsSync(credDir) ? fs.readdirSync(credDir).filter((f) => f.startsWith('codex-home-')) : []);
+  // abort the running step and look afterwards: a temporary home is made once, where
+  // the node runs. (It lived through its whole step before #72's fix — made at the reuse
+  // decision, never removed when the step was aborted.)
+  const evFile = path.join(root, '.forge', 'runs', 'p6', 'events.jsonl');
+  for (let i = 0; i < 200; i++) {
+    if (fs.existsSync(evFile) && readEvents(evFile).events.some((e) => e.type === 'stage.start' && e.stage === 'design')) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  await new Promise((r) => setTimeout(r, 150));
+  const ab = spawnSync(process.execPath, [FORGE, 'abort', '--run', 'p6', '--by', 'shangxinha', '--reason', 'test'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(ab.status, 0, ab.stdout + ab.stderr);
+  const status = await new Promise((resolve) => child.on('close', (c) => resolve(c)));
+  assert.equal(status, 1, out);
+  const ev = readEvents(path.join(root, '.forge', 'runs', 'p6', 'events.jsonl')).events;
+  assert.equal(ev.find((e) => e.type === 'stage.end')?.payload.error?.code, 'E_STAGE_ABORTED');
+  for (let i = 0; i < 40 && homes().length; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(homes(), [], 'the aborted step left no CODEX_HOME behind');
+});
+
 test('writeProvider: node ids and fields are validated, and the file mode is 0600', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-prov-'));
   assert.throws(() => providerFile(root, '../x'), /node id/);
@@ -341,12 +377,12 @@ test('POST/DELETE /node-provider: only an agent node of the named flow, key neve
 // (The test runner may hand back this callback's return value; it is a promise of
 // nothing, never the engine's own result, so the assertion runs inside it.)
 test('runDesign hands a task provider to the program it starts (between the clean env and the CLI)', async (t) => {
+  const outerVals = process.env.FORGE_INJECTED_VALUES;
   t.after(() => {
     // #70: the key travels to the adapter (and its scrub list) through the task book
     // and FORGE_INJECTED_VALUES; inside one process, restore the outer value.
     if (outerVals === undefined) delete process.env.FORGE_INJECTED_VALUES; else process.env.FORGE_INJECTED_VALUES = outerVals;
   });
-  const outerVals = process.env.FORGE_INJECTED_VALUES;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-design-prov-'));
   // #70: the orchestrator hands the adapter the binary it resolved; this script is
   // the stage's program: it probes `--version`, writes plan.md, answers, and says
@@ -362,4 +398,28 @@ test('runDesign hands a task provider to the program it starts (between the clea
   fs.mkdirSync(runDir);
   const submit = await runDesign({ binary: bin, task: { v: 1, stage: 'design', executor: 'fake', prompt: 'do it', project_dir: dir, run_id: 'prov1', provider: { ANTHROPIC_BASE_URL: 'https://example.invalid' } }, runDir, resolveOnTimeout: () => {}, timeoutS: 20 });
   assert.match(submit.summary, /base=https:\/\/example\.invalid/);
+});
+
+test('#72: a binary named by PATH runs as the file PATH names, and keeps its dialect', () => {
+  // The #72 report: a node whose executor is claude-code ended "could not start: ENOENT"
+  // although `claude` is installed (a PATH entry outside /usr/bin). A script named
+  // `claude` in a PATH directory stands in for the CLI; the run names it by path.
+  const root = workspace({ executor: 'claude-code' });
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-fakebin-'));
+  const body = [
+    "if (process.argv[2] === '--version') { console.log('9.9.9 (fake claude)'); process.exit(0); }",
+    "const fs = require('fs');",
+    "fs.writeFileSync('plan.md', '# Plan\\n\\nwrote it\\n');",
+    "process.stdout.write(JSON.stringify({ type: 'result', result: 'wrote plan' }) + String.fromCharCode(10));",
+  ].join('\n');
+  namedBin(binDir, 'claude', body);
+  // FORGE_RUNTIME_BIN carries PATHS only (a name there is the executor, not a file).
+  const res = run(root, 'p7', withPath(binDir, { FORGE_RUNTIME_BIN: path.join(binDir, 'claude') }));
+  assert.equal(res.status, 0, res.stderr);
+  const ev = readEvents(path.join(root, '.forge', 'runs', 'p7', 'events.jsonl')).events;
+  const end = ev.find((e) => e.type === 'stage.end' && e.stage === 'design');
+  assert.equal(end.payload.status, 'ok', JSON.stringify(end.payload.error ?? ''));
+  assert.equal(end.payload.submit.runtime.version, '9.9.9 (fake claude)', 'the probe asked the file PATH names');
+  // and the dialect stayed claude's: a single `result` document was read as the answer
+  assert.match(JSON.stringify(end.payload.submit), /wrote plan/);
 });

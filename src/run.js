@@ -29,7 +29,7 @@ import { validate as validateSchema, missingRequired, problemsText as schemaProb
 import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
 import { connectionOf, runCallNode } from './connectors.js';
-import { providerLaunch, readProvider, providerNodeIds } from './runtime/providers.mjs';
+import { providerLaunch, readProvider, providerNodeIds, PROVIDER_EXECUTORS } from './runtime/providers.mjs';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
 const DEFAULT_STAGE_TIMEOUT_S = 120;
@@ -170,10 +170,12 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     .filter((k) => typeof k === 'string' && k.length > 0);
   const providerNodes = new Set(providerNodeIds(rootDir));
   // The key this step's own provider would hand its executor (null when none would).
-  const providerLaunchOf = (stage) => {
+  const providerKeyOf = (stage) => {
     try {
-      const r = providerLaunch(rootDir, stage, resolveExecutor(doc, rootDir, stage).executor);
-      return r && r.key ? { key: r.key } : null;
+      const e = resolveExecutor(doc, rootDir, stage);
+      if (!PROVIDER_EXECUTORS.includes(e.executor)) return null;
+      const p = readProvider(rootDir, stage);
+      return p && p.key && (!p.executor || p.executor === e.executor) ? p.key : null;
     } catch { return null; }
   };
   // The validator's executor rule, applied the way `run` applies every other rule:
@@ -566,8 +568,10 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       // downstream node sees them like any other step's.
       // #70: a step that runs under a provider has a different fingerprint from one
       // that would not, so a cached answer is never handed on for a run that pays.
-      const provider = providerLaunchOf(stage);
-      const reuseCreds = () => ({ ...creds.env, ...(provider ? { provider: provider.key } : {}) });
+      // (only the key is read here: the launch itself happens once, where the node runs;
+      // a codex home made at this point used to leave a second one behind on aborts)
+      const providerKey = providerKeyOf(stage);
+      const reuseCreds = () => ({ ...creds.env, ...(providerKey ? { provider: providerKey } : {}) });
       if (reuseEnabled(nodeDef) && !providerNodes.has(stage)) {
         const hit = findReusable({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: reuseCreds(), stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) });
         if (hit) {
@@ -784,8 +788,15 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       try {
         if (!agentTurn) agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin: agentBins && Object.hasOwn(agentBins, stage) ? String(agentBins[stage]) : null, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith });
       } catch (e) {
-        if (e && e.interrupted) { lock.release(); process.exit(130); }
-        throw e;
+        // #72: a runtime that reached its own deadline without a plan is the step's
+        // E_RUNTIME_NO_ARTIFACT (what it reports itself then), not a crash of the
+        // orchestrator; judgeSubmit records it below. An interrupt and a crash rethrow.
+        if (e && e.code === 'E_RUNTIME_NO_ARTIFACT' && !e.interrupted) {
+          agentTurn = { res: { status: 'failed', submit: null, submitError: e, procLeft: null, aborted: null }, checksWritten: false, credentialValues: Object.values(creds.env), procLeft: null, aborted: null };
+        } else {
+          if (e && e.interrupted) { lock.release(); process.exit(130); }
+          throw e;
+        }
       }
       const res = agentTurn.res;
       // #37: an agent node's structured outputs (`{"outputs":{"plan":…}}`) are

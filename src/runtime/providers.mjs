@@ -139,14 +139,21 @@ export function providerLaunch(rootDir, nodeId, executor) {
   }
   if (executor === 'codex') {
     const home = fs.mkdtempSync(path.join(providerDir(rootDir), `codex-home-${nodeId}-`));
-    fs.chmodSync(home, 0o700);
-    const toml = [
-      `# node ${nodeId}'s provider (this machine only; removed when the step ends)`,
-      ...(p.base_url ? [`base_url = ${JSON.stringify(p.base_url)}`] : []),
-      ...(p.key ? [`${p.auth === 'bearer' ? 'auth_token' : 'api_key'} = ${JSON.stringify(p.key)}`] : []),
-    ].join('\n') + '\n';
-    fs.writeFileSync(path.join(home, 'config.toml'), toml, { mode: 0o600 });
-    return { provider: { CODEX_HOME: home }, key, model: p.model ?? null, cleanup: () => { try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* gone */ } } };
+    const cleanup = () => { try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* gone */ } };
+    try {
+      fs.chmodSync(home, 0o700);
+      const toml = [
+        `# node ${nodeId}'s provider (this machine only; removed when the step ends)`,
+        ...(p.base_url ? [`base_url = ${JSON.stringify(p.base_url)}`] : []),
+        ...(p.key ? [`${p.auth === 'bearer' ? 'auth_token' : 'api_key'} = ${JSON.stringify(p.key)}`] : []),
+      ].join('\n') + '\n';
+      fs.writeFileSync(path.join(home, 'config.toml'), toml, { mode: 0o600 });
+    } catch (e) {
+      // #72: a home made but not finished (a write error) leaves nothing behind.
+      cleanup();
+      throw e;
+    }
+    return { provider: { CODEX_HOME: home }, key, model: p.model ?? null, cleanup };
   }
   return { provider: null, key, model: p.model ?? null, cleanup: null, unsupported: executor };
 }
