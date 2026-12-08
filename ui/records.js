@@ -445,9 +445,9 @@ export function createPage(doc) {
       for (const row of products) {
         const tr = doc.createElement('tr');
         if (!row.ok) tr.className = 'not-ok';
-        // one row per PRODUCT: an artifact names a path (+kind), an output names a name
-        // (+type when the step declared one); a judgment that is neither is one row
-        const cells = [row.stage, row.name, row.type, row.path, row.kind];
+        // one row per product the event records: the path and kind it wrote for a step
+        // (an event without those columns shows nothing there — never a placeholder)
+        const cells = [row.stage, row.path, row.kind];
         for (const v of cells) {
           const td = doc.createElement('td');
           // a missing field shows nothing (an empty cell), never a substituted string
@@ -458,6 +458,7 @@ export function createPage(doc) {
       }
       const empty = $('facts-products')?.querySelector('.empty');
       if (empty) empty.hidden = products.length > 0;
+      $('facts-products')?.setAttribute('data-rows', String(products.length));
     }
     const final = finalProducts(events);
     const ul = $('facts-final')?.querySelector('ul');

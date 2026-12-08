@@ -930,10 +930,8 @@ test('#67 the records page shows startup params, every step product and the fina
   ];
   assert.deepEqual(startParams(events), [{ name: 'goal', value: '看站点' }, { name: 'limit', value: 3 }]);
   const rows = stageProducts(events);
-  assert.ok(rows.some((r) => r.stage === 'a' && r.path === 'out/a' && r.kind === 'tree'), 'an artifact row: path + kind');
-  assert.ok(rows.some((r) => r.stage === 'a' && r.name === 'plan' && r.path === null), 'an output row: name');
-  assert.ok(rows.some((r) => r.stage === 'b' && r.name === 'result' && r.type === 'json'), 'a type only when the event has it');
-  assert.ok(rows.some((r) => r.stage === 'b' && r.iteration === 1 && r.ok === false), 'the failed attempt is marked');
+  assert.deepEqual(rows.map((r) => [r.stage, r.path, r.kind]), [['a', 'out/a', 'tree'], ['b', 'b/result.json', 'file']], 'one row per artifact the events record: path + kind');
+  assert.equal(rows.some((r) => r.iteration === 1 && r.stage === 'b'), false, 'the failed attempt wrote no artifact, so it has no row');
   const fin = finalProducts(events);
   assert.ok(fin.some((f) => f.path === 'b/result.json' && f.stage === 'b'), 'the final product is the last successful step’s');
   assert.deepEqual(finalProducts([]), [], 'nothing when there are no events');

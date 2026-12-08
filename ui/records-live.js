@@ -91,10 +91,9 @@ export function startParams(events) {
   return Object.keys(p).map((k) => ({ name: k, value: p[k] }));
 }
 
-// The products each step wrote. Two sources, both from the event: `submit.artifacts`
-// (a path and a kind — the files the step left) and `submit.outputs` (a name, and the
-// type when the block/node declared one — the values it handed downstream). A read
-// from a file system would not work for an old record, so neither is.
+// The products each step wrote — the `submit.artifacts` half only: what the event
+// records with a path and a kind. The declared outputs (`submit.outputs`) are not
+// products in this table; the record page names them in the step's own row.
 export function stageProducts(events) {
   const rows = [];
   const list = [...(events ?? [])].filter((e) => e.type === 'stage.end');
@@ -104,14 +103,8 @@ export function stageProducts(events) {
     const s = e.payload?.submit ?? {};
     const ok = lastOk.get(e.stage) === e;
     const arts = Array.isArray(s.artifacts) ? s.artifacts : [];
-    const outs = s.outputs && typeof s.outputs === 'object' && !Array.isArray(s.outputs) ? s.outputs : null;
-    // a type only when the event itself carries one (an artifact or an output with
-    // `type`; a script's declared `outputs` are not in the event) — never inferred
-    const types = {};
-    for (const a of arts) if (a?.name && typeof a.type === 'string') types[a.name] = a.type;
-    if (arts.length) for (const a of arts) rows.push({ stage: e.stage, iteration: e.iteration, ok, path: a?.path ?? null, kind: a?.kind ?? null, name: a?.name ?? null, type: a?.type ?? null });
-    if (outs) for (const k of Object.keys(outs)) rows.push({ stage: e.stage, iteration: e.iteration, ok, path: null, kind: null, name: k, type: types[k] ?? (typeof outs[k]?.type === 'string' ? outs[k].type : null) });
-    else if (!arts.length) rows.push({ stage: e.stage, iteration: e.iteration, ok, path: null, kind: null, name: null, type: null });
+    if (!arts.length) continue;
+    for (const a of arts) rows.push({ stage: e.stage, iteration: e.iteration, ok, path: a?.path ?? null, kind: a?.kind ?? null });
   }
   return rows;
 }
