@@ -451,7 +451,8 @@ export function createPage(doc) {
         if (!row.ok) tr.className = 'not-ok';
         // one row per product the event records: the path and kind it wrote for a step;
         // #69: a step that wrote none still gets a row, saying 「（无产物）」
-        const cells = [row.stage, row.none ? '（无产物）' : row.path, row.kind];
+        // #71: 「有 outputs、没写文件」的那一步在「（无产物）」旁边说清：值交给了下游
+        const cells = [row.stage, productName(row), row.kind];
         for (const v of cells) {
           const td = doc.createElement('td');
           // a missing field shows nothing (an empty cell), never a substituted string
@@ -478,6 +479,23 @@ export function createPage(doc) {
       const empty = $('facts-final')?.querySelector('.empty');
       if (empty) empty.hidden = final.length > 0;
     }
+  }
+
+  // #71: one product row's 「产物」 cell — the path it wrote, or 「（无产物）」, which for a
+  // step that handed values downstream (and wrote no file) says so. The row is
+  // stageProducts' (ui/records-live.js): `none` (no artifacts) and `outputsOnly`.
+  function productName(row) {
+    if (!row.none) return row.path;
+    const outputsOnly = row.outputKeys ? row.outputKeys.length > 0 : (row.outputsOnly ?? false);
+    return outputsOnly ? '（无产物）这一步只把值交给下游，没有写出文件' : '（无产物）';
+  }
+
+  // #71: the products table's rows, as the 「各节点产物」 table paints them (one row's
+  // cells: stage, what it wrote, kind) — the same productName, for a test that reads the
+  // table's words rather than the page's DOM.
+  function productCellsForTest(events) {
+    return stageProducts([...(events ?? [])].sort((a, b) => a.seq - b.seq))
+      .map((row) => [row.stage, productName(row), row.kind]);
   }
 
   function applyEvent(ev) {
@@ -615,6 +633,7 @@ export function createPage(doc) {
   }
   return {
     renderCells, renderGraph, flashRow, renderNodeDetail, selectNode, closeNodeDetail,
+    productCellsForTest,
     // 0b7923cc: 重跑命令要写清是哪次运行；测试用它设置页面自己的 state（与 loadRun 同一处）
     __setRunId: (id) => { state.runId = id; },
   };

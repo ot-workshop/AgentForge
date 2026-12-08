@@ -105,7 +105,14 @@ export function stageProducts(events) {
     const arts = Array.isArray(s.artifacts) ? s.artifacts : [];
     // #69 (员工一号's review): a step that wrote no product still gets a row, said as
     // 「（无产物）」 in the page — the reader sees that it ran and left nothing
-    if (!arts.length) { rows.push({ stage: e.stage, iteration: e.iteration, ok, path: null, kind: null, none: true }); continue; }
+    // #71: when that step DID hand outputs on (`submit.outputs` has keys), the row says
+    // so too — the values went to downstream steps and no file was written. A step with
+    // an artifact gets neither field (nothing to explain).
+    if (!arts.length) {
+      const outputs = s.outputs && typeof s.outputs === 'object' && !Array.isArray(s.outputs) ? Object.keys(s.outputs) : [];
+      rows.push({ stage: e.stage, iteration: e.iteration, ok, path: null, kind: null, none: true, outputKeys: outputs, outputsOnly: outputs.length > 0 });
+      continue;
+    }
     for (const a of arts) rows.push({ stage: e.stage, iteration: e.iteration, ok, path: a?.path ?? null, kind: a?.kind ?? null });
   }
   return rows;
