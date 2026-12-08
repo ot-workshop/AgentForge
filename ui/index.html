@@ -71,6 +71,11 @@
         </form>
         <p id="pipeline-status" class="hint" hidden></p>
         <ul id="pipeline-errors" hidden></ul>
+        <!-- #75: the butler's generation also checks the flow against the team's rules
+             (a deterministic step as a script, one agent one job, cache for pure
+             transforms, an archive node at the end). Suggestions, not validation. -->
+        <p id="pipeline-shape" class="hint" hidden></p>
+        <ul id="pipeline-shape-list" hidden></ul>
         <textarea id="pipeline-yaml" rows="12" spellcheck="false" hidden></textarea>
         <div id="pipeline-actions" hidden>
           <button id="pipeline-copy" type="button">复制 YAML</button>

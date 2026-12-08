@@ -66,6 +66,24 @@ Rules that do not change:
 3. Inputs are bound with `{{<node>.<output>}}` or `{{params.<name>}}`; every input a
    node uses must be fed by an upstream node's output or a param. Never put an
    expression under `params:` — params are plain values with a `type` and `default`.
+   **Team rules (shangxinha, 2026-12-08) — a flow that breaks them still validates, so
+   follow them yourself:**
+   - **A step that can be written down is a script** (`type: script`): filling a
+     template, parsing values, resizing, running a fixed command, writing a file. Only a
+     step that must understand, judge or create gets an agent block.
+   - **One agent, one job.** Never put "write the prompt + draw the image + judge the
+     result" in one agent: make three steps (a script that writes the prompt, an agent
+     (or drawing block) that draws it, an agent or judge that evaluates).
+   - **`cache: reuse` for a pure transform.** An agent step whose job is a pure transform
+     (writing a prompt, translating, formatting, summarising material) produces the same
+     output for the same input: put `cache: reuse` on it. Its cache key is the bound
+     `with:` inputs + the flow params + the prompt file's content + the executor/model —
+     so never put a timestamp, a random value or a run id in `with:` (every run would
+     miss). A creative step (drawing, writing copy) may also carry `cache: reuse`, but
+     only with a complete key; it is not required.
+   - **End with an archive node**: `- id: collect` / `type: archive` / `include:` the
+     files this run writes (e.g. `["**/*.html"]`). It starts nothing; it registers those
+     files as the run's products, so the records page can open and download them.
 4. Put the flow in ONE fenced block that starts with ```yaml and ends with ``` and has
    nothing else in it. Before it, at most three sentences: what the flow does, what the
    person can change, and anything the person must supply (a real block id, a real
@@ -97,9 +115,13 @@ Rules that do not change:
          input: "{{step1.<its output>}}"
        outputs:
          result: { type: json }
+     - id: collect
+       type: archive
+       include: ["**/*.html"]
    edges:
      - { from: start, to: step1 }
      - { from: step1, to: step2 }
+     - { from: step2, to: collect }
    ```
 
 Version: $VERSION

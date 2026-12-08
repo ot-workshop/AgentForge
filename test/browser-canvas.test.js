@@ -389,3 +389,50 @@ test(`#62 the chat's wait is one status line that counts up, and the log gains n
     close();
   }
 });
+
+// #75 (shangxinha's step 2): the generation box lists the shape problems beside the
+// YAML — suggestions, not validation errors — when the server answers with `shape`.
+test(`#75 the generation box shows the team-rule shape problems beside the YAML${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    const shape = JSON.stringify([
+      { code: 'E_SHAPE_MULTI_JOB', node: 'all', action: 'agent 节点「all」同时承担 写提示词 + 画图 + 评价' },
+      { code: 'E_SHAPE_NO_ARCHIVE', node: null, action: '流程末尾缺少归档节点' },
+    ]);
+    const out = await runInPage(b.port, `http://127.0.0.1:${port}/ui`, `(async () => {
+      const realFetch = window.fetch;
+      window.fetch = (url, opts) => (String(url).includes('/homer/pipeline')
+        ? Promise.resolve(new Response(JSON.stringify({ kind: 'pipeline', yaml: 'id: shape\\nversion: 1\\nentry: start\\nnodes:\\n  - id: start\\n    type: start\\n', errors: [], shape: ${shape}, runtime: {}, session: 'default' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        : realFetch(url, opts));
+      document.getElementById('tab-homer').click();
+      document.getElementById('homer-pipeline').open = true;
+      document.getElementById('pipeline-question').value = '做一个流程';
+      document.getElementById('pipeline-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 80; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (!document.getElementById('pipeline-send').disabled) break;
+      }
+      return JSON.stringify({
+        note: document.getElementById('pipeline-shape').textContent,
+        noteHidden: document.getElementById('pipeline-shape').hidden,
+        list: [...document.querySelectorAll('#pipeline-shape-list li')].map((x) => x.textContent),
+        yamlHidden: document.getElementById('pipeline-yaml').hidden,
+        errorsHidden: document.getElementById('pipeline-errors').hidden,
+      });
+    })()`);
+    assert.equal(out.exception, null, out.exception);
+    const v = JSON.parse(out.value);
+    assert.equal(v.noteHidden, false);
+    assert.match(v.note, /不影响校验通过/);
+    assert.equal(v.list.length, 2, JSON.stringify(v.list));
+    assert.match(v.list[0], /all：agent 节点「all」/);
+    assert.match(v.list[1], /缺少归档节点/);
+    assert.equal(v.yamlHidden, false, 'the YAML is still offered');
+    assert.equal(v.errorsHidden, true, 'the validator had nothing to say');
+  } finally {
+    b.close();
+    close();
+  }
+});
