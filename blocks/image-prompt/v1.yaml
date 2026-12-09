@@ -1,0 +1,17 @@
+# #77 (shangxinha's step 1): 「写绘画提示词」 — turns what a person wants drawn into one
+# concrete prompt a drawing step can follow. Text in, text out (not a tree): the next
+# step needs a prompt it can read.
+id: image-prompt
+version: 1
+title: 写绘画提示词
+agent: illustrator@1
+inputs:
+  request:
+    type: text
+  style:
+    type: text
+    required: false
+outputs:
+  prompt:
+    type: text
+checks: []

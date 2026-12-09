@@ -1,0 +1,12 @@
+name: illustrator
+version: 1
+# #77: the drawing agent (both drawing blocks). One job per node: the prompt block only
+# writes the prompt, the draw block only draws from it.
+identity:
+  role: 插画
+model: { provider: fake, model: fake }
+runtime:
+  runner: opencode
+responsibility: illustrator
+tools:
+  allow: [read_file, write_file]

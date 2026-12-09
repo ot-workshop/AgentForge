@@ -117,6 +117,48 @@
       "subflow": null
     },
     {
+      "ref": "block:image-draw@1",
+      "id": "image-draw",
+      "version": 1,
+      "title": "按提示词画图",
+      "agent": "illustrator@1",
+      "inputs": {
+        "prompt": {
+          "type": "text"
+        }
+      },
+      "outputs": {
+        "page": {
+          "type": "file"
+        }
+      },
+      "checks": [],
+      "subflow": null
+    },
+    {
+      "ref": "block:image-prompt@1",
+      "id": "image-prompt",
+      "version": 1,
+      "title": "写绘画提示词",
+      "agent": "illustrator@1",
+      "inputs": {
+        "request": {
+          "type": "text"
+        },
+        "style": {
+          "type": "text",
+          "required": false
+        }
+      },
+      "outputs": {
+        "prompt": {
+          "type": "text"
+        }
+      },
+      "checks": [],
+      "subflow": null
+    },
+    {
       "ref": "block:needs-network@1",
       "id": "needs-network",
       "version": 1,
