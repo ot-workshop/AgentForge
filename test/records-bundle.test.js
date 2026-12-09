@@ -116,6 +116,81 @@ test('#73 a symlink is not followed, and over the size limit the bundle refuses 
   void events;
 });
 
+// #80 (员工一号 on 78-real-9): an archive node registers run-relative paths
+// (`node/draw@1/cat-moon.svg`), an absolute one for a file the runtime wrote
+// (`.forge/runs/<run>/node/…`), and for a REUSED step the ORIGINAL run's path — the
+// bundle must resolve every one of them (under this run, or under `from_run`'s run)
+// and refuse to follow a path that leaves it.
+function shaped82(root) {
+  const mk = (id) => {
+    const run = path.join(root, '.forge', 'runs', id);
+    fs.mkdirSync(path.join(run, 'node', 'draw@1'), { recursive: true });
+    fs.mkdirSync(path.join(run, 'node', 'prompt@1'), { recursive: true });
+    return run;
+  };
+  const r1 = mk('r80');
+  const r0 = mk('r79');
+  fs.writeFileSync(path.join(r1, 'node', 'draw@1', 'cat-moon.svg'), '<svg/>\n');
+  fs.writeFileSync(path.join(r1, 'node', 'prompt@1', 'plan.md'), '# plan\n');
+  fs.writeFileSync(path.join(r0, 'node', 'prompt@1', 'plan.md'), '# plan from r79\n');
+  return { r1, r0 };
+}
+const ev80 = (arts, extra = {}) => [{ seq: 1, stage: 'collect', iteration: 1, type: 'stage.end', payload: { status: 'ok', archive: true, submit: { artifacts: arts, summary: 'c', evidence: [] }, ...extra } }];
+
+test('#80 run-relative archive products (node/<stage>@<n>/…), absolute in-run paths and a reuse\'s original-run path are all packed', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-bundle80-'));
+  shaped82(root);
+  const ev = ev80([
+    { path: 'node/draw@1/cat-moon.svg', kind: 'file' },
+    { path: '.forge/runs/r80/node/draw@1/cat-moon.svg', kind: 'file' },
+    { path: 'node/prompt@1/plan.md', kind: 'file', from: 'prompt@1' },
+  ]);
+  const b = buildBundle(root, 'r80', ev);
+  assert.ok(b.tar, JSON.stringify(b.error?.fix ?? b.error ?? null));
+  // the same file named run-relative and project-relative is one entry
+  assert.deepEqual(b.files.map((f) => f.path).sort(), ['node/draw@1/cat-moon.svg', 'node/prompt@1/plan.md']);
+  assert.deepEqual(b.skipped.filter((x) => x.why !== 'missing'), []);
+
+  // a reused step: artifacts under the ORIGINAL run's node dir, `reused.from_run` set
+  const reused = buildBundle(root, 'r80', [{
+    seq: 2, stage: 'prompt', iteration: 1, type: 'stage.end',
+    payload: { status: 'ok', reused: { from_run: 'r79', stage: 'prompt', iteration: 1 }, submit: { artifacts: [{ path: '.forge/runs/r79/node/prompt@1/plan.md', kind: 'file' }], summary: 'reused', evidence: [] } },
+  }]);
+  assert.ok(reused.tar, JSON.stringify(reused.error?.fix ?? reused.error ?? null));
+  assert.equal(reused.files.length, 1);
+  assert.equal(reused.files[0].from_run, 'r79');
+  assert.equal(untar(reused.tar)['.forge/runs/r79/node/prompt@1/plan.md'], '# plan from r79\n');
+  // a reuse path that names a DIFFERENT run than its from_run is not trusted
+  const wrong = buildBundle(root, 'r80', [{
+    seq: 3, stage: 'prompt', iteration: 1, type: 'stage.end',
+    payload: { status: 'ok', reused: { from_run: 'r79' }, submit: { artifacts: [{ path: '.forge/runs/r80/node/prompt@1/plan.md', kind: 'file' }], summary: 'x', evidence: [] } },
+  }]);
+  assert.equal(wrong.error?.code, 'E_BUNDLE_EMPTY');
+  assert.ok(wrong.error.fix.skipped.some((s) => s.path.includes('r80/node/prompt') && s.why === 'outside this run'), JSON.stringify(wrong.error.fix.skipped));
+  // (an ARCHIVE node may still register a file ANOTHER run wrote in its own dir — e.g.
+  // a node pinned to another run's directory; that keeps packing, as before #80)
+  const other = buildBundle(root, 'r80', ev80([{ path: '.forge/runs/r79/node/prompt@1/plan.md', kind: 'file' }]));
+  assert.ok(other.tar, JSON.stringify(other.error ?? null));
+});
+
+test('#80 a registered path that leaves its run (`..`) or is a symlink out of it is skipped, never followed', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-bundle80-'));
+  const { r1 } = shaped82(root);
+  fs.writeFileSync(path.join(root, 'secret.txt'), 'no');
+  fs.symlinkSync(path.join(root, 'secret.txt'), path.join(r1, 'node', 'draw@1', 'link.txt'));
+  for (const p of ['../../../../secret.txt', '.forge/runs/r80/../../../secret.txt', 'node/draw@1/../../../../secret.txt']) {
+    const b = buildBundle(root, 'r80', ev80([{ path: p, kind: 'file' }]));
+    assert.equal(b.error?.code, 'E_BUNDLE_EMPTY', p);
+    assert.ok(b.error.fix.skipped.some((s) => s.why === 'outside this run' || s.why === 'missing'), `${p}: ${JSON.stringify(b.error.fix.skipped)}`);
+  }
+  const link = buildBundle(root, 'r80', ev80([{ path: 'node/draw@1/link.txt', kind: 'file' }]));
+  assert.equal(link.error?.code, 'E_BUNDLE_EMPTY');
+  assert.ok(link.error.fix.skipped.some((s) => s.why === 'outside this run'), JSON.stringify(link.error.fix.skipped));
+  // the same run-relative file without the symlink still packs
+  const ok = buildBundle(root, 'r80', ev80([{ path: 'node/draw@1/cat-moon.svg', kind: 'file' }]));
+  assert.ok(ok.tar, JSON.stringify(ok.error ?? null));
+});
+
 test('#73 the route: run-<id>.tar, application/x-tar; 404 for an unknown run, 400 for a bad run id', async () => {
   const { root } = workspace();
   const server = createServer({ rootDir: root, scheduler: false });
