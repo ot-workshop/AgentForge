@@ -1066,6 +1066,18 @@ function structuredDeclaredOutputs(rootDir, doc, stage) {
   }
 }
 
+// #79 (员工一号's live run): a node whose AGENT names a program is a real-executor
+// node even when nobody passed `--runtime` — image-prompt's block has no `runtime`, its
+// agent spec says `runtime.runner: opencode`, and the node fell to the fake runner: its
+// `prompt: text` never existed and the next node stopped (E_UNBOUND_INPUT: draw#with).
+// Two rules, in this order:
+//   1. the agent spec's `model.provider: fake` is a template/fixture agent (every
+//      agents/*.yaml here starts that way): it stays on the fake runner whatever
+//      FORGE_FAKE says — `FORGE_FAKE` only tells the fake runner HOW to answer, never
+//      whether the real one runs;
+//   2. otherwise the agent spec's `runtime` (executor/runner, not `fake`) makes the
+//      node a real-executor node; `--agent-bin <stage>=<path>` pins it, as before (and
+//      pins it even for a fake-model agent: the person named the program).
 function nodeRunsRuntime(nodeDef, doc, rootDir, stage) {
   if (!nodeDef || isPlainNode(nodeDef) || nodeDef.type) return false;
   const fromNode = nodeDef.runtime && (nodeDef.runtime.executor !== undefined || typeof nodeDef.runtime.runner === 'string');
@@ -1074,7 +1086,14 @@ function nodeRunsRuntime(nodeDef, doc, rootDir, stage) {
   if (!m) return false;
   try {
     const block = parseYaml(fs.readFileSync(path.join(rootDir, 'blocks', m[1], `v${m[2]}.yaml`), 'utf8'));
-    return Boolean(block?.runtime && (block.runtime.executor !== undefined || typeof block.runtime.runner === 'string'));
+    if (block?.runtime && (block.runtime.executor !== undefined || typeof block.runtime.runner === 'string')) return true;
+    const am = /^([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(block?.agent ?? ''));
+    if (!am) return false;
+    const spec = parseYaml(fs.readFileSync(path.join(rootDir, 'agents', `${am[1]}.yaml`), 'utf8'));
+    if (spec?.model && spec.model.provider === 'fake') return false;
+    const rt = spec?.runtime;
+    const ex = rt && (rt.executor ?? rt.runner);
+    return typeof ex === 'string' && ex !== 'fake';
   } catch {
     return false;
   }
@@ -1099,7 +1118,8 @@ async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime,
         abortWatch.request = a;
         abortWatch.kill?.();
       });
-      const runsRuntime = (runtime?.stage === stage) || (runtime?.stage !== stage && nodeRunsRuntime(nodeDef, doc, rootDir, stage));
+      const pinnedHere = Boolean(agentBin);
+      const runsRuntime = pinnedHere || (runtime?.stage === stage) || (runtime?.stage !== stage && nodeRunsRuntime(nodeDef, doc, rootDir, stage));
       if (runsRuntime && runtimeCalls + 1 <= quota) {
         runtimeCalls += 1;
         const rt = runtime?.stage === stage
