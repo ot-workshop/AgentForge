@@ -10,25 +10,17 @@
 // only the part before the first slot is fixed (see FIXED_PREFIX below).
 import fs from 'node:fs';
 import path from 'node:path';
-import { structuredOutputContract, schemaPrompt } from './design.js';
+import { structuredOutputContract, schemaPrompt, dialectOf } from './design.js';
 
 export const EXECUTORS = ['opencode', 'claude-code', 'codex'];
 // slots are filled from the task; everything from the first slot on is variable
 export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID', '$MEMORY', '$OUTPUT_SCHEMA', '$PERMISSIONS'];
 
 // #72 (员工一号's real run): the prompt's fixed prefix and the argv must come from the
-// SAME answer to "which program runs". src/run.js used to pick the prefix by the NODE's
-// executor and the dialect by the program `--runtime-bin` named (a `claude` binary on an
-// opencode node got opencode's prefix with claude's `-p`). This is that answer, shared:
-// `design.js`'s programName (a program's own name, null for a script/wrapper) first,
-// then the configured executor (a harness's `fake` speaks opencode's dialect).
-export function dialectOf({ binary = null, executor = 'opencode' } = {}) {
-  const base = String(binary ?? '').split(/[\\/]/).pop() ?? '';
-  const program = !base || base === 'node' || /\.(?:js|mjs|cjs|sh|bat|exe)$/i.test(base) ? null : (/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(base) ? base : null);
-  if (program === 'claude') return 'claude-code';
-  if (program === 'codex') return 'codex';
-  return executor === 'fake' ? 'opencode' : executor;
-}
+// SAME answer to "which program runs". That answer lives in `design.js` (where #78 moved
+// the dialect's own rule too): a program's own name first — null for a script or
+// wrapper — then the configured executor (a harness's `fake` speaks opencode's dialect).
+export { dialectOf };
 
 export function promptFile(rootDir, executor) {
   return path.join(rootDir, 'prompts', `${executor}.md`);
