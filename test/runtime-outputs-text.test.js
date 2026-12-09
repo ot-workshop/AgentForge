@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as child from 'node:child_process';
 import { readEvents } from '../src/eventlog.js';
-import { structuredOutputContract, schemaPrompt, productLine, unescapeText } from '../src/runtime/design.js';
+import { structuredOutputContract, schemaPrompt, productLine, unescapeText, parseExecutorEvents } from '../src/runtime/design.js';
 import { buildRuntimePrompt } from '../src/runtime/prefix.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
@@ -115,6 +115,20 @@ test('#78 a node\'s own runtime.timeout_s is its step\'s wall clock, not 120', (
   assert.equal(pe.payload.error.code, 'E_RUNTIME_TIMEOUT', JSON.stringify(pe.payload.error ?? pe.payload));
   assert.equal(pe.payload.error.fix.timeout_s, 1, 'the step ran on the flow\'s own limit, not on 120');
   assert.equal(pe.payload.error.fix.timeout_from, 'node.runtime.timeout_s');
+});
+
+// #78 (员工三号's live trace): a model read the example literally and printed the
+// product line on its own, without opencode's `type` — the reply still carries it, and
+// that line is not a bad line.
+test('#78 a product line printed alone (no executor `type`) is read, not counted as bad', () => {
+  const out = '{"type":"text","part":{"text":"Here it is."}}\n{"outputs":{"prompt":"a cat"}}\n';
+  const parsed = parseExecutorEvents(out, 'opencode');
+  assert.equal(parsed.bad, 0, JSON.stringify(parsed));
+  assert.equal(parsed.events, 1);
+  // productLine finds nothing in the event text alone; the line is read from stdout
+  const lines = out.trim().split('\n');
+  const product = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((d) => d && d.outputs);
+  assert.deepEqual(product.outputs, { prompt: 'a cat' });
 });
 
 // A project shaped like the butler's 「写提示词 → 画图 → 归档」 flow: the prompt node is

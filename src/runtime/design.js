@@ -352,6 +352,11 @@ export function parseExecutorEvents(stdout, executor = 'opencode') {
         if (typeof ev.message?.content === 'string') text.push(ev.message.content);
       } else { bad += 1; }
     } else {
+      // #78: a product line (`{"outputs": …}`) is not an executor event — a model that
+      // followed the example and printed it literally has no `type` on that line, and
+      // counting it as a bad line made the reply look like no answer. productLine reads
+      // it from the same stdout; the other opencode events still need their `type`.
+      if (ev.type === undefined && (Object.hasOwn(ev, 'outputs') || Object.hasOwn(ev, 'memory_writes'))) continue;
       if (typeof ev.type !== 'string') { bad += 1; continue; }
       events += 1;
       if (ev.type === 'text' && typeof ev.part?.text === 'string') text.push(ev.part.text);
