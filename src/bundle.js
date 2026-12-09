@@ -31,7 +31,9 @@ export function registeredProducts(events) {
     for (const a of arts) {
       if (!a || typeof a.path !== 'string' || !a.path) continue;
       const rel = a.path.replace(/\\/g, '/');
-      if (!byArchive && /(^|\/)plan\.md$/.test(rel)) continue;
+      // #80: a REUSED file is the original run's registered product (its plan.md too):
+      // the reuse record is what says so, not the name alone
+      if (!byArchive && !e.payload.reused && /(^|\/)plan\.md$/.test(rel)) continue;
       if (seen.has(rel)) continue;
       seen.add(rel);
       out.push({ path: rel, from: `${e.stage}@${e.iteration}`, ...(byArchive ? { archive: true } : {}), ...(e.payload.reused ? { from_run: e.payload.reused.from_run ?? null } : {}) });
@@ -68,7 +70,23 @@ const pad512 = (n) => (n % 512 === 0 ? 0 : 512 - (n % 512));
 //   - the tar holds `<path>` (as registered, run-relative) plus `manifest.txt`;
 //   - over BUNDLE_MAX_BYTES it refuses with E_BUNDLE_TOO_LARGE.
 export function buildBundle(rootDir, runId, events) {
-  const runDir = path.join(path.resolve(rootDir), '.forge', 'runs', runId);
+  const root = path.resolve(rootDir);
+  const runDir = path.join(root, '.forge', 'runs', runId);
+  // #80: a product may be named run-relative (`node/<stage>@<n>/…`, an archive node)
+  // or project-relative (`.forge/runs/<run>/node/…`, a runtime's own artifact, and the
+  // original run's for a reused step). Each candidate is tried under the run it
+  // belongs to; the real path must stay inside THAT run.
+  const runsRoot = path.join(root, '.forge', 'runs');
+  const inside = (file, dir) => file.startsWith(dir + path.sep);
+  const candidates = (p) => {
+    const out = [];
+    if (path.isAbsolute(p.path)) out.push(p.path);
+    // #80: the run a reused step's file lives in — its own `from_run`, never another
+    // run it happens to name
+    if (p.from_run) out.push(path.join(runsRoot, String(p.from_run), p.path));
+    out.push(path.join(runDir, p.path), path.join(root, p.path));
+    return out;
+  };
   const products = registeredProducts(events);
   if (!products.length) {
     return { error: structuredError({ code: 'E_BUNDLE_EMPTY', severity: 'block', locatable: false, path: `runs/${runId}/events.jsonl`, ids: [`run:${runId}`], fix: { action: 'this run registered no product: there is nothing to export (an archive node in the flow is what registers files other nodes wrote)' } }) };
@@ -76,18 +94,36 @@ export function buildBundle(rootDir, runId, events) {
   const files = [];
   const skipped = [];
   let total = 0;
+  const seenReal = new Set();
   for (const p of products) {
-    // a path may be run-relative (`node/…`, an archive node's) or project-relative
-    // (`.forge/runs/<run>/node/…`, a runtime's): try both, under this run's directory
-    const abs = [path.resolve(runDir, p.path), path.resolve(rootDir, p.path)].find((c) => c.startsWith(runDir + path.sep)) ?? path.resolve(rootDir, p.path);
-    let real;
-    try { real = fs.realpathSync(abs); } catch { skipped.push({ path: p.path, why: 'missing' }); continue; }
+    // the first candidate that exists AND stays inside its run wins; a candidate that
+    // leaves its run (a `..` path, or a symlink whose target is outside) is refused
+    // rather than followed to somewhere else
+    let real = null;
+    let outside = false;
+    for (const cand of candidates(p)) {
+      // the run a reused file must belong to is its own `from_run`; every other run
+      // (and `..`-driven escapes) is refused
+      // (`--runtime-bin` pins and tests may point one node at another run's dir; a
+      // REUSED step's file is the original run's, and `from_run` is not trusted: its
+      // own run is the only other one a reused file may come from)
+      const owner = p.from_run ? path.join(runsRoot, String(p.from_run)) : (inside(path.resolve(cand), runDir) ? runDir : runsRoot);
+      if (!inside(path.resolve(cand), owner)) { outside = true; continue; }
+      let r;
+      try { r = fs.realpathSync(cand); } catch { continue; }
+      if (!inside(r, owner)) { outside = true; continue; }
+      real = r;
+      break;
+    }
+    if (!real) { skipped.push({ path: p.path, why: outside ? 'outside this run' : 'missing' }); continue; }
+    if (seenReal.has(real)) continue;
+    seenReal.add(real);
     const st = fs.statSync(real);
     if (!st.isFile()) { skipped.push({ path: p.path, why: 'not a file' }); continue; }
-    if (!real.startsWith(runDir + path.sep)) { skipped.push({ path: p.path, why: 'outside this run' }); continue; }
     if (total + st.size > BUNDLE_MAX_BYTES) {
       return { error: structuredError({ code: 'E_BUNDLE_TOO_LARGE', severity: 'block', locatable: false, path: `runs/${runId}`, ids: [`run:${runId}`], fix: { action: `the registered products are larger than the ${BUNDLE_MAX_BYTES / 1024 / 1024} MiB a bundle may hold; download the files one by one`, limit: BUNDLE_MAX_BYTES, over: p.path } }) };
     }
+    if (p.from_run && !inside(real, path.join(runsRoot, String(p.from_run)))) { skipped.push({ path: p.path, why: 'outside this run' }); continue; }
     const data = fs.readFileSync(real);
     total += data.length;
     files.push({ path: p.path, from: p.from, from_run: p.from_run ?? null, size: data.length, sha256: createHash('sha256').update(data).digest('hex'), data });
