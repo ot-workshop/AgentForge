@@ -125,13 +125,15 @@
 - digest（block:digest@1）：必填输入 request；产出 digest:json → 给 publish.digest
 - publish（script）：产出 page:json → 最后一步，没人再读它的产出
 
-## 块（agent 节点的 uses 只能从这里选；共 11 个）
+## 块（agent 节点的 uses 只能从这里选；共 13 个）
 - `block:analyze@1`（分析站点） · agent site-analyst@1 · 用于示例 web-digest · 输入：request:text(必填) · 输出：plan:json
 - `block:bad-check@1`（坏检查（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
 - `block:build@1`（编码实现） · agent coder@1 · 输入：plan:tree(必填) · 输出：patch:tree
 - `block:checker-missing@1`（缺检查（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
 - `block:design@1`（需求拆解） · agent architect@1 · 输入：request:text(必填) · 输出：plan:tree
 - `block:digest@1`（写摘要） · agent news-editor@1 · 用于示例 web-digest · 输入：request:text(必填) · 输出：digest:json
+- `block:image-draw@1`（按提示词画图） · agent illustrator@1 · 输入：prompt:text(必填) · 输出：page:file
+- `block:image-prompt@1`（写绘画提示词） · agent illustrator@1 · 输入：request:text(必填)、style:text(可省) · 输出：prompt:text
 - `block:needs-network@1`（需联网（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
 - `block:ops@1`（运维收尾） · agent reviewer@1 · 输入：report:file(可省) · 输出：merged:file
 - `block:subflow@1`（子流程） · agent architect@1 · 输入：（无，可多带一个键） · 输出：out:tree

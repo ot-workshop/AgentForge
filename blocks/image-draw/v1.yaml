@@ -1,0 +1,14 @@
+# #77 (shangxinha's step 1): 「按提示词画图」 — draws what a prompt describes as a
+# single self-contained page; the file is the node's artifact. Writing a file in an
+# automatic run needs the node's `runtime.full_permissions: true` on this machine.
+id: image-draw
+version: 1
+title: 按提示词画图
+agent: illustrator@1
+inputs:
+  prompt:
+    type: text
+outputs:
+  page:
+    type: file
+checks: []

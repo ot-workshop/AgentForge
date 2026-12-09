@@ -1,0 +1,11 @@
+# Responsibilities (role) layer, #流水线:#25 / #77. Shared by both drawing blocks.
+id: illustrator
+version: 1
+mission: 把要画的东西变成一段可执行的绘画提示词，或按一段提示词画出一张单文件图
+criteria:
+  - 写提示词时：产出一段具体的文字（构图、配色、线条/风格），放在答复里，不是计划树
+  - 画图时：写进本节点工作目录的一个单文件 html，图内嵌 SVG，离线能打开
+  - 不修改检查文件（checks/），不读写工作目录以外的文件
+may: [read_request, read_file, write_file]
+may_not: [modify_checks, modify_frozen]
+tags: [drawing, illustrator]
