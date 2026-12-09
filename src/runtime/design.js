@@ -96,7 +96,12 @@ export function buildSubmit({ reply, planPath, planText, runtime, startedAt, ext
 // discriminator (a field that decides which other fields are required, as `plan.kind`
 // does) travel with the schema as plain text. Executor dialect, so this lives next to
 // the prompt wiring rather than in the flow validator.
-const SCHEMA_TYPES = { text: 'string', string: 'string', number: 'number', boolean: 'boolean', json: 'object' };
+// #78: a `text` output is one whole string on the line (not only a `json` value), and
+// a `file` output is the path of the file the node wrote (relative to its directory).
+const SCHEMA_TYPES = { text: 'string', string: 'string', number: 'number', boolean: 'boolean', json: 'object', file: 'string' };
+const TEXT_OUTPUT = { type: 'string', minLength: 1 };
+// a relative path: no leading `/`, no `..` segment (a file inside the node's own dir)
+const FILE_OUTPUT = { type: 'string', minLength: 1, pattern: '^(?!\\/)(?!.*(^|\\/)\\.\\.(\\/|$)).+$' };
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
@@ -121,7 +126,9 @@ export function structuredOutputContract(task) {
   // A `tree` output is the design stage's own artifact (plan.md), never a line; an
   // output a block does not type is not constrained. Nothing structured -> no
   // contract line, exactly as before #46.
-  const structured = declared.filter(([, v]) => v?.type === 'json');
+  // #78: a declared `text` or `file` output is part of the answer line too — the
+  // next node's `{{prompt.prompt}}` must find it, so the line carries it.
+  const structured = declared.filter(([, v]) => ['json', 'text', 'string', 'number', 'boolean', 'file'].includes(String(v?.type ?? '')));
   if (!structured.length) return null;
   // the block's own extension file: per-output shapes, the contract text, the rule
   const ext = readJson(path.join(projectDir, 'blocks', m[1], 'schema.json')) ?? {};
@@ -142,6 +149,8 @@ export function structuredOutputContract(task) {
     const fromSpec = specSchema?.[name];
     if (fromExt && typeof fromExt === 'object') properties[name] = fromExt;
     else if (fromSpec && typeof fromSpec === 'object') properties[name] = fromSpec;
+    else if (decl?.type === 'text' || decl?.type === 'string') properties[name] = { ...TEXT_OUTPUT };
+    else if (decl?.type === 'file') properties[name] = { ...FILE_OUTPUT };
     else properties[name] = type === 'object' ? { type: 'object' } : { type };
     if (decl?.required !== false) required.push(name);
   }
@@ -168,6 +177,21 @@ export function schemaPrompt(contract) {
     '{"outputs": <an object that fits the schema below>}',
     `outputs schema: ${JSON.stringify(contract.schema)}`,
   ];
+  // #78 (a live failure): a model wrote a summary of the prompt (or "see plan.md") where
+  // the whole text was wanted, so the next node found nothing. Say what a text / a file
+  // output is, in words, next to the schema.
+  for (const [name, type] of Object.entries(contract.outputs ?? {})) {
+    if (type === 'text' || type === 'string') {
+      lines.push(`a text output (${name}) is ONE whole piece of text — the complete text the next step reads,`,
+        `with its newlines written as \\n inside the JSON string; not a summary of it, not "see plan.md", not an empty string.`,
+        `example: {"outputs":{"${name}":"<the whole text>"}}`);
+    } else if (type === 'file') {
+      lines.push(`a file output (${name}) is a path RELATIVE to your working directory (the directory you wrote it in),`,
+        `never an absolute path and never one with ".." — write the file there first.`,
+        `example: {"outputs":{"${name}":"<relative/path/to/the/file>"}}`);
+    }
+  }
+  if (Array.isArray(contract.required) && contract.required.length) lines.push(`required: ${contract.required.join(', ')} — an empty string does not count as a value`);
   if (contract.discriminator) {
     const d = contract.discriminator;
     lines.push(`rules: the field "${d.field}" decides the others — ${String(d.rule ?? '')}`);
@@ -475,34 +499,41 @@ function refusalIn(text) {
 export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeout }) {
   timeoutS = Number.isInteger(timeoutS) && timeoutS > 0 ? timeoutS : DEFAULT_TIMEOUT_S;
   const startedAt = Date.now();
-  // The program that runs is the node's binary: FORGE_RUNTIME_BIN from the
-  // orchestrator (the node's executor, or an explicit pin) — else the node's
-  // executor name by default — else the constructor's `binary`. The version probe
-  // asks the SAME program that runs the node (a codex node once reported "opencode").
+  // The program that runs is resolved here, once, from what names THIS node; the
+  // version probe, the argv/dialect and the event parsing all follow it (a codex node
+  // once reported "opencode").
   // #72 (员工一号's trace request, and a real fault it found): in a run
   // FORGE_RUNTIME_BIN is the node's EXECUTOR NAME (`claude-code`) — not a program — and
   // #70's order ran it as one ("runtime claude-code could not start: ENOENT", recorded
-  // in .forge-runtime-trace.json). What runs is: a PIN's path (FORGE_RUNTIME_BIN with a
-  // slash), else the binary the caller gave (the adapter's caller resolves the node's
-  // executor to its file on this machine), else the name — resolved on THIS process's
-  // PATH (the runtime's env is a cleaned copy, where a bare name finds nothing).
+  // in .forge-runtime-trace.json).
+  // #78 (a DRAW node's record said claude while an opencode binary answered): the run's
+  // `--runtime-bin` is one pin for ONE node, and the book's `runtime_bin` (src/run.js:
+  // this node's own executor file, absolute) is every other node's program. So the
+  // order is: a pin (an absolute one), the caller's path, the book's, then a name —
+  // resolved on THIS process's PATH (the runtime's env is a cleaned copy, where a bare
+  // name finds nothing). A relative `--runtime-bin` (`./fake.js`) is not a path: the
+  // program starts in the node's own directory.
   {
     const fromEnv = process.env.FORGE_RUNTIME_BIN;
-    const pin = fromEnv && fromEnv.includes('/') ? fromEnv : null;
+    const envPath = fromEnv && fromEnv.includes('/') ? fromEnv : null;
+    const envName = envPath ? null : (fromEnv || null);
     const given = typeof binary === 'string' && binary ? binary : null;
-    // a task book that names the binary (src/run.js's `runtime_bin`) is the caller's
-    // answer when the caller passed none
-    binary = given ?? (typeof task.runtime_bin === 'string' && task.runtime_bin ? task.runtime_bin : null);
-    const name = binary ?? (fromEnv && !fromEnv.includes('/') ? fromEnv : null) ?? task.executor ?? null;
-    binary = pin ?? (name && !String(name).includes('/') ? resolveOnPath(String(name)) : name);
+    const givenPath = given && path.isAbsolute(given) ? given : null;
+    const bookBin = typeof task.runtime_bin === 'string' && task.runtime_bin ? task.runtime_bin : null;
+    const name = envPath ?? givenPath ?? bookBin
+      ?? (given && !given.includes('/') ? given : null)
+      ?? envName ?? task.executor ?? null;
+    binary = name && !String(name).includes('/') ? resolveOnPath(String(name)) : name;
   }
   const version = await readRuntimeVersion(binary, runDir);
   // #26: one fixed prefix per executor, then the variable part.
   // prompts/<executor>.md lives in the PROJECT, not in the node's cwd: the
   // orchestrator fills the prompt into the task book (`task.prompt`); fall back to
   // the project it names, then to buildPrompt.
+  // The prompt is normally filled by src/run.js (it knows the program that runs, #72);
+  // here it is a fallback only, and it follows the same program as the argv below.
   const prompt = task.prompt
-    ?? buildRuntimePrompt({ rootDir: task.project_dir ?? process.cwd(), executor: task.executor ?? 'opencode', task })
+    ?? buildRuntimePrompt({ rootDir: task.project_dir ?? process.cwd(), executor: dialectOf({ binary, executor: task.executor ?? 'opencode' }), task })
     ?? buildPrompt(task);
   const fail = (code, fix) => {
     const err = structuredError({ code, severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix });
@@ -679,11 +710,14 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
         // however good plan.md is — and the refusal names every wrong field.
         if (!extras.outputs) {
           // #48: say where the line goes and that a file does not stand in for it.
-          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: 'the LAST line of your answer must be one JSON line {"outputs": {...}} carrying this node\'s declared outputs; a file that holds them does not count', outputs: contract.schema, detail }));
+          // #78: name the keys the node declares — a missing `prompt` is what stopped the
+          // next node (E_UNBOUND_INPUT), so the refusal says it here.
+          const need = contract.required.length ? ` (this node declares: ${contract.required.join(', ')})` : '';
+          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the LAST line of your answer must be one JSON line {"outputs": {...}} carrying this node\'s declared outputs${need}; a file that holds them does not count`, outputs: contract.schema, required: contract.required, detail }));
         }
         const problems = [...missingRequired(contract, extras.outputs), ...validate(contract.schema, extras.outputs, 'outputs')];
         if (problems.length) {
-          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the output line does not fit this node\'s schema — ${problemsText(problems)}`, problems, outputs: contract.schema, detail }));
+          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the output line does not fit this node\'s schema — ${problemsText(problems)}`, problems, outputs: contract.schema, required: contract.required, detail }));
         }
       }
       // #48: the program that ran (`claude`, from its basename), not a fixed label;
