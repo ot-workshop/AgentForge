@@ -101,7 +101,34 @@ export function buildSubmit({ reply, planPath, planText, runtime, startedAt, ext
 const SCHEMA_TYPES = { text: 'string', string: 'string', number: 'number', boolean: 'boolean', json: 'object', file: 'string' };
 const TEXT_OUTPUT = { type: 'string', minLength: 1 };
 // a relative path: no leading `/`, no `..` segment (a file inside the node's own dir)
-const FILE_OUTPUT = { type: 'string', minLength: 1, pattern: '^(?!\\/)(?!.*(^|\\/)\\.\\.(\\/|$)).+$' };
+const FILE_OUTPUT = { type: 'string', minLength: 1, pattern: '^(?!\\/)(?!.*(^|\\/)\\.\\.(\\/|$))(?!.*//).+$' };
+
+// #78: a model told "write newlines as \n" sometimes hands back `\n` written as the
+// two characters `\` and `n` — or `\\n` for one literal backslash-n (it serialised its
+// answer twice, or read the instruction too literally). Read that once: each run of
+// backslashes keeps its literal half, and an escaped `n`/`t` (or `\r`) of an odd length
+// becomes the character. Text with no escapes is returned as is.
+const BACKSLASH = String.fromCharCode(92);
+const NEWLINE = String.fromCharCode(10);
+const TAB = String.fromCharCode(9);
+export function unescapeText(value) {
+  let out = '';
+  for (let i = 0; i < value.length;) {
+    if (value[i] !== BACKSLASH) { out += value[i]; i += 1; continue; }
+    let j = i;
+    while (value[j] === BACKSLASH) j += 1;
+    const run = j - i;
+    const next = value[j];
+    out += BACKSLASH.repeat(Math.floor(run / 2));
+    if (run % 2 === 1) {
+      if (next === 'n' || next === 'r') { out += NEWLINE; j += 1; }
+      else if (next === 't') { out += TAB; j += 1; }
+      else out += BACKSLASH;
+    }
+    i = j;
+  }
+  return out;
+}
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
@@ -500,6 +527,10 @@ function refusalIn(text) {
 // resolveOnTimeout: the orchestrator owns the process-wide timeout; this hook
 // only decides what to do if it fires (kill the whole process group).
 export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeout }) {
+  // #78: the book's `timeout_s` is the limit the step runs on — the agent's own
+  // `runtime.timeout_s` (src/run.js wrote the rule's default `120` over it) — and the
+  // caller's `timeoutS` (the adapter's, minus its margin) is only the backstop.
+  if (Number.isInteger(task?.timeout_s) && task.timeout_s > 0) timeoutS = task.timeout_s;
   timeoutS = Number.isInteger(timeoutS) && timeoutS > 0 ? timeoutS : DEFAULT_TIMEOUT_S;
   const startedAt = Date.now();
   // The program that runs is resolved here, once, from what names THIS node; the
@@ -643,7 +674,9 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       const reply = scrub(parsed.text, vals());
       const detail = errorDetail(stderr, stdout, vals());
       if (timedOut || signal) {
-        return reject(Object.assign(structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'none: rerun to retry', stage: 'design', timeout_s: timeoutS, signal: signal ?? null, detail: timedOutNote ? `${timedOutNote}; ${detail}` : detail } }), { exitCode: 1 }));
+        // #78: say whether the step ran on the agent's own limit (`node.runtime.timeout_s`)
+        // or on the platform's default — the agent's answer is "give this step more".
+        return reject(Object.assign(structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'none: rerun to retry', stage: 'design', timeout_s: timeoutS, timeout_from: task.timeout_from ?? null, signal: signal ?? null, detail: timedOutNote ? `${timedOutNote}; ${detail}` : detail } }), { exitCode: 1 }));
       }
       // #70: this can be the endpoint this node's provider named refusing the
       // credential it holds — what the canvas's 「更换」 is for (key never in it).
@@ -707,6 +740,13 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       }
       const extras = productLine(reply) ?? {};
       const contract = structuredOutputContract(task);
+      // #78: a text output's escapes are read once (a model that serialised twice put
+      // literal `\n` in the string); a file output (a path) is never touched.
+      if (extras.outputs && typeof extras.outputs === 'object') {
+        for (const [name, v] of Object.entries(extras.outputs)) {
+          if (typeof v === 'string' && (contract?.outputs?.[name] === 'text' || contract?.outputs?.[name] === 'string')) extras.outputs[name] = unescapeText(v);
+        }
+      }
       if (contract) {
         // The block declares structured outputs (#46): a reply without the product
         // line, or with one that does not fit the schema, is not a deliverable —

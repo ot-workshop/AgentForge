@@ -6,9 +6,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import * as child from 'node:child_process';
 import { readEvents } from '../src/eventlog.js';
-import { structuredOutputContract, schemaPrompt, productLine } from '../src/runtime/design.js';
+import { structuredOutputContract, schemaPrompt, productLine, unescapeText } from '../src/runtime/design.js';
 import { buildRuntimePrompt } from '../src/runtime/prefix.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
@@ -47,6 +47,74 @@ test('#78 productLine finds the whole text in the last JSON line, across prose, 
   const p = productLine('Here is the prompt I wrote.\n\n```json\n{"outputs":{"prompt":"line one\\nline two"}}\n```\n');
   assert.equal(p?.outputs?.prompt, 'line one\nline two');
   assert.equal(productLine('no line at all'), null);
+});
+
+test('#78 a text output written with literal \\n is read as newlines; a path is never touched', () => {
+  const BS = String.fromCharCode(92);
+  const NL = String.fromCharCode(10);
+  const cases = [
+    ['a' + NL + 'b', 'a' + NL + 'b'],
+    ['A cat.' + BS + 'nSoft light.', 'A cat.' + NL + 'Soft light.'],
+    ['A cat.' + BS + BS + 'nSoft light.', 'A cat.' + BS + 'nSoft light.'],
+    ['nothing to read', 'nothing to read'],
+  ];
+  for (const [i, o] of cases) assert.equal(unescapeText(i), o, JSON.stringify(i));
+});
+
+// A project whose two agent nodes run the same fake, with a flow giving each of them
+// its own `runtime.timeout_s`: the prompt node's answer is slow (3 s), the limit 1 s.
+function timedProject(root, timeoutS = 1) {
+  fs.writeFileSync(path.join(root, 'flows', 'slow.yaml'), `id: slow-78
+version: 1
+entry: start
+nodes:
+  - id: start
+    type: start
+  - id: prompt
+    uses: block:image-prompt@1
+    runtime: { executor: claude-code, timeout_s: ${timeoutS} }
+    with:
+      request: "a cat"
+  - id: draw
+    uses: block:image-draw@1
+    runtime: { executor: claude-code, timeout_s: ${timeoutS} }
+    with:
+      request: "{{prompt.prompt}}"
+edges:
+  - { from: start, to: prompt }
+  - { from: prompt, to: draw }
+`);
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-78-slowbin-'));
+  const bin = path.join(binDir, 'fake.js'); // no package.json: a loose .js is CommonJS
+  fs.writeFileSync(bin, String.raw`#!/usr/bin/env node
+if (process.argv[2] === '--version') { console.log('fake 1.0'); process.exit(0); }
+const fs = require('fs');
+let prompt = '';
+try { prompt = fs.readFileSync(0, 'utf8'); } catch { /* none */ }
+fs.writeFileSync('plan.md', '# plan\n' + prompt.slice(0, 40).replace(/\n/g, ' ') + '\n');
+// this program speaks claude's argv (the nodes' executor); its answer is slow
+setTimeout(() => { console.log(JSON.stringify({ type: 'result', result: 'thought about it' + String.fromCharCode(10) + JSON.stringify({ outputs: { prompt: 'a cat' } }) })); process.exit(0); }, 3000);
+`, { mode: 0o755 });
+  const fakeBin = path.join(root, 'fake-runtime-bin');
+  fs.mkdirSync(fakeBin);
+  for (const name of ['opencode', 'claude', 'codex']) fs.symlinkSync(bin, path.join(fakeBin, name));
+  return { PATH: `${fakeBin}${path.delimiter}/usr/local/bin:/usr/bin:/bin`, HOME: root, FORGE_ROOT: root, FORGE_ALLOW_RUN: '1', FORGE_CACHE_DIR: path.join(root, '.forge-cache') };
+}
+
+// #78 (a real 画图 flow): a draw node with its own limit was told "120" and killed at
+// 120 s — the book carried `timeout_s` twice, the second time as the rule's default.
+test('#78 a node\'s own runtime.timeout_s is its step\'s wall clock, not 120', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-78-slow-'));
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'roles', 'checks', 'prompts', 'fixtures', 'package.json']) {
+    fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
+  }
+  const env = timedProject(root, 1);
+  child.spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--run', 'slow1', '--flow', 'flows/slow.yaml'], { cwd: root, env, encoding: 'utf8', timeout: 60000 });
+  const evs = readEvents(path.join(root, '.forge', 'runs', 'slow1', 'events.jsonl')).events;
+  const pe = evs.find((e) => e.type === 'stage.end' && e.stage === 'prompt');
+  assert.equal(pe.payload.error.code, 'E_RUNTIME_TIMEOUT', JSON.stringify(pe.payload.error ?? pe.payload));
+  assert.equal(pe.payload.error.fix.timeout_s, 1, 'the step ran on the flow\'s own limit, not on 120');
+  assert.equal(pe.payload.error.fix.timeout_from, 'node.runtime.timeout_s');
 });
 
 // A project shaped like the butler's 「写提示词 → 画图 → 归档」 flow: the prompt node is
@@ -117,7 +185,7 @@ if (process.argv.includes('-p')) {
   fs.mkdirSync(fakeBin);
   for (const name of ['opencode', 'claude', 'codex']) fs.symlinkSync(bin, path.join(fakeBin, name));
   const line = (o) => Buffer.from(JSON.stringify({ outputs: o })).toString('base64');
-  const run = (id, lineB64) => spawnSync(process.execPath, [FORGE, 'run', '--run', id, '--flow', 'flows/draw.yaml', '--runtime', 'prompt', '--runtime-bin', bin, '--max-runtime-calls', '2'], {
+  const run = (id, lineB64) => child.spawnSync(process.execPath, [FORGE, 'run', '--run', id, '--flow', 'flows/draw.yaml', '--runtime', 'prompt', '--runtime-bin', bin, '--max-runtime-calls', '2'], {
     cwd: root,
     // a clean environment: this runner carries no model-provider variables for a real
     // CLI to pick up, and the fake is the only program those names find.

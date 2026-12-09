@@ -1593,14 +1593,17 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     // adapter reaches prompts/ through `task.prompt`, never through this path
     // (#26: rootDir is the node's own cwd when the adapter looks for files).
     project_dir: rootDir,
-    // #28: a node-level timeout overrides the run-level one for the real runtime too.
-    ...(Number.isInteger(node.runtime?.timeout_s) && node.runtime.timeout_s > 0 ? { timeout_s: node.runtime.timeout_s } : {}),
     // `--runtime design --runtime-bin <path>` names the binary to run for this
     // node whatever its executor is (tests and a deployment pin both use it). #72:
     // without one, the node's executor is resolved to its file HERE, on this machine's
     // PATH (a bare name when it is not there, which the adapter's probe reports).
     runtime_bin: runtime?.bin ?? executorBinOf(exec.executor) ?? exec.executor,
+    // #28: a node-level timeout overrides the run-level one for the real runtime too.
+    // #78: the value the ADAPTER runs with (its stage timer) and names in a timeout — it
+    // was written TWICE here, and the second time carried the rule's default `120`, so
+    // a draw node with its own 10-minute limit was told 120 and killed at 120 s.
     timeout_s: timeoutS,
+    timeout_from: Number.isInteger(node.runtime?.timeout_s) && node.runtime.timeout_s > 0 ? 'node.runtime.timeout_s' : 'platform default',
     prev_seq: prevSeqs,
   };
   // The prompt itself: one fixed prefix per executor, then this node's part. #72: the
@@ -1707,7 +1710,8 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
       const group = await awaitGroupGone(child.pid, PROC_GRACE);
       const procLeft = group.clean ? null : { pids: group.pids, waitedMs: group.waitedMs };
       if (timedOut) {
-        return finish({ submitError: structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise limits.timeout_s', stage, timeout_s: timeoutS } }), submit: null, procLeft });
+        // #78: the adapter's own backstop fired; say which limit this step ran on.
+        return finish({ submitError: structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise limits.timeout_s', stage, timeout_s: timeoutS, timeout_from: task.timeout_from ?? null } }), submit: null, procLeft });
       }
       if (signal) return finish({ submitError: unavailable(`adapter killed by ${signal}`), submit: null, procLeft });
       const start = stdout.indexOf('{');
