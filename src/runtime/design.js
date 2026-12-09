@@ -401,11 +401,14 @@ export function programName(binary) {
 
 // #72: the dialect (argv, event parsing AND the prompt's fixed prefix) for the program
 // that will run — the same answer src/run.js gives when it builds the prompt.
+// #78: one answer shared by the prompt's fixed prefix (src/runtime/prefix.js) and the
+// argv/event parsing here — the same file that runs must decide both (#72). It keeps
+// prefix.js's harness rule too: a `fake` executor speaks opencode's dialect.
 export function dialectOf({ binary = null, executor = 'opencode' } = {}) {
   const program = programName(binary);
   if (program === 'claude') return 'claude-code';
   if (program === 'codex') return 'codex';
-  return executor;
+  return executor === 'fake' ? 'opencode' : executor;
 }
 
 export function executorArgs(executor, task = {}) {

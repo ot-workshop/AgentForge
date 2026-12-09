@@ -17,8 +17,8 @@ export const EXECUTORS = ['opencode', 'claude-code', 'codex'];
 export const PREFIX_SLOTS = ['$STAGE', '$FLOW_NODES', '$TASK', '$NODE_DIR', '$RUN_ID', '$MEMORY', '$OUTPUT_SCHEMA', '$PERMISSIONS'];
 
 // #72 (员工一号's real run): the prompt's fixed prefix and the argv must come from the
-// SAME answer to "which program runs". That answer lives in `design.js` (where #78 gave
-// it the dialect's own rule too): a program's own name first — null for a script or
+// SAME answer to "which program runs". That answer lives in `design.js` (where #78 moved
+// the dialect's own rule too): a program's own name first — null for a script or
 // wrapper — then the configured executor (a harness's `fake` speaks opencode's dialect).
 export { dialectOf };
 
