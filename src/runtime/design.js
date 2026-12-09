@@ -245,6 +245,31 @@ export function productLine(reply) {
   return null;
 }
 
+// #81: a block's x-contract can ask that the page shows the picture ON ITS OWN ("the
+// page is ONE self-contained html file: the picture is inline in it …"). Which output
+// is the page is not in the contract (a block may declare others): the "one
+// self-contained html file" sentence names it in words.
+export function selfContainedOutput(contract) {
+  if (!Array.isArray(contract?.contract) || !contract.contract.some((l) => /self-contained html/i.test(l))) return null;
+  const typeOf = contract.outputs ?? {};
+  const named = Object.keys(typeOf).find((k) => /\bhtml\b/i.test(k));
+  if (named) return named;
+  return Object.keys(typeOf).find((k) => typeOf[k] === 'file') ?? null;
+}
+
+// #81: does this page show the drawing by itself? Inline `<svg>` with something in it,
+// or an inline `data:` image; a page that only names another file (an <img src=…>,
+// <link>, <script src>, css url()) has an empty frame when opened alone.
+export function selfContainedPage(dir, rel) {
+  const file = path.resolve(dir, String(rel));
+  if (!file.startsWith(path.resolve(dir) + path.sep)) return false;
+  let html = '';
+  try { html = fs.readFileSync(file, 'utf8'); } catch { return false; }
+  const svg = /<svg\b[^>]*>([\s\S]*?)<\/svg>/i.exec(html);
+  if (svg && /<(path|circle|ellipse|rect|line|polyline|polygon|text|use|image|g)\b/i.test(svg[1]) && /<\/svg>/i.test(html)) return true;
+  return /src\s*=\s*["']data:image\//i.test(html);
+}
+
 // Validate a Submit that came from a real runtime against the same rules the
 // fake runner's output meets. Returns a structured error or null.
 export function checkSubmit(submit, { stage, contract = null }) {
@@ -764,6 +789,13 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
           return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the LAST line of your answer must be one JSON line {"outputs": {...}} carrying this node\'s declared outputs${need}; a file that holds them does not count`, outputs: contract.schema, required: contract.required, detail }));
         }
         const problems = [...missingRequired(contract, extras.outputs), ...validate(contract.schema, extras.outputs, 'outputs')];
+        // #81: a page that must show its picture on its own (the block's x-contract asks
+        // for it) and only points at a file beside it is not a picture — refuse it here,
+        // not on the records page later (78-real-9 showed an empty frame)
+        const pageOut = selfContainedOutput(contract);
+        if (pageOut && !problems.length && typeof extras.outputs[pageOut] === 'string' && !selfContainedPage(runDir, extras.outputs[pageOut])) {
+          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the page you wrote shows no picture of its own: inline the drawing in it (an <svg> element, or an <img src="data:...">) — a page that points at another file beside it opens empty (the output is "${pageOut}")`, outputs: contract.schema, output: pageOut, page: extras.outputs[pageOut], detail }));
+        }
         if (problems.length) {
           return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the output line does not fit this node\'s schema — ${problemsText(problems)}`, problems, outputs: contract.schema, required: contract.required, detail }));
         }
