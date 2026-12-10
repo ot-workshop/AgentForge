@@ -152,6 +152,13 @@ test('#82 the two projects see their own runs and flows only, and the records pa
     const blocksProd = await req(port, 'GET', '/blocks' + q('正式'));
     assert.equal(blocksTest.status, 200);
     assert.equal(blocksProd.status, 200);
+    // #82 (员工一号's review): the canvas's reads name the project too — /blocks and
+    // /samples are read from the project this request asked for, not the server's root
+    const samplesTest = await req(port, 'GET', '/samples' + q('测试'));
+    const samplesProd = await req(port, 'GET', '/samples' + q('正式'));
+    const flowsOf = (r, key) => (r.body?.[key] ?? []).map((x) => x.file ?? x.name ?? x);
+    assert.ok(flowsOf(samplesTest, 'samples').some((f) => String(f).includes('zz-78-draw')), samplesTest.text.slice(0, 300));
+    assert.ok(!flowsOf(samplesProd, 'samples').some((f) => String(f).includes('zz-78-draw')), samplesProd.text.slice(0, 300));
   } finally {
     await close(server);
   }

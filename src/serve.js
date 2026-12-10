@@ -299,7 +299,9 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     }
     // Canvas prototype routes (M2-A). They are additive and last: /healthz,
     // /snapshot and /events above are evaluated exactly as before.
-    if (!canvasRoute(req, res, url, { rootDir, uiDir, strictStart: strict, allowRun })) sendJson(res, 404, { error: 'not found' });
+    // #82: the canvas reads the project this request names (/blocks, /samples, /validate),
+    // not the server's own root
+    if (!canvasRoute(req, res, url, { rootDir: activeProject.root, uiDir, strictStart: strict, allowRun })) sendJson(res, 404, { error: 'not found' });
   });
   // #39: a `schedule` trigger is served by the same process, on a one-minute tick
   // (the tick itself is injectable, so a test advances a clock instead of waiting).
