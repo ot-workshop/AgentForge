@@ -85,7 +85,13 @@ export function createPage(doc) {
       // a run without that value shows nothing extra.
       const res = run.resumedFrom;
       const resumed = res ? ` <span class="muted">（续跑自 ${esc(res.run_id)}@${esc(res.stage)}@${esc(res.iteration)}）</span>` : '';
+      // #82 (shangxinha: "看不到对应的流水线是哪一个"): the flow a run started from, as
+      // its file's own name; a run recorded without one says so instead of blank
+      const flowCell = run.flow
+        ? `<span title="${esc(run.flow_path ?? run.flow)}">${esc(run.flow)}</span>`
+        : '<span class="muted">（未记录）</span>';
       tr.innerHTML = `<td>${esc(run.run_started_at ?? '未知')}</td>` +
+        `<td>${flowCell}</td>` +
         `<td class="status-${esc(t.cls)}">${esc(t.label)}</td>` +
         `<td>${esc(t.code ?? run.code ?? '')}</td>` +
         `<td>${esc(run.cells)}</td>` +
@@ -687,7 +693,8 @@ export function createPage(doc) {
     const { status, body } = await getJson(`/records/run/${encodeURIComponent(runId)}`);
     $('detail-pane').hidden = false;
     $('list-pane').hidden = true;
-    $('detail-title').textContent = `运行 ${runId}`;
+    // #82: which flow the run started from, in the title (shangxinha could not tell)
+    $('detail-title').textContent = status === 200 && body.flow ? `运行 ${runId} · 流水线 ${body.flow}` : `运行 ${runId}`;
     if (status !== 200) {
       $('detail-state').textContent = `找不到这次运行（${(body.errors ?? [])[0]?.code ?? status}）`;
       renderCells([]);

@@ -328,10 +328,17 @@ export function recordList(rootDir, limit = RECORDS_LIMIT) {
     // The failure wording needs the loop's fields too (item 4): the loop id, how often
     // it ran and the bound it hit, straight from run.end.payload — nothing derived.
     const p = end?.payload ?? {};
+    // #82 (shangxinha: "看不到对应的流水线是哪一个"): the flow a run started from, as
+    // its file's own name (`flows/zz-78-draw.yaml` → `zz-78-draw`) — for the list and
+    // for the detail page's title. A run recorded without one stays null.
+    const flowPath = typeof startEv?.payload?.flow === 'string' && startEv.payload.flow ? startEv.payload.flow : null;
+    const flow = flowPath ? path.basename(flowPath.replace(/\\/g, '/')).replace(/\.ya?ml$/i, '') : null;
     return {
       run_id: r.run_id,
       run_started_at: startTs,
       status,
+      flow,
+      flow_path: flowPath,
       code: p.code ?? null,
       // Node lifecycle §2: a crash is a run-level word with its reason (the page
       // shows "崩溃：<reason>"); an abort names who stopped it.
@@ -463,7 +470,12 @@ function recordsRoute(req, res, url, { rootDir, uiDir }) {
       });
       return true;
     }
-    sendJson(res, 200, { version: deployVersion(rootDir), ...body });
+    // #82: the same flow name the list shows, read from this run's own run.start —
+    // one rule, so the list and the page never disagree about which flow a run is
+    const startEv = body.events.find((e) => e.type === 'run.start');
+    const flowPath = typeof startEv?.payload?.flow === 'string' && startEv.payload.flow ? startEv.payload.flow : null;
+    const flow = flowPath ? path.basename(flowPath.replace(/\\/g, '/')).replace(/\.ya?ml$/i, '') : null;
+    sendJson(res, 200, { version: deployVersion(rootDir), flow, flow_path: flowPath, ...body });
     return true;
   }
   return false;
