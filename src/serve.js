@@ -20,7 +20,8 @@ import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.
 import { startNodeOf } from './flow-start.js';
 import { loadNotesUncached } from './memory.js';
 import { resolveArtifact, previewKind } from './artifacts.js';
-import { buildBundle, runEvents, validRunId } from './bundle.js';
+import { buildBundle, runEvents } from './bundle.js';
+import { validRunId, RUN_ID_HINT } from './run-id.js';
 import { parseYaml } from './yamlish.js';
 import { validateFlow, validateP0, applyStrictStart, strictStartFrom } from './validate.js';
 
@@ -463,7 +464,7 @@ function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = n
     }
     const runId = url.searchParams.get('run') ?? '';
     if (!validRunId(runId)) {
-      sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'GET /records/artifact-bundle', ids: [`run:${runId}`], fix: { action: 'run is a run id (its directory name under .forge/runs/)' } })] });
+      sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'GET /records/artifact-bundle', ids: [`run:${runId}`], fix: { action: RUN_ID_HINT, got: String(runId) } })] });
       return true;
     }
     const runDir = path.join(rootDir, '.forge', 'runs', runId);
@@ -493,6 +494,12 @@ function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = n
       return true;
     }
     const id = decodeURIComponent(m[1]);
+    // #85: a directory left by an id that is not a run id (a Chinese name from before
+    // the rule) cannot be opened — say why, in the words the CLI uses, not a bare 404
+    if (!validRunId(id)) {
+      sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'GET /records/run/<id>', ids: [`run:${id}`], fix: { action: RUN_ID_HINT, got: String(id) } })] });
+      return true;
+    }
     const body = recordRun(rootDir, id);
     if (!body) {
       sendJson(res, 404, {

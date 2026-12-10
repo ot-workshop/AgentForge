@@ -26,6 +26,7 @@ import { memoryHit, hitSubmit, PLAN_OUTPUT, targetHosts } from './memory-hit.js'
 import { isStartNode, startNodeOf, flowConfigOf, startSummary } from './flow-start.js';
 import { acquireFlowLock } from './flow-locks.js';
 import { structuredOutputContract } from './runtime/design.js';
+import { validRunId, RUN_ID_RE, RUN_ID_HINT } from './run-id.js';
 import { validate as validateSchema, missingRequired, problemsText as schemaProblemsText } from './runtime/schema.js';
 import { reuseEnabled, fingerprint, chooseReuse, candidateOf, reusedPayload, reuseSummary } from './reuse.js';
 import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, readScriptOutputs, scriptSubmit } from './plain.js';
@@ -127,6 +128,17 @@ export function bindAgentWith(doc, stage, produced = new Map(), params = {}) {
 
 
 export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, agentBins = {}, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null, strictStart = undefined }) {
+  // #85: a run id names one directory under `.forge/runs` — checked here, before the
+  // run dir, the lock or any event, so an id the records page could not open (a
+  // Chinese one made `animal-html2-猫` and every product 400'd later) never runs.
+  if (runId !== undefined && runId !== null && !validRunId(runId)) {
+    return {
+      exitCode: 1,
+      runId: null,
+      beforeWrite: true,
+      error: structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--run', ids: [], fix: { action: RUN_ID_HINT, got: String(runId), pattern: String(RUN_ID_RE) } }),
+    };
+  }
   const flowPath = flowInput == null ? null : path.resolve(flowInput);
   const flowRecord = flowPath == null ? null : recordFlowPath(flowPath, rootDir);
   // M2-B: a real runtime never runs the default stages. Refused here, before the
@@ -1862,6 +1874,11 @@ const RERUN_REFUSED = (code, fix, extra = {}) => ({ ...structuredError({ code, s
 
 // The original run as a rerun sees it: projected events, its manifest, and its end.
 export function readOriginalRun(rootDir, runId) {
+  // #85: a run recorded before the id rule (e.g. `animal-html2-猫`) cannot be rerun —
+  // its directory is there, its name is not a run id. Say so, instead of an E_UNKNOWN_RUN
+  if (!validRunId(runId)) {
+    return { error: RERUN_REFUSED('E_INVALID_ARGS', { action: `this run id is not valid (${RUN_ID_HINT}); it was recorded before the rule — its products can be read from the directory, but it cannot be rerun`, run_id: String(runId) }) };
+  }
   const dir = path.join(rootDir, '.forge', 'runs', runId);
   const file = path.join(dir, 'events.jsonl');
   if (!fs.existsSync(file)) return { error: RERUN_REFUSED('E_UNKNOWN_RUN', { action: 'pass a run id listed by `forge snapshot`', run_id: runId }) };
@@ -2021,6 +2038,10 @@ function edgeTargetFromFlow(doc, stages, events, stage, iteration, status, submi
 // point, decides the flow-change question, then hands the walk to runLinear with the
 // resume state. Every refusal below happens before the new run directory exists.
 export async function runRerun({ rootDir, originalRunId, fromStage = null, flowPath = null, fake = null, runId = null, acceptFlowChange = false, stageTimeoutS }) {
+  // #85: the new run's id is a directory name like any other; checked before anything
+  if (runId !== null && runId !== undefined && !validRunId(runId)) {
+    return { exitCode: 1, beforeWrite: true, runId: null, error: structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: '--run', ids: [], fix: { action: RUN_ID_HINT, got: String(runId), pattern: String(RUN_ID_RE) } }) };
+  }
   const original = readOriginalRun(rootDir, originalRunId);
   // A rerun of a person-opened run stays person-opened: the goal and the
   // acceptance criteria carry over with their human actor (§6).
