@@ -96,8 +96,9 @@ test('#77 the blocks reach the canvas library and the butler material (both gene
   }
   // the block inventory in the butler's material names both, with their inputs/outputs
   const doc = fs.readFileSync(path.join(REPO, 'prompts', 'homer-context.md'), 'utf8');
-  assert.match(doc, /`block:image-prompt@1`（写绘画提示词） · agent illustrator@1 · 输入：request:text\(必填\)、style:text\(可省\) · 输出：prompt:text/);
-  assert.match(doc, /`block:image-draw@1`（按提示词画图） · agent illustrator@1 · 输入：prompt:text\(必填\) · 输出：page:file/);
+  // (#84 gave the blocks an example — `用于示例 animal-bike` — so the line carries it)
+  assert.match(doc, /`block:image-prompt@1`（写绘画提示词） · agent illustrator@1( · 用于示例 animal-bike)? · 输入：request:text\(必填\)、style:text\(可省\) · 输出：prompt:text/);
+  assert.match(doc, /`block:image-draw@1`（按提示词画图） · agent illustrator@1( · 用于示例 animal-bike)? · 输入：prompt:text\(必填\) · 输出：page:file/);
   // and `/blocks` serves them
   const server = createServer({ rootDir: REPO, scheduler: false });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
