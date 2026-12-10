@@ -769,7 +769,7 @@ test('#63 every judge shape the material teaches actually validates (len: {gte} 
 test('#63 the generation prompt says a tree/file/json input cannot take a string param (E_CONTRACT_MISMATCH)', async () => {
   const prompt = pipelinePrompt(REPO, { version: 'v', context: '', question: 'q' });
   assert.match(prompt, /Pick what feeds each key by the type/);
-  assert.match(prompt, /a `json`\/`tree`\/`file` input takes exactly that kind of\s+output from an earlier step/);
+  assert.match(prompt, /`json`\/`tree`\/`file` input takes exactly that kind of\s+output from an earlier step/);
   assert.match(prompt, /never a string param/);
   // the skeleton no longer shows a string param under every input (r2's failure)
   const skel = /```yaml\n([\s\S]*?)```/.exec(prompt)[1];
