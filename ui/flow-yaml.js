@@ -69,7 +69,7 @@ export function exportFlow(flow) {
   const out = [];
   for (const k of ORDER) if (flow[k] !== undefined && flow[k] !== null) out.push(`${k}: ${scalar(flow[k])}`);
   for (const k of Object.keys(flow.extra)) {
-    if (isBlockValue(flow.extra[k])) out.push(...blockField(k, flow.extra[k]));
+    if (isBlockValue(flow.extra[k]) || isListValue(flow.extra[k])) out.push(...blockField(k, flow.extra[k]));
     else out.push(`${keyLine(k, flow.extra[k])}`);
   }
   out.push('nodes:' + (flow.nodes.length ? '' : ' []'));
@@ -81,7 +81,7 @@ export function exportFlow(flow) {
     out.push(`  - ${first.length ? first.join('\n    ') : '{}'}`);
     if (isMapping(n.with) && Object.keys(n.with).length) out.push(...blockField('    with', n.with));
     for (const [k, v] of Object.entries(n.extra ?? {})) {
-      if (isBlockValue(v)) out.push(...blockField(`    ${k}`, v));
+      if (isBlockValue(v) || isListValue(v)) out.push(...blockField(`    ${k}`, v));
       else out.push(`    ${keyLine(k, v)}`);
     }
     // #42 ②: a node's position is the canvas's view, never the flow file's data.
@@ -123,6 +123,15 @@ function isMapping(v) {
 function isBlockValue(v) {
   // A mapping that opens with a list (`on:` style) keeps its first key inline.
   return isMapping(v);
+}
+
+// A list is written as block items, one per line (the console's parser reads a list
+// as its own block: an inline array becomes the string of itself). In `- key:` form the
+// first item rides on the dashes (`  - key:` then `    - item`). `nestedAsList` covers
+// a list right under a list item (`- {on: …}` is fine, but `- key:` + a plain list is
+// not), so those stay inline.
+function isListValue(v) {
+  return Array.isArray(v) && v.length > 0 && !v.every((x) => x === null || typeof x === 'object' && !Array.isArray(x));
 }
 
 function keyLine(k, v) {

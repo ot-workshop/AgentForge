@@ -1,0 +1,42 @@
+# #84 画动物骑脚踏车：按参数画一只动物（写提示词 → 画图 → 自检 → 归档）。
+#   forge run --flow examples/animal-bike/flows/animal-bike.yaml --param animal=狗
+# 画图 agent 是真实的 Claude Code；写文件的节点需要 runtime.full_permissions: true
+# （在这里的节点上开）。旧的 html 样例让人同时写死文件名和 plan.md，模型只写了
+# html、那一步就失败了；原来的 svg 样例只写设计计划、不产出图，却显示成功——两者
+# 都由这条替代。
+id: animal-bike
+version: 1
+entry: start
+nodes:
+  - id: start
+    type: start
+    params:
+      animal: { type: string, default: "猫" }
+      style: { type: string, default: "水彩" }
+  - id: prompt
+    uses: block:image-prompt@1
+    runtime: { timeout_s: 600 }
+    with:
+      request: "一只{{params.animal}}骑脚踏车，侧面，单张画面"
+      style: "{{params.style}}"
+  - id: draw
+    uses: block:image-draw@1
+    runtime: { timeout_s: 900, full_permissions: true }
+    with:
+      prompt: "{{prompt.prompt}}"
+  # the page must show its picture on its own (an inline SVG), not by pointing at a file
+  - id: check
+    type: script
+    run: node $PROJECT/examples/animal-bike/scripts/check-page.mjs
+    with:
+      page: "{{draw.page}}"
+    outputs:
+      check: { type: json }
+  - id: collect
+    type: archive
+    include: ["**/*.html"]
+edges:
+  - { from: start, to: prompt }
+  - { from: prompt, to: draw }
+  - { from: draw, to: check }
+  - { from: check, to: collect }
