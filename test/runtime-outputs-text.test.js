@@ -108,7 +108,9 @@ test('#78 a node\'s own runtime.timeout_s is its step\'s wall clock, not 120', (
   for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'roles', 'checks', 'prompts', 'fixtures', 'package.json']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
-  const env = timedProject(root, 1);
+  // #83: the sample agent is now a REAL-provider agent, so a node that names no runtime
+  // would be a real run — the harness (`FORGE_FAKE`) keeps it on the fake runner here
+  const env = { ...timedProject(root, 1), FORGE_FAKE: '1' };
   child.spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--run', 'slow1', '--flow', 'flows/slow.yaml'], { cwd: root, env, encoding: 'utf8', timeout: 60000 });
   const evs = readEvents(path.join(root, '.forge', 'runs', 'slow1', 'events.jsonl')).events;
   const pe = evs.find((e) => e.type === 'stage.end' && e.stage === 'prompt');
@@ -150,6 +152,7 @@ nodes:
       goal: { type: string, default: "一只戴草帽的橘猫" }
   - id: prompt
     uses: block:image-prompt@1
+    runtime: { executor: opencode }
     with:
       request: "{{params.goal}}"
   - id: draw
@@ -180,7 +183,9 @@ try { prompt = fs.readFileSync(0, 'utf8'); } catch { /* none */ }
 fs.writeFileSync('plan.md', '# plan\n' + prompt.slice(0, 80).replace(/\n/g, ' ') + '\n');
 // opencode's stream: one text event whose text holds the answer line
 // (a runtime's env is not its environment: the draw node's answer comes from argv)
-const isPromptNode = !process.argv.includes('-p');
+// (identify the node by the task's own working directory: with #83 both sample agents run
+// the same executor, so argv alone cannot tell the prompt node from the draw node)
+const isPromptNode = !/node[\\/]draw@/.test(process.cwd());
 const say = (text) => console.log(JSON.stringify({ type: 'text', part: { text } }));
 if (isPromptNode && process.env.FAKE_LINE) { say(Buffer.from(process.env.FAKE_LINE, 'base64').toString('utf8')); process.exit(0); }
 // the draw node got the prompt node's WHOLE text, not a template still naming it
@@ -188,7 +193,7 @@ if (/\{\{\s*prompt\.prompt\s*\}\}/.test(prompt)) { console.log(JSON.stringify({ 
 // the draw node gets its own program (claude-code) and its own block's contract
 // claude's non-interactive call is -p --output-format json: one JSON document back
 // (the environment it gets is cleaned: take the runtime's own name from argv, not env)
-if (process.argv.includes('-p')) {
+if (!isPromptNode) {
   fs.writeFileSync('page.html', '<html><body><svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg></body></html>');
   console.log(JSON.stringify({ type: 'result', result: 'drew page.html as inline SVG' + String.fromCharCode(10) + JSON.stringify({ outputs: { page: 'page.html' } }) }));
   process.exit(0);
@@ -202,8 +207,11 @@ if (process.argv.includes('-p')) {
   const run = (id, lineB64) => child.spawnSync(process.execPath, [FORGE, 'run', '--run', id, '--flow', 'flows/draw.yaml', '--runtime', 'prompt', '--runtime-bin', bin, '--max-runtime-calls', '2'], {
     cwd: root,
     // a clean environment: this runner carries no model-provider variables for a real
-    // CLI to pick up, and the fake is the only program those names find.
-    env: { PATH: `${fakeBin}${path.delimiter}/usr/local/bin:/usr/bin:/bin`, HOME: root, FORGE_ROOT: root, FORGE_ALLOW_RUN: '1', FORGE_CACHE_DIR: path.join(root, '.forge-cache'), FAKE_LINE: lineB64 ?? '' },
+    // CLI to pick up, and the fake is the only program those names find. The prompt node
+    // takes the test's fake through `--runtime-bin`; a further step that names no
+    // runtime (this flow has none) would be a REAL run now that the sample agent is a
+    // real-provider agent (#83) — the harness marker keeps it on the fake runner.
+    env: { PATH: `${fakeBin}${path.delimiter}/usr/local/bin:/usr/bin:/bin`, HOME: root, FORGE_ROOT: root, FORGE_ALLOW_RUN: '1', FORGE_FAKE: '1', FORGE_CACHE_DIR: path.join(root, '.forge-cache'), FAKE_LINE: lineB64 ?? '' },
     encoding: 'utf8',
     timeout: 60000,
   });

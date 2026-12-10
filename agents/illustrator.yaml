@@ -4,9 +4,11 @@ version: 1
 # writes the prompt, the draw block only draws from it.
 identity:
   role: 插画
-model: { provider: fake, model: fake }
+# #83 (shangxinha「肯定要真实 provider」): the drawing agent is a real-provider agent —
+# a real executor (#79 makes the node a real step without `--runtime`).
+model: { provider: claude-code, model: 'free-model[1m]' }
 runtime:
-  runner: opencode
+  runner: claude-code
 responsibility: illustrator
 tools:
   allow: [read_file, write_file]
