@@ -5,6 +5,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readProjects, pickProject as pickOneProject, readOnlyRefusal } from './projects.js';
 import { fileURLToPath } from 'node:url';
 import { readEvents } from './eventlog.js';
 import { snapshot, project } from './project.js';
@@ -177,12 +178,38 @@ export function startScheduler({ rootDir, now = () => Date.now(), startRun = run
   };
 }
 
+// #82: the routes that write something a person built — refused in a read-only project.
+// (Starting a run (`/run`) is not: the deployed project is for looking AND running.)
+const WRITE_ROUTES = new Set(['/save-flow', '/node-provider', '/schedule', '/homer/pipeline', '/homer/chat']);
+
 export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined, homer = undefined, env = process.env, detect = detectRuntimes }) {
   // #43 ②: strict-start is its own switch (independent of allowRun): a missing
   // start node is a block in `/validate`, `POST /run` and the schedule tick.
   const strict = strictStart === undefined ? strictStartFrom(false) : strictStart === true;
+  // #82 (shangxinha): a serve may know more than one project — the deployed one
+  // (read-only) and a working copy (editable). The table is explicit (projects.json;
+  // no file: just this root, writable, exactly as before). Every request names its
+  // project with `?project=<name>` (the first one when it does not), and every write
+  // (any write, a run start included) is refused in a read-only project here, once.
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    const { projects, error: tableError } = readProjects(rootDir);
+    if (tableError) return sendJson(res, 500, { errors: [tableError] });
+    if (url.pathname === '/projects') {
+      return sendJson(res, 200, { projects: projects.map((p) => ({ name: p.name, root: p.root, writable: p.writable, current: p === projects[0] })) });
+    }
+    const picked = pickOneProject(projects, url.searchParams.get("project"));
+    if (picked.error) return sendJson(res, 400, { errors: [picked.error] });
+    const activeProject = picked.project;
+    if (activeProject && !activeProject.writable && req.method !== 'GET' && req.method !== 'HEAD') {
+      // #82 (员工一号's ruling): a read-only project is for looking and downloading —
+      // every write is refused, starting a run included. Why not "run but no writes":
+      // this process has no sandbox that confines a node to `runs/`; a drawing node
+      // needs full permissions, so "run without them" is a run that always fails. The
+      // test project is where runs happen.
+      const what = url.pathname === '/run' ? 'running a flow' : `writing (${req.method} ${url.pathname})`;
+      return sendJson(res, 403, { errors: [readOnlyRefusal(activeProject, `${what} — a read-only project (「正式项目只读，请在测试项目里跑」) looks and downloads only; run it in the test project`)] });
+    }
     if (url.pathname === '/healthz') {
       const runs = loadAllRuns(rootDir).map((r) => r.id);
       return sendJson(res, 200, { ok: true, runs });
@@ -257,7 +284,8 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     }
     // Run records page (#流水线:#16): a read-only view over the same projection.
     // `/healthz`, `/snapshot` and `/events` above keep their exact behaviour.
-    if (recordsRoute(req, res, url, { rootDir, uiDir })) return;
+    // #82: the records routes read the project this request named, not the server's own
+    if (recordsRoute(req, res, url, { rootDir: activeProject.root, uiDir, table: projects, project: activeProject })) return;
     // The butler (#58, AG-1): answer questions about this checkout from what it
     // holds. Additive and read-only; nothing here writes a flow or starts a run.
     if (url.pathname.startsWith('/homer/')) return homerRoute(req, res, url, { rootDir, homer, env });
@@ -369,7 +397,7 @@ export function recordRun(rootDir, id) {
   return { run_id: id, cells: cell?.stages ?? [], events };
 }
 
-function recordsRoute(req, res, url, { rootDir, uiDir }) {
+function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = null }) {
   if (url.pathname === '/records' || RECORDS_UI[url.pathname]) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       methodNotAllowed(res, ['GET', 'HEAD']);
@@ -387,7 +415,7 @@ function recordsRoute(req, res, url, { rootDir, uiDir }) {
       methodNotAllowed(res, ['GET']);
       return true;
     }
-    sendJson(res, 200, { version: deployVersion(rootDir), ...recordList(rootDir) });
+    sendJson(res, 200, { version: deployVersion(rootDir), project: project ? { name: project.name, writable: project.writable } : null, projects: (table ?? [project]).filter(Boolean).map((p) => ({ name: p.name, writable: p.writable })), ...recordList(rootDir) });
     return true;
   }
   // #73: ONE file a run left behind, read-only — the records page opens a product with
@@ -475,7 +503,7 @@ function recordsRoute(req, res, url, { rootDir, uiDir }) {
     const startEv = body.events.find((e) => e.type === 'run.start');
     const flowPath = typeof startEv?.payload?.flow === 'string' && startEv.payload.flow ? startEv.payload.flow : null;
     const flow = flowPath ? path.basename(flowPath.replace(/\\/g, '/')).replace(/\.ya?ml$/i, '') : null;
-    sendJson(res, 200, { version: deployVersion(rootDir), flow, flow_path: flowPath, ...body });
+    sendJson(res, 200, { version: deployVersion(rootDir), project: project ? { name: project.name, writable: project.writable } : null, flow, flow_path: flowPath, ...body });
     return true;
   }
   return false;

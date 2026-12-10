@@ -10,6 +10,10 @@
   <strong>AgentForge 画布</strong>
   <span id="banner" class="banner" hidden></span>
   <span class="spacer"></span>
+  <!-- #82: which project the canvas edits; hidden when the server knows only one -->
+  <span id="project-row" hidden><label for="project-pick">项目</label>
+    <select id="project-pick" aria-label="项目"></select>
+    <span id="project-note" class="muted"></span></span>
   <input type="file" id="open-file" accept=".yaml,.yml" hidden>
   <button id="btn-open" type="button">打开 YAML</button>
   <select id="sample" aria-label="样例流程"></select>

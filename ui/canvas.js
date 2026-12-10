@@ -86,10 +86,37 @@ function banner(text) {
   b.textContent = text ?? '';
 }
 
+// #82 (shangxinha): the canvas looks at one project (?project=<name>); with more than
+// one it shows a switcher in the header and names the project on the requests that
+// read or write the project's files. One project (no table): nothing changes.
+const projectName = (() => { try { return new URLSearchParams(location.search).get('project'); } catch { return null; } })();
+const withProject = (url) => (projectName ? url + (url.includes('?') ? '&' : '?') + 'project=' + encodeURIComponent(projectName) : url);
+
+async function renderProjectPick() {
+  const row = document.getElementById('project-row');
+  const pick = document.getElementById('project-pick');
+  if (!row || !pick) return;
+  let body = null;
+  try { body = await (await fetch('/projects')).json(); } catch { return; }
+  const list = Array.isArray(body?.projects) ? body.projects : [];
+  if (list.length < 2) return;
+  const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const current = list.find((p) => p.name === projectName) ?? list[0];
+  pick.innerHTML = list.map((p) => '<option value="' + esc(p.name) + '"' + (p.name === current.name ? ' selected' : '') + '>' + esc(p.name) + (p.writable ? '' : '（只读）') + '</option>').join('');
+  row.hidden = false;
+  const note = document.getElementById('project-note');
+  if (note) note.textContent = current.writable ? '可编辑' : '只读：能看能下载，跑在测试项目里';
+  pick.addEventListener('change', () => {
+    const q = new URLSearchParams(location.search);
+    q.set('project', pick.value);
+    location.search = q.toString();
+  });
+}
+
 async function serverAvailable() {
   if (location.protocol === 'file:') return false;
   try {
-    const r = await fetch('/blocks', { headers: { Accept: 'application/json' } });
+    const r = await fetch(withProject('/blocks'), { headers: { Accept: 'application/json' } });
     return r.ok;
   } catch {
     return false;
@@ -100,7 +127,7 @@ async function serverAvailable() {
 async function loadBlocks() {
   let data = null;
   try {
-    const r = await fetch('/blocks');
+    const r = await fetch(withProject('/blocks'));
     if (r.ok) data = await r.json();
   } catch {
     data = null;
@@ -236,7 +263,7 @@ async function saveCanvasFlow(overwrite = false) {
   let r = null;
   let j = null;
   try {
-    r = await fetch('/save-flow', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flow: text, path: state.flowFile, overwrite }) });
+    r = await fetch(withProject('/save-flow'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flow: text, path: state.flowFile, overwrite }) });
     j = await r.json().catch(() => null);
   } catch {
     state.saving = false;
@@ -253,7 +280,7 @@ async function saveCanvasFlow(overwrite = false) {
     // 员工一号 review: the run uses the file, so read the list again — the saved
     // version is now what "选择样例…" offers and what a run will load
     try {
-      const samples = await fetch('/samples').then((x) => (x.ok ? x.json() : null));
+      const samples = await fetch(withProject('/samples')).then((x) => (x.ok ? x.json() : null));
       if (samples) refreshSamples(samples.samples ?? []);
     } catch { /* the file is saved; the sample list is a convenience */ }
   } else if (r.status === 409) {
@@ -408,7 +435,7 @@ async function liveTick() {
   const id = state.runId;
   if (!id) return;
   try {
-    const r = await fetch('/snapshot', { headers: { Accept: 'application/json' } });
+    const r = await fetch(withProject('/snapshot'), { headers: { Accept: 'application/json' } });
     if (r.ok) {
       const snap = await r.json();
       if (state.runId !== id) return;
@@ -416,7 +443,7 @@ async function liveTick() {
       const run = state.runs.find((x) => x.run_id === id);
       if (run) state.cells = run.stages ?? [];
     }
-    const ev = await fetch(`/events?run=${encodeURIComponent(id)}&since=${state.lastSeq}`, { headers: { Accept: 'text/event-stream' } });
+    const ev = await fetch(withProject(`/events?run=${encodeURIComponent(id)}&since=${state.lastSeq}`), { headers: { Accept: 'text/event-stream' } });
     if (ev.ok) {
       const text = await ev.text();
       const events = text.split('\n\n').filter(Boolean).map((f) => JSON.parse(f.replace(/^data: /, '')));
@@ -453,7 +480,7 @@ async function selectRun(id) {
     render();
     return;
   }
-  const r = await fetch('/snapshot', { headers: { Accept: 'application/json' } });
+  const r = await fetch(withProject('/snapshot'), { headers: { Accept: 'application/json' } });
   if (r.ok) {
     const snap = await r.json();
     state.runs = snap.runs ?? [];
@@ -465,7 +492,7 @@ async function selectRun(id) {
 
 async function loadRuns() {
   try {
-    const r = await fetch('/snapshot', { headers: { Accept: 'application/json' } });
+    const r = await fetch(withProject('/snapshot'), { headers: { Accept: 'application/json' } });
     if (!r.ok) return;
     const snap = await r.json();
     state.runs = snap.runs ?? [];
@@ -664,7 +691,7 @@ async function homerOpen() {
     el('homer-new')?.addEventListener?.('click', () => homerNewSession());
     el('homer-session')?.addEventListener?.('change', () => { state.homer.session = el('homer-session').value || null; homerLoad(); });
   }
-  const sessions = await fetch('/homer/chat').then((r) => (r.ok ? r.json() : { sessions: [] })).catch(() => ({ sessions: [] }));
+  const sessions = await fetch(withProject('/homer/chat')).then((r) => (r.ok ? r.json() : { sessions: [] })).catch(() => ({ sessions: [] }));
   const sel = el('homer-session');
   if (sel) {
     sel.replaceChildren();
@@ -678,14 +705,14 @@ async function homerOpen() {
 
 async function homerLoad() {
   const q = state.homer.session ? `?session=${encodeURIComponent(state.homer.session)}` : '';
-  const j = await fetch(`/homer/ask${q}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const j = await fetch(withProject(`/homer/ask${q}`)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (j?.session) state.homer.session = j.session;
   if (Array.isArray(j?.entries)) state.homer.entries = j.entries;
   renderHomer();
 }
 
 async function homerNewSession() {
-  const j = await fetch('/homer/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const j = await fetch(withProject('/homer/chat'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (j?.session) { state.homer.session = j.session; state.homer.entries = j.entries ?? []; }
   renderHomer();
 }
@@ -712,7 +739,7 @@ async function homerAsk() {
   const stopTick = setInterval(() => renderHomer(), 1000);
   let j = null;
   try {
-    const r = await fetch('/homer/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(run ? { run } : {}), ...(state.homer.session ? { session: state.homer.session } : {}) }) });
+    const r = await fetch(withProject('/homer/ask'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(run ? { run } : {}), ...(state.homer.session ? { session: state.homer.session } : {}) }) });
     j = await r.json().catch(() => null);
   } catch {
     j = null;
@@ -816,7 +843,7 @@ async function pipelineGenerate() {
   const viaChat = state.pipeline.feedChat === true;
   state.pipeline.feedChat = false;
   try {
-    r = await fetch('/homer/pipeline', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(viaChat ? { kind: 'question' } : {}), ...(state.homer.session ? { session: state.homer.session } : {}) }), signal: abort.signal });
+    r = await fetch(withProject('/homer/pipeline'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text, ...(viaChat ? { kind: 'question' } : {}), ...(state.homer.session ? { session: state.homer.session } : {}) }), signal: abort.signal });
     if (gaveUp()) return;
     const j = await r.json().catch(() => null);
     if (gaveUp()) return;
@@ -966,7 +993,7 @@ async function pipelineSave(overwrite) {
   let r = null;
   let j = null;
   try {
-    r = await fetch('/save-flow', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flow: text, path, overwrite: overwrite === true }) });
+    r = await fetch(withProject('/save-flow'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flow: text, path, overwrite: overwrite === true }) });
     j = await r.json().catch(() => null);
   } catch {
     st.saveMsg = { kind: 'error', text: '没有连接服务：保存需要 forge serve 在跑（直接打开的文件没有这条接口）。' };
@@ -979,7 +1006,7 @@ async function pipelineSave(overwrite) {
     const warn = j.runnable === false ? '（这台服务不启动运行：保存后再用 forge run 跑）' : '';
     st.saveMsg = { kind: 'saved', text: `已保存 ${j.saved}：校验通过。${warn}` };
     try {
-      const samples = await fetch('/samples').then((x) => (x.ok ? x.json() : null));
+      const samples = await fetch(withProject('/samples')).then((x) => (x.ok ? x.json() : null));
       if (samples) refreshSamples(samples.samples ?? []);
     } catch { /* the file is saved; the sample list is a convenience */ }
   } else if (r.status === 409) {
@@ -1002,7 +1029,7 @@ async function pipelineRun() {
   st.saveMsg = { kind: 'working', path: st.saved };
   renderPipeline();
   try {
-    const r = await fetch('/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flowPath: st.saved }) });
+    const r = await fetch(withProject('/run'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flowPath: st.saved }) });
     const j = await r.json().catch(() => null);
     if (r.ok && j?.run_id) {
       st.saveMsg = { kind: 'ran', text: `已开始运行 ${j.run_id}；可以在下方运行条里选它，或去 /records#${j.run_id} 看。`, run: j.run_id };
@@ -1278,7 +1305,7 @@ export const runtimeInfo = { loaded: false, error: null, executors: {}, pending:
 export function loadRuntimeInfo({ force = false } = {}) {
   if (runtimeInfo.loaded && !force) return Promise.resolve(runtimeInfo);
   if (runtimeInfo.pending && !force) return runtimeInfo.pending;
-  const p = fetch(`/runtime-info?flow=${encodeURIComponent(state.flowFile ?? '')}`)
+  const p = fetch(withProject(`/runtime-info?flow=${encodeURIComponent(state.flowFile ?? '')}`))
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
     .then((j) => {
       runtimeInfo.executors = j?.executors ?? {};
@@ -1373,7 +1400,7 @@ export function providerBlock(n) {
     go.addEventListener('click', async () => {
       go.disabled = true;
       try {
-        const r = await fetch('/node-provider', {
+        const r = await fetch(withProject('/node-provider'), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ node: n.id, flow: state.flowFile ?? '', executor: exSel.value, model: model.value.trim() || undefined, base_url: url.value.trim() || undefined, auth: auth.value, key: key.value }),
@@ -1404,7 +1431,7 @@ export function providerBlock(n) {
       change.addEventListener('click', () => { change.disabled = clear.disabled = true; save(st); });
       clear.addEventListener('click', () => {
         clear.disabled = change.disabled = true;
-        fetch(`/node-provider?node=${encodeURIComponent(n.id)}`, { method: 'DELETE' })
+        fetch(withProject(`/node-provider?node=${encodeURIComponent(n.id)}`), { method: 'DELETE' })
           .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
           .then((j) => renderStatus(j))
           .catch((e) => sayProvider(`清除失败：${e.message}`, true));
@@ -1418,7 +1445,7 @@ export function providerBlock(n) {
       save({});
     }
   };
-  fetch(`/node-provider?node=${encodeURIComponent(n.id)}`)
+  fetch(withProject(`/node-provider?node=${encodeURIComponent(n.id)}`))
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
     .then((st) => renderStatus(st))
     .catch((e) => { body.replaceChildren(elt('p', 'muted', `读不到 provider 状态（${e.message}）`)); });
@@ -1634,7 +1661,7 @@ function agentInfoBlock(n) {
   const body = elt('div', 'agent-info-body');
   body.append(elt('p', 'muted', '正在读这个节点的文件…'));
   sec.append(body);
-  fetch(`/agent-info?uses=${encodeURIComponent(n.uses)}&node=${encodeURIComponent(n.id)}&runtime=${encodeURIComponent(JSON.stringify(n.runtime ?? null))}`)
+  fetch(withProject(`/agent-info?uses=${encodeURIComponent(n.uses)}&node=${encodeURIComponent(n.id)}&runtime=${encodeURIComponent(JSON.stringify(n.runtime ?? null))}`))
     .then((r) => (r.ok ? r.json() : null))
     .then((info) => renderAgentInfo(body, info))
     .catch(() => { body.replaceChildren(elt('p', 'muted', '读不到 agent 信息（服务不在线？）')); });
@@ -1979,7 +2006,7 @@ el('btn-validate').addEventListener('click', async () => {
     say(`校验需要后端：本页是直接打开的文件，没有 /validate。\n\n两种办法：\n1) 在仓库根目录跑 node bin/forge.js serve，然后打开 http://127.0.0.1:8787/ui ；\n2) 把导出的 YAML 存成 ${path}，跑 node bin/forge.js validate ${path}\n\n当前导出内容：\n${text}`);
     return;
   }
-  const r = await fetch('/validate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flow: text, path }) });
+  const r = await fetch(withProject('/validate'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flow: text, path }) });
   const body = await r.json().catch(() => ({ errors: [{ code: `HTTP_${r.status}` }] }));
   if (!r.ok) {
     say(`校验请求失败（HTTP ${r.status}）：\n${JSON.stringify(body.errors ?? body, null, 2)}`, true);
@@ -2033,6 +2060,8 @@ function refreshRuns() {
 (async function boot() {
   const srv = await serverAvailable();
   banner(srv ? '' : '直接打开的本地页面：画布可用，导出用「导出 YAML」，校验请用 forge serve 或 CLI。');
+  // #82: with more than one project the header says which one this canvas edits
+  if (srv) await renderProjectPick();
   await loadBlocks();
   let samples = null;
   try {
@@ -2203,7 +2232,7 @@ async function runFlow() {
       }
     }
     const body = { flowPath: state.flowFile ?? 'flows/main.yaml', params: { ...(state.runValues ?? {}) } };
-    const r = await fetch('/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch(withProject('/run'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
       say(`运行被拒：${(j.errors ?? []).map((e) => `${e.code} ${e.fix?.action ?? ''}`).join('；') || r.status}`, true);

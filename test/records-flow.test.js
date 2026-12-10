@@ -69,7 +69,8 @@ test('#82 the routes carry the same flow: /records/runs rows and /records/run/<i
 
 test('#82 the page lists a 流水线 column and names the flow in the detail title', () => {
   const html = fs.readFileSync(new URL('../ui/records.html', import.meta.url), 'utf8');
-  assert.match(html, /<th>开始时间<\/th><th>流水线<\/th>/, 'the list header has the column');
+  // #82's project switcher adds a 项目 column BETWEEN them (hidden with one project)
+  assert.match(html, /<th>开始时间<\/th><th id="col-project" hidden>项目<\/th><th>流水线<\/th>/, 'the list header has the column');
   const js = fs.readFileSync(new URL('../ui/records.js', import.meta.url), 'utf8');
   assert.match(js, /run\.flow/, 'a row prints the flow');
   assert.match(js, /流水线 \$\{body\.flow\}/, 'the detail title names the flow');

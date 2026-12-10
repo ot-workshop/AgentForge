@@ -246,9 +246,14 @@ export function reusedLine(runEndEvent) {
 // A product path in an event is usually relative to the project
 // (`.forge/runs/<run>/node/<stage>@<n>/plan.md`); the artifact route takes either shape,
 // so the page sends it as recorded. The rest is pure so `node --test` can check it.
-export function artifactUrl(runId, p, { download = false } = {}) {
+// #82: with more than one project, every route that reads a run names the project
+// (`?project=<name>`); with one (or none named) the URL is exactly as before.
+export function projectQuery(project) {
+  return project && typeof project === 'string' ? `${project.includes('?') ? '&' : '?'}project=${encodeURIComponent(project)}` : '';
+}
+export function artifactUrl(runId, p, { download = false, project = null } = {}) {
   if (!runId || typeof p !== 'string' || !p) return null;
-  return `/records/artifact?run=${encodeURIComponent(runId)}&path=${encodeURIComponent(p)}${download ? '&download=1' : ''}`;
+  return `/records/artifact?run=${encodeURIComponent(runId)}&path=${encodeURIComponent(p)}${download ? '&download=1' : ''}${project ? `&project=${encodeURIComponent(project)}` : ''}`;
 }
 
 // #73: the run's registered products as one tar (only what the events register — an
