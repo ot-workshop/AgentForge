@@ -1,7 +1,4 @@
 {
-  "outputs": {
-    "page": { "type": "string", "minLength": 1 }
-  },
   "x-contract": [
     "the output page is ONE self-contained html file: the picture is inline in it (an <svg> element drawn there, or an <img src=\"data:...\">), never an <img src=\"other.svg\"> that points at another file beside it — the page is opened on its own",
     "page is a path relative to your working directory, e.g. page.html"
