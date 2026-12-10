@@ -25,12 +25,15 @@ function workspace({ provider = 'real', model = 'some-model', specRuntime = true
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
   const LF = String.fromCharCode(10);
+  // #83: the sample spec now names claude-code; this workspace rewrites it to opencode
+  // for the timeout-less fake below (and `specRuntime: false` removes it entirely)
   const RT = 'runtime:' + LF + '  runner: opencode' + LF;
+  const sampleRT = /runtime:\s*\n\s+runner:\s*\S+\n/;
   const block = fs.readFileSync(path.join(root, 'blocks', 'image-prompt', 'v1.yaml'), 'utf8');
   fs.writeFileSync(path.join(root, 'blocks', 'image-prompt', 'v1.yaml'), blockRuntime ? block + LF + RT : block);
   const spec = fs.readFileSync(path.join(root, 'agents', 'illustrator.yaml'), 'utf8')
     .replace(/model: \{[^}]*\}/, `model: { provider: ${provider}, model: ${model} }`)
-    .replace(RT, specRuntime ? RT : '');
+    .replace(sampleRT, specRuntime ? RT : LF);
   fs.writeFileSync(path.join(root, 'agents', 'illustrator.yaml'), spec);
   fs.writeFileSync(path.join(root, 'roles', 'illustrator.yaml'), fs.readFileSync(path.join(REPO, 'roles', 'illustrator.yaml'), 'utf8'));
   fs.writeFileSync(path.join(root, 'flows', 'one.yaml'), `id: one-79

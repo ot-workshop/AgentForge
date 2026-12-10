@@ -11,6 +11,8 @@ agent: illustrator@1
 inputs:
   prompt:
     type: text
+# #83: this node writes a file in an automatic run — give the node
+# `runtime: { full_permissions: true }` (the block never opens it for a person).
 outputs:
   page:
     type: file
