@@ -270,6 +270,39 @@ export function selfContainedPage(dir, rel) {
   return /src\s*=\s*["']data:image\//i.test(html);
 }
 
+// #88: the file products a step declared (`file` outputs in its contract) and whether
+// the reply handed each one over as a real file in the node's own directory. `ok` means
+// "every declared file output is there" — the step's product exists even without a
+// plan.md. `why` is the refusal when a declared file output was handed over but is not
+// usable (missing, empty, a directory, a symlink out, an absolute path).
+export function fileOutputProblem(task, contract, reply) {
+  const files = Object.entries(contract?.outputs ?? {}).filter(([, t]) => t === 'file').map(([k]) => k);
+  if (!files.length) return { ok: false, hasFile: false };
+  const extras = productLine(reply) ?? {};
+  const outs = extras.outputs && typeof extras.outputs === 'object' ? extras.outputs : {};
+  const want = files.filter((k) => contract.required.includes(k));
+  const handed = want.filter((k) => Object.hasOwn(outs, k));
+  if (handed.length !== want.length) return { ok: false, hasFile: true, why: `the answer line must carry this node's file outputs (${want.join(', ')}); it carries ${handed.length ? handed.join(', ') : 'none'}` };
+  // the node's working directory is the run dir the program ran in (its `plan.md` is
+  // written there too); `task.node_dir` is where it is on disk
+  const dir = path.resolve(task?.run_dir ?? task?.node_dir ?? process.cwd());
+  const good = [];
+  for (const k of want) {
+    const rel = String(outs[k] ?? '');
+    if (!rel || path.isAbsolute(rel)) return { ok: false, hasFile: true, why: `the file output ${k} must be a path relative to the node's directory, not ${JSON.stringify(rel)}` };
+    const file = path.resolve(dir, rel);
+    if (!file.startsWith(dir + path.sep)) return { ok: false, hasFile: true, why: `the file output ${k} (${rel}) points outside the node's directory` };
+    let real;
+    try { real = fs.realpathSync(file); } catch { return { ok: false, hasFile: true, why: `the file output ${k} (${rel}) was not written` }; }
+    if (!real.startsWith(fs.realpathSync(dir) + path.sep)) return { ok: false, hasFile: true, why: `the file output ${k} (${rel}) resolves outside the node's directory` };
+    const st = fs.statSync(real);
+    if (!st.isFile()) return { ok: false, hasFile: true, why: `the file output ${k} (${rel}) is not a regular file` };
+    if (st.size === 0) return { ok: false, hasFile: true, why: `the file output ${k} (${rel}) is empty` };
+    good.push(rel);
+  }
+  return { ok: true, hasFile: true, files: good };
+}
+
 // Validate a Submit that came from a real runtime against the same rules the
 // fake runner's output meets. Returns a structured error or null.
 export function checkSubmit(submit, { stage, contract = null }) {
@@ -726,6 +759,14 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       const abs = path.join(runDir, 'plan.md');
       const planPath = planPathOf(task, abs);
       const planText = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+      // #88 (员工一号's live run of #87): a step that declares a `file` output has its
+      // product on disk — a drawing node wrote page.html and said {"outputs":{"page":
+      // "page.html"}} but skipped plan.md, and a rerun passed. plan.md is NOT required
+      // for such a step when every declared file output is a non-zero regular file
+      // inside the node's own directory; nothing else is relaxed (a missing or empty
+      // key, a missing file, an escaping path all still fail, naming it).
+      const contract0 = structuredOutputContract(task);
+      const fileOutput = fileOutputProblem(task, contract0, reply);
       if (timedOut && !planText.trim()) {
         return reject(fail('E_RUNTIME_TIMEOUT', {
           action: 'none: rerun to retry',
@@ -737,9 +778,14 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
           finished_at: endsAt,
         }));
       }
-      if (!planText.trim()) {
+      if (!planText.trim() && !fileOutput.ok) {
         // #72 (员工一号): a non-interactive CLI can answer "I could not write it" and
         // still exit 0 — say so, and say what the step needs, in the error itself.
+        // #88: a step whose declared file product IS on disk passes instead — and when
+        // it says a file output but the file is not a usable product, that is the error.
+        if (fileOutput.hasFile && fileOutput.why) {
+          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: fileOutput.why, artifact: planPath, exit: code, events: parsed.events, bad_lines: parsed.bad, outputs: contract0.schema, detail }));
+        }
         const refused = refusalIn(tail(reply || '', 300)) || refusalIn(tail(detail, 300));
         return reject(fail('E_RUNTIME_NO_ARTIFACT', {
           action: refused
@@ -802,6 +848,18 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       }
       // #48: the program that ran (`claude`, from its basename), not a fixed label;
       // `version` stays whatever that program printed, whole.
+      if (!planText.trim() && fileOutput.ok) {
+        // the product is the declared file, not plan.md: the submit's evidence says both
+        const submit = buildSubmit({ reply, planPath, planText: '', runtime: { name: programName(binary) ?? executor, version, program: binary, ...(task.full_permissions === true && dialect === 'claude-code' ? { permissions: 'full' } : {}), ...(parsed.usage ? { usage: parsed.usage } : {}) }, startedAt, extras });
+        submit.status = 'ok';
+        submit.artifacts = fileOutput.files.map((f) => ({ path: f, kind: 'file' }));
+        submit.evidence = [
+          { check: 'page-written', cmd: `test -s ${fileOutput.files[0]}`, exit: 0, log: `plan.md was not written; the product is ${fileOutput.files.join(', ')}` },
+          { check: 'plan-written', cmd: `test -s ${planPath}`, exit: 1 },
+        ];
+        resolve(submit);
+        return;
+      }
       const submit = buildSubmit({ reply, planPath, planText, runtime: { name: programName(binary) ?? executor, version, program: binary, ...(task.full_permissions === true && dialect === 'claude-code' ? { permissions: 'full' } : {}), ...(parsed.usage ? { usage: parsed.usage } : {}) }, startedAt, extras });
       resolve(submit);
     });
