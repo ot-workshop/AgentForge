@@ -1616,6 +1616,9 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
       .replace(/\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}/g, (m, k) => (flowParams && Object.hasOwn(flowParams, k) ? String(flowParams[k]) : m)),
     doc,
     node_dir: nodeDir,
+    // #88: the directory the adapter's program runs in (it is `runDir` there) — a
+    // declared file output is looked up relative to it
+    run_dir: nodeDir,
     executor: exec.executor,
     model: exec.model,
     // #51: only an explicit `runtime.full_permissions: true` on this node, and only
