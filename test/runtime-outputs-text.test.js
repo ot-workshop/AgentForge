@@ -189,7 +189,7 @@ if (/\{\{\s*prompt\.prompt\s*\}\}/.test(prompt)) { console.log(JSON.stringify({ 
 // claude's non-interactive call is -p --output-format json: one JSON document back
 // (the environment it gets is cleaned: take the runtime's own name from argv, not env)
 if (process.argv.includes('-p')) {
-  fs.writeFileSync('page.html', '<html><body><svg></svg></body></html>');
+  fs.writeFileSync('page.html', '<html><body><svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg></body></html>');
   console.log(JSON.stringify({ type: 'result', result: 'drew page.html as inline SVG' + String.fromCharCode(10) + JSON.stringify({ outputs: { page: 'page.html' } }) }));
   process.exit(0);
 }

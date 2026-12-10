@@ -11,6 +11,8 @@ import { parseYaml } from '../src/yamlish.js';
 import { validateFlow } from '../src/validate.js';
 import { scanBlocks } from '../src/canvas-api.js';
 import { createServer } from '../src/serve.js';
+import { readEvents } from '../src/eventlog.js';
+import { structuredOutputContract, selfContainedOutput } from '../src/runtime/design.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const FORGE = path.join(REPO, 'bin', 'forge.js');
@@ -112,4 +114,63 @@ test('#77 the blocks reach the canvas library and the butler material (both gene
   } finally {
     server.close();
   }
+});
+
+// #81 (shangxinha: 「不是真实图片，画出 svg 的 html 也做不到吗？」; 员工一号's check of
+// 78-real-9): the drawn page must show the picture when the HTML file opens ALONE —
+// 78-real-9's page.html pointed at `cat-moon.svg` beside it, so the records page showed
+// an empty frame. The block asks for one self-contained file, and the node refuses to
+// hand on a page whose picture is not in it (test/fixtures/draw-page-exec.cjs plays the
+// drawing node: inline vs. a file beside it).
+const DRAW_ONLY = `id: draw-only
+version: 1
+entry: start
+nodes:
+  - id: start
+    type: start
+  - id: draw
+    uses: block:image-draw@1
+    runtime: { executor: opencode }
+    with:
+      prompt: "a black cat in a top hat on a crescent moon"
+edges:
+  - { from: start, to: draw }
+`;
+
+test('#81 the drawing block asks for one self-contained page (no external file to open beside it)', () => {
+  const block = fs.readFileSync(path.join(REPO, 'blocks', 'image-draw', 'v1.yaml'), 'utf8');
+  assert.match(block, /self-contained|single[ -]file|inline/i, 'the block says the page is one file');
+  const schema = JSON.parse(fs.readFileSync(path.join(REPO, 'blocks', 'image-draw', 'schema.json'), 'utf8'));
+  assert.ok(Array.isArray(schema['x-contract']) && schema['x-contract'].some((l) => /self-contained html/i.test(l) && /<svg|data:/i.test(l)), JSON.stringify(schema));
+  const contract = structuredOutputContract({ stage: 'draw', project_dir: REPO, doc: { nodes: [{ id: 'draw', uses: 'block:image-draw@1' }] } });
+  assert.ok(contract.contract.some((l) => /self-contained html/i.test(l)), 'the model reads the rule in its answer contract');
+  assert.equal(selfContainedOutput(contract), 'page', 'the output the rule is about is found from the block');
+});
+
+test('#81 a page that only points at a file beside it fails, naming the output; an inlined one passes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-81-'));
+  for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'roles', 'checks', 'prompts', 'fixtures', 'package.json']) {
+    fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
+  }
+  fs.writeFileSync(path.join(root, 'flows', 'draw-only.yaml'), DRAW_ONLY);
+  const exec = path.join(REPO, 'test', 'fixtures', 'draw-page-exec.cjs');
+  const run = (id, mode) => spawnSync(process.execPath, [FORGE, 'run', '--run', id, '--flow', 'flows/draw-only.yaml', '--runtime', 'draw', '--runtime-bin', exec, '--max-runtime-calls', '1'], {
+    cwd: root,
+    env: { ...process.env, FORGE_ROOT: root, DRAW_MODE: mode },
+    encoding: 'utf8',
+    timeout: 60000,
+  });
+  const end = (id) => readEvents(path.join(root, '.forge', 'runs', id, 'events.jsonl')).events.find((e) => e.type === 'stage.end' && e.stage === 'draw');
+  const bad = run('ext', 'external');
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  const de = end('ext');
+  assert.equal(de.payload.status, 'failed');
+  assert.equal(de.payload.error?.code, 'E_RUNTIME_NO_ARTIFACT');
+  assert.equal(de.payload.error.fix.output, 'page');
+  assert.match(de.payload.error.fix.action, /opens empty|inline/);
+  const good = run('inl', 'inline');
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  const ge = end('inl');
+  assert.equal(ge.payload.status, 'ok', JSON.stringify(ge.payload.error ?? null));
+  assert.deepEqual(ge.payload.submit.outputs.page, 'page.html');
 });
