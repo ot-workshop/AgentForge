@@ -89,6 +89,9 @@
  - 4. script 节点也响应中止：type: script / type: judge 的节点现在与 agent 节点一样轮询中止请求：人中止后，脚本的整个进程组
 
 ## 示例（examples/ 下的现成流水线）
+### examples/animal-bike
+- 用途：按参数画一只动物：写提示词 → 画图 → 自检 → 归档；跑法 forge run --flow examples/animal-bike/flows/animal-bike.yaml --param animal=狗。
+- 文件：examples/animal-bike/flows/animal-bike.yaml
 ### examples/daily-news
 - 用途：一个只用普通节点（type: script / type: judge）搭起来的网站：抓取 → 去重 → 判断 → 摘要 → 发布页。不调模型，构建过程离线；feed 只从本机文件或 127.0.0.1 取（测试里的假 HTTP 服务就是 127.0.0.1）。
 - 文件：examples/daily-news/flows/daily.yaml
@@ -100,6 +103,12 @@
 - 文件：examples/web-digest/flows/web-digest.yaml
 
 ## 示例的每一步（产出与去向；从示例的 flow 读出）
+
+### examples/animal-bike（examples/animal-bike/flows/animal-bike.yaml）
+- prompt（block:image-prompt@1）：必填输入 request；产出 prompt:text → 给 draw.prompt
+- draw（block:image-draw@1）：必填输入 prompt；产出 page:file → 给 check.page
+- check（script）：产出 check:json → 最后一步，没人再读它的产出
+- collect（archive）：产出 （无） → 最后一步，没人再读它的产出
 
 ### examples/daily-news（examples/daily-news/flows/daily.yaml）
 - fetch（script）：产出 items:json、fetched_at:json → 给 dedup.items
@@ -132,8 +141,8 @@
 - `block:checker-missing@1`（缺检查（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
 - `block:design@1`（需求拆解） · agent architect@1 · 输入：request:text(必填) · 输出：plan:tree
 - `block:digest@1`（写摘要） · agent news-editor@1 · 用于示例 web-digest · 输入：request:text(必填) · 输出：digest:json
-- `block:image-draw@1`（按提示词画图） · agent illustrator@1 · 输入：prompt:text(必填) · 输出：page:file
-- `block:image-prompt@1`（写绘画提示词） · agent illustrator@1 · 输入：request:text(必填)、style:text(可省) · 输出：prompt:text
+- `block:image-draw@1`（按提示词画图） · agent illustrator@1 · 用于示例 animal-bike · 输入：prompt:text(必填) · 输出：page:file
+- `block:image-prompt@1`（写绘画提示词） · agent illustrator@1 · 用于示例 animal-bike · 输入：request:text(必填)、style:text(可省) · 输出：prompt:text
 - `block:needs-network@1`（需联网（样例）） · agent reviewer@1 · 输入：（无，可多带一个键） · 输出：out:file
 - `block:ops@1`（运维收尾） · agent reviewer@1 · 输入：report:file(可省) · 输出：merged:file
 - `block:subflow@1`（子流程） · agent architect@1 · 输入：（无，可多带一个键） · 输出：out:tree
