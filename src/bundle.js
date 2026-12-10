@@ -9,7 +9,6 @@ import { createHash } from 'node:crypto';
 import { structuredError } from './errors.js';
 
 export const BUNDLE_MAX_BYTES = 50 * 1024 * 1024;
-const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 // Every product the run's own events declare, once each, in event order:
 //   [{ path, from, from_run?, archive? }]
@@ -146,6 +145,5 @@ export function runEvents(runDir) {
   try { return fs.readFileSync(path.join(runDir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
 }
 
-export function validRunId(id) {
-  return RUN_ID.test(String(id ?? ''));
-}
+// #85: the one rule lives in run-id.js; the server's routes used to share it here
+export { validRunId } from './run-id.js';

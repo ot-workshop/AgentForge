@@ -8,9 +8,10 @@
 // path checked twice, so `..`, an absolute path or a symlink cannot leave the run directory.
 import fs from 'node:fs';
 import path from 'node:path';
+import { validRunId, RUN_ID_HINT } from './run-id.js';
 
 export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
-const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
 
 // What a run keeps for itself, relative to its own directory: a product is never one of
 // these (员工一号's #73 review). Matched by the first path segment or the file's name.
@@ -55,7 +56,7 @@ export function isBookkeeping(rel) {
 // Resolve the request to a file to read, or say why not:
 //   { file, rel, size, type } | { status, code, action }
 export function resolveArtifact(rootDir, runId, requested) {
-  if (!RUN_ID.test(String(runId ?? ''))) return { status: 400, code: 'E_INVALID_ARGS', action: 'run is a run id (its directory name under .forge/runs/)' };
+  if (!validRunId(runId)) return { status: 400, code: 'E_INVALID_ARGS', action: RUN_ID_HINT };
   if (typeof requested !== 'string' || !requested.trim() || requested.includes('\0') || /[\r\n]/.test(requested)) return { status: 400, code: 'E_INVALID_ARGS', action: 'path names a file inside this run (relative to the run directory, or to the project)' };
   if (path.isAbsolute(requested)) return { status: 400, code: 'E_INVALID_ARGS', action: 'path must be relative (to the run directory or to the project), never absolute' };
   const runDir = path.join(rootDir, '.forge', 'runs', runId);
