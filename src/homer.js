@@ -295,7 +295,18 @@ export function homerContextDoc(rootDir) {
   // #63 (员工一号): the blocks a flow can use, with the keys each one declares, and the
   // judge's literal shapes — both generated from the same sources the validator reads
   const inv = blockInventory(rootDir);
-  if (inv.length) parts.push('', `## 块（agent 节点的 uses 只能从这里选；共 ${inv.length} 个）`, ...inv);
+  // #86: the page is generated from blocks/ — a block added since the last generation
+  // (the drawing blocks, a new one) is named here even when the checked-in file is
+  // older, so this document never names a block list that lacks one the server offers
+  const known = new Set(inv.map((l) => /^- `(block:[^`]+)`/.exec(l)?.[1]).filter(Boolean));
+  let added = [];
+  try { added = (scanBlocks(rootDir)?.blocks ?? []).filter((b) => !known.has(b.ref)); } catch { added = []; }
+  const rows = [...inv, ...added.map((b) => {
+    const ins = Object.entries(b.inputs ?? {}).map(([k, v]) => `${k}${v?.type ? `:${v.type}` : ''}${v?.required === false ? '(可省)' : '(必填)'}`);
+    const outs = Object.entries(b.outputs ?? {}).map(([k, v]) => `${k}${v?.type ? `:${v.type}` : ''}`);
+    return `- \`${b.ref}\`${b.title ? `（${b.title}）` : ''}${b.agent ? ` · agent ${b.agent}` : ''} · 输入：${ins.length ? ins.join('、') : '（无，可多带一个键）'} · 输出：${outs.length ? outs.join('、') : '（无）'}`;
+  })];
+  if (rows.length) parts.push('', `## 块（agent 节点的 uses 只能从这里选；共 ${rows.length} 个）`, ...rows);
   if (JUDGE_SHAPES.length) parts.push('', '## 检查节点（type: judge）的写法', ...JUDGE_SHAPES);
   // #58 (员工一号 db74fac5): the pages a reader is looking at, in their own words —
   // what it is, how to use it, where the result shows. Hand-written on purpose: a

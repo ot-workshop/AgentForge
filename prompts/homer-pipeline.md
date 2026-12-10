@@ -26,12 +26,18 @@ Rules that do not change:
      list is generated from this checkout's `blocks/`; a made-up ref is `E_UNKNOWN_REF`).
      It may carry `runtime: { timeout_s: 300 }` (a model call) and
      `with: { <input>: <how> }`. **Every input the list marks (必填) must be a key in
-     `with:`** — the validator refuses a missing one with `E_UNBOUND_INPUT`; one extra
-     key the block does not declare is allowed. **Pick what feeds each key by the type
-     the list gives it**: a `text` input takes `{{params.<a string param>}}` or a `text`
-     output of an earlier node; a `json`/`tree`/`file` input takes exactly that kind of
-     output from an earlier step — never a string param (`{{params.goal}}` feeding a
-     `tree` input is `E_CONTRACT_MISMATCH`);
+     `with:`, spelled EXACTLY as the list spells it** — the validator refuses a missing
+     one with `E_UNBOUND_INPUT`; a key the block does not declare is refused as one
+     (writing `prompt:` to a block whose input is `request:`, or the reverse, is that).
+     **Pick what feeds each key by the type the list gives it**: a `text` input takes
+     `{{params.<a string param>}}` or a `text` output of an earlier node; a
+     `json`/`tree`/`file` input takes exactly that kind of output from an earlier step — never a string param (`{{params.goal}}`
+     feeding a `tree` input is `E_CONTRACT_MISMATCH`);
+   - **a step that writes a file gets `runtime: { full_permissions: true }`** on its
+     node: a block whose output is a `file` (drawing a picture, writing a page) or a
+     script that writes into the working directory. Without it the program cannot
+     write and the step fails with `E_RUNTIME_NO_ARTIFACT`. Say it on the node, not in
+     the block: `runtime: { timeout_s: 900, full_permissions: true }`;
    - a script step is a node with `type: script` and `run:` — a command that exists on
      this machine (the "示例" files under `examples/` are real ones), never a program you
      make up; `with:` gives it its inputs;
