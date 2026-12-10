@@ -16,10 +16,13 @@ export function createPage(doc) {
   const $ = (id) => doc.getElementById(id);
   const elt = (tag, cls, text) => { const e = doc.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = String(text); return e; };
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  // #82: which project this page is looking at (?project=<name>; none = the first)
+  const project = (() => { try { return new URLSearchParams(location.search).get('project'); } catch { return null; } })();
+  const withProject = (url) => (project ? url + (url.includes('?') ? '&' : '?') + 'project=' + encodeURIComponent(project) : url);
   const state = { version: null, runId: null, events: new Map(), source: null, lastSeq: 0 };
 
   async function getJson(url) {
-    const r = await fetch(url, { headers: { accept: 'application/json' } });
+    const r = await fetch(withProject(url), { headers: { accept: 'application/json' } });
     const body = await r.json().catch(() => ({}));
     return { status: r.status, body };
   }
@@ -74,6 +77,25 @@ export function createPage(doc) {
     const { body } = await getJson('/records/runs');
     state.version = body.version ?? null;
     $('version').textContent = body.version ?? '未知';
+    // #82: with more than one project the page says which one it shows (a 项目 column
+    // and the switcher); with one, nothing new is drawn — today's page, unchanged
+    const projects = Array.isArray(body.projects) && body.projects.length > 1 ? body.projects : [];
+    const current = body.project?.name ?? null;
+    const pick = $('project-pick');
+    if (pick && projects.length) {
+      pick.innerHTML = projects.map((p) => `<option value="${esc(p.name)}"${p.name === current ? ' selected' : ''}>${esc(p.name)}${p.writable ? '' : '（只读）'}</option>`).join('');
+      $('project-row').hidden = false;
+      if (pick._bound !== true && typeof pick.addEventListener === 'function') {
+        pick.addEventListener('change', () => {
+          const q = new URLSearchParams(location.search);
+          q.set('project', pick.value);
+          location.search = q.toString();
+        });
+        pick._bound = true;
+      }
+      if ($('col-project')) $('col-project').hidden = false;
+      if ($('project-note')) $('project-note').textContent = current ? `当前：${current}${body.project?.writable ? '' : '（只读：能看能下载，跑在测试项目里）'}` : '';
+    }
     const rows = body.runs ?? [];
     const tbody = $('runs').querySelector('tbody');
     tbody.innerHTML = '';
@@ -90,7 +112,9 @@ export function createPage(doc) {
       const flowCell = run.flow
         ? `<span title="${esc(run.flow_path ?? run.flow)}">${esc(run.flow)}</span>`
         : '<span class="muted">（未记录）</span>';
+      const projectCell = projects.length ? `<td>${esc(current ?? '')}</td>` : '';
       tr.innerHTML = `<td>${esc(run.run_started_at ?? '未知')}</td>` +
+        `${projectCell}` +
         `<td>${flowCell}</td>` +
         `<td class="status-${esc(t.cls)}">${esc(t.label)}</td>` +
         `<td>${esc(t.code ?? run.code ?? '')}</td>` +
@@ -433,7 +457,7 @@ export function createPage(doc) {
     const a = $('bundle-link');
     if (!a) return;
     const has = hasRegisteredProducts(events);
-    a.href = has ? (bundleUrl(state.runId) ?? '#') : '#';
+    a.href = has ? withProject(bundleUrl(state.runId) ?? '#') : '#';
     a.download = has ? `run-${state.runId}.tar` : '';
     if (a.classList) { if (has) a.classList.remove('disabled'); else a.classList.add('disabled'); }
     a.setAttribute('aria-disabled', has ? 'false' : 'true');
@@ -544,11 +568,11 @@ export function createPage(doc) {
     const dl = $('artifact-download');
     if (!drawer || !body) return null;
     const runId = state.runId;
-    const url = artifactUrl(runId, p);
+    const url = artifactUrl(runId, p, { project });
     drawer.hidden = false;
     if (nameEl) nameEl.textContent = p;
     body.replaceChildren();
-    if (dl) { dl.href = artifactUrl(runId, p, { download: true }); dl.download = p.split('/').pop() ?? 'download'; }
+    if (dl) { dl.href = artifactUrl(runId, p, { download: true, project }); dl.download = p.split('/').pop() ?? 'download'; }
     const kind = artifactPreview(p);
     if (note) { note.hidden = kind !== 'html'; note.textContent = 'HTML 预览在沙箱中，脚本不会访问本页面数据。'; }
     if (typeof fetch !== 'function') return url;
@@ -577,7 +601,7 @@ export function createPage(doc) {
       const frame = doc.createElement('iframe');
       frame.className = 'artifact-frame';
       frame.setAttribute('sandbox', 'allow-scripts');
-      frame.src = r.url ?? artifactUrl(state.runId, p);
+      frame.src = r.url ?? artifactUrl(state.runId, p, { project });
       body.replaceChildren(frame);
       return;
     }
@@ -666,7 +690,7 @@ export function createPage(doc) {
     stopLive();
     // One long stream on top of the ticks: where the server keeps it open it adds
     // events immediately; where it closes, the ticks above carry on.
-    const src = new EventSource(`/events?run=${encodeURIComponent(runId)}&since=${state.lastSeq}`);
+    const src = new EventSource(withProject(`/events?run=${encodeURIComponent(runId)}&since=${state.lastSeq}`));
     state.source = src;
     src.onmessage = (m) => {
       let ev;

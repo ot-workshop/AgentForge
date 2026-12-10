@@ -8,13 +8,17 @@
 <body>
 <header>
   <h1>运行记录</h1>
+  <!-- #82: which project this page looks at; hidden when the server knows only one -->
+  <p id="project-row" hidden><label for="project-pick">项目</label>
+    <select id="project-pick" aria-label="项目"></select>
+    <span id="project-note" class="muted"></span></p>
   <p class="version">部署版本（服务端）：<span id="version">…</span></p>
   <p class="hint">数字与 <code>/snapshot</code>、事件文件一致；每个步骤的点号指向事件 <code>seq</code>，悬停可看原文。</p>
 </header>
 <main>
   <section id="list-pane">
     <table id="runs">
-      <thead><tr><th>开始时间</th><th>流水线</th><th>状态</th><th>错误码</th><th>步骤</th><th>run</th></tr></thead>
+      <thead><tr><th>开始时间</th><th id="col-project" hidden>项目</th><th>流水线</th><th>状态</th><th>错误码</th><th>步骤</th><th>run</th></tr></thead>
       <tbody></tbody>
     </table>
     <p id="list-empty" hidden>还没有运行记录。</p>

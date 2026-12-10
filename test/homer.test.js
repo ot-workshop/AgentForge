@@ -339,7 +339,9 @@ test('#58 the canvas page has the pipeline box: question, status, errors, YAML, 
   const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
   assert.match(js, /生成中… 已用/, 'the button shows the seconds used');
   assert.match(js, /说得更短、更具体一些/, 'a refusal carries the suggestion the server asks for');
-  assert.match(js, /fetch\('\/homer\/pipeline'/, 'it calls the route this module owns');
+  // #82: the request names the project, so the fetch goes through the page's
+  // `withProject('/homer/pipeline')` (one project: the URL is unchanged)
+  assert.match(js, /withProject\('\/homer\/pipeline'/, 'it calls the route this module owns');
   assert.equal(/flows\/.*writeFile|\/api\/save/.test(js), false, 'the page never writes a flow file');
 });
 
@@ -534,8 +536,8 @@ test('#60 /save-flow needs the two fields; the page shows save, overwrite and ru
   const html = fs.readFileSync(path.join(REPO, 'ui', 'index.html'), 'utf8');
   for (const id of ['pipeline-save', 'pipeline-path', 'pipeline-apply', 'pipeline-overwrite', 'pipeline-run', 'pipeline-save-status']) assert.ok(html.includes(`id="${id}"`), id);
   const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
-  assert.match(js, /fetch\('\/save-flow'/, 'the page calls the save route');
-  assert.match(js, /fetch\('\/run'/, 'and runs the saved file through the existing run route');
+  assert.match(js, /withProject\('\/save-flow'/, 'the page calls the save route');
+  assert.match(js, /withProject\('\/run'/, 'and runs the saved file through the existing run route');
   assert.match(js, /409|exists/, 'an existing name needs the overwrite button');
 });
 
@@ -872,10 +874,10 @@ test('#65 the canvas has a save that goes through /save-flow (validated, no sile
   const html = fs.readFileSync(path.join(REPO, 'ui', 'index.html'), 'utf8');
   for (const id of ['btn-save', 'save-state', 'save-status']) assert.ok(html.includes(`id="${id}"`), `ui/index.html has #${id}`);
   const js = fs.readFileSync(path.join(REPO, 'ui', 'canvas.js'), 'utf8');
-  assert.match(js, /fetch\('\/save-flow'/, 'the canvas save calls the validated route');
+  assert.match(js, /withProject\('\/save-flow'/, 'the canvas save calls the validated route');
   // 员工一号 review: a saved file is what the run loads, so the samples are read again
-  const at = js.indexOf("fetch('/save-flow'");
-  assert.ok(js.indexOf("fetch('/samples')", at) > at, 'after a save the sample list is read again');
+  const at = js.indexOf("withProject('/save-flow'");
+  assert.ok(js.indexOf("withProject('/samples')", at) > at, 'after a save the sample list is read again');
   assert.match(js, /覆盖/, 'an existing name asks before replacing');
   assert.match(js, /有未保存的修改/, 'the unsaved mark is shown');
   // the panel's write-back: a catalog `checkbox` used to fall into a text input
