@@ -86,6 +86,13 @@ test('#84 the animal sample validates, asks for a prompt (not a plan) and a self
   assert.equal(ids, 'start,prompt,draw,check,collect', 'write → draw → check → register');
   const draw = doc.nodes.find((n) => n.id === 'draw');
   assert.equal(draw.runtime?.full_permissions, true, 'writing the page needs full permissions, on the node');
+  // #87: the prompt node writes plan.md too — a non-interactive model refuses that
+  // without the same explicit grant on its own node
+  const prompt0 = doc.nodes.find((n) => n.id === 'prompt');
+  assert.equal(prompt0.runtime?.full_permissions, true, 'writing plan.md needs full permissions, on the prompt node too');
+  // #87: the request is the animal VALUE, not a picture description — a description
+  // was drawn into the page as text (员工一号's live run)
+  assert.equal(prompt0.with.request, '{{params.animal}}');
   assert.deepEqual(Object.keys(draw.with), ['prompt'], 'its input is the block\'s (prompt), not a hard-coded file name');
   assert.ok(!/\bcat-bike\.html\b/.test(fs.readFileSync(FLOW_ABS, 'utf8')), 'no hard-coded animal file name');
   // the prompt block gets the animal through `request` (the block's input name)
