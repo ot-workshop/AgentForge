@@ -5,7 +5,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readProjects, pickProject as pickOneProject, readOnlyRefusal } from './projects.js';
+import { readProjects, pickProject as pickOneProject, projectRefusal, projectSwitches, PROJECTS_FILE } from './projects.js';
 import { fileURLToPath } from 'node:url';
 import { readEvents } from './eventlog.js';
 import { snapshot, project } from './project.js';
@@ -91,6 +91,68 @@ function agentBinsFromEnv(env = process.env) {
     if (stage && bin && path.isAbsolute(bin)) out[stage] = bin;
   }
   return out;
+}
+
+// #93: the canvas may change a project's 跑/改 switches (never its name or root), but
+// only on a server started with `PROJECTS_EDIT=1`: an unsigned page that can widen its
+// own permissions is no permission at all.
+function projectsEditable(env = process.env) {
+  return env.PROJECTS_EDIT === '1';
+}
+
+// The table with the page's switches beside each project.
+function projectsView(projects, current = null) {
+  return projects.map((p) => ({ name: p.name, root: p.root, run: p.run, write: p.write, switches: projectSwitches(p).text, current: current ? p.name === current.name : p === projects[0] }));
+}
+
+// #93: `PUT /projects` changes a project's 跑/改 switches — never its name or root,
+// never an unknown field. Only on a server started with `PROJECTS_EDIT=1`, only for a
+// server that HAS a table (a default project has no file to change), and written back
+// to `<root>/projects.json` in the two-switch form. The change is live at once (each
+// request reads the table).
+function putProjects(req, res, { rootDir, projects, env }) {
+  const refuse = (status, code, action, extra = {}) => sendJson(res, status, { errors: [structuredError({ code, severity: 'block', locatable: false, path: 'PUT /projects', ids: [], fix: { action, ...extra } })] });
+  if (!projectsEditable(env)) return refuse(403, 'E_PROJECTS_READ_ONLY', 'this server does not let the page change project permissions (start it with PROJECTS_EDIT=1)');
+  if (projects.length === 1 && projects[0].self) return refuse(400, 'E_PROJECTS_FILE', 'this server has no projects.json (a single project); a change goes in the deployment file');
+  if (!fs.existsSync(path.join(rootDir, PROJECTS_FILE))) return refuse(400, 'E_PROJECTS_FILE', 'this server has no projects.json; a change goes in the deployment\'s file');
+  return readBody(req, 64 * 1024).then((body) => {
+    let input;
+    try { input = JSON.parse(body); } catch { input = null; }
+    if (!input || typeof input !== 'object' || !Array.isArray(input.projects)) return refuse(400, 'E_INVALID_ARGS', 'send {"projects": [{"name", "run", "write"}]}');
+    const byName = new Map(projects.map((p) => [p.name, p]));
+    const next = [];
+    const seen = new Set();
+    for (const [i, p] of input.projects.entries()) {
+      if (!p || typeof p !== 'object') return refuse(400, 'E_INVALID_ARGS', `projects[${i}] is {name, run, write}`);
+      const extra = Object.keys(p).filter((k) => !['name', 'run', 'write'].includes(k));
+      if (extra.length) return refuse(400, 'E_INVALID_ARGS', `projects[${i}] may change only run and write (not ${extra.join(', ')})`, { fields: extra });
+      if (typeof p.name !== 'string' || !byName.has(p.name)) return refuse(400, 'E_INVALID_ARGS', `projects[${i}].name is one of ${[...byName.keys()].join(', ')} (name and root are not changed here)`, { available: [...byName.keys()] });
+      if (seen.has(p.name)) return refuse(400, 'E_INVALID_ARGS', `projects[${i}].name "${p.name}" is listed twice`);
+      if (typeof p.run !== 'boolean' || typeof p.write !== 'boolean') return refuse(400, 'E_INVALID_ARGS', `projects[${i}].run and .write are true or false`);
+      seen.add(p.name);
+      next.push({ name: p.name, run: p.run, write: p.write });
+    }
+    if (seen.size !== byName.size) return refuse(400, 'E_INVALID_ARGS', `every project of the table is listed (${[...byName.keys()].join(', ')})`, { missing: [...byName.keys()].filter((n) => !seen.has(n)) });
+    // write back in the long form (run + write), keeping each project's root as it was
+    const file = path.join(rootDir, PROJECTS_FILE);
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return refuse(500, 'E_PROJECTS_FILE', 'the project table cannot be read; fix it by hand'); }
+    if (!doc || !Array.isArray(doc.projects)) return refuse(500, 'E_PROJECTS_FILE', 'the project table is malformed; fix it by hand');
+    const changed = doc.projects.map((p) => {
+      const n = next.find((x) => x.name === p.name);
+      return n ? { ...p, run: n.run, write: n.write, ...(Object.hasOwn(p, 'writable') ? { writable: n.run && n.write } : {}) } : p;
+    });
+    try {
+      const tmp = `${file}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, JSON.stringify({ ...doc, projects: changed }, null, 2) + '\n');
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      return refuse(500, 'E_PROJECTS_FILE', 'the project table could not be written', { detail: String(e?.message ?? e).slice(0, 200) });
+    }
+    const after = readProjects(rootDir);
+    if (after.error) return sendJson(res, 500, { errors: [after.error] });
+    return sendJson(res, 200, { editable: true, projects: projectsView(after.projects) });
+  }).catch((e) => refuse(400, 'E_INVALID_ARGS', 'the request body could not be read', { detail: String(e?.message ?? e).slice(0, 200) }));
 }
 
 function realRunsAllowed(env = process.env) {
@@ -220,19 +282,22 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     const { projects, error: tableError } = readProjects(rootDir);
     if (tableError) return sendJson(res, 500, { errors: [tableError] });
     if (url.pathname === '/projects') {
-      return sendJson(res, 200, { projects: projects.map((p) => ({ name: p.name, root: p.root, writable: p.writable, current: p === projects[0] })) });
+      if (req.method === 'GET' || req.method === 'HEAD') return sendJson(res, 200, { editable: projectsEditable(env), projects: projectsView(projects) });
+      if (req.method === 'PUT' || req.method === 'POST') return putProjects(req, res, { rootDir, projects, env });
+      return methodNotAllowed(res, ['GET', 'HEAD', 'PUT']);
     }
     const picked = pickOneProject(projects, url.searchParams.get("project"));
     if (picked.error) return sendJson(res, 400, { errors: [picked.error] });
     const activeProject = picked.project;
-    if (activeProject && !activeProject.writable && req.method !== 'GET' && req.method !== 'HEAD') {
-      // #82 (员工一号's ruling): a read-only project is for looking and downloading —
-      // every write is refused, starting a run included. Why not "run but no writes":
-      // this process has no sandbox that confines a node to `runs/`; a drawing node
-      // needs full permissions, so "run without them" is a run that always fails. The
-      // test project is where runs happen.
-      const what = url.pathname === '/run' ? 'running a flow' : `writing (${req.method} ${url.pathname})`;
-      return sendJson(res, 403, { errors: [readOnlyRefusal(activeProject, `${what} — a read-only project (「正式项目只读，请在测试项目里跑」) looks and downloads only; run it in the test project`)] });
+    // #93: the two switches decided separately — 跑 for `/run`, 改 for every other
+    // write. Looking and downloading are always allowed.
+    if (activeProject && req.method !== 'GET' && req.method !== 'HEAD') {
+      if (url.pathname === '/run' && !activeProject.run) {
+        return sendJson(res, 403, { errors: [projectRefusal(activeProject, 'run', `running a flow in 「${activeProject.name}」`)] });
+      }
+      if (url.pathname !== '/run' && url.pathname !== '/projects' && !activeProject.write) {
+        return sendJson(res, 403, { errors: [projectRefusal(activeProject, 'write', `writing (${req.method} ${url.pathname}) in 「${activeProject.name}」`)] });
+      }
     }
     if (url.pathname === '/healthz') {
       const runs = loadAllRuns(rootDir).map((r) => r.id);
@@ -441,7 +506,7 @@ function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = n
       methodNotAllowed(res, ['GET']);
       return true;
     }
-    sendJson(res, 200, { version: deployVersion(rootDir), project: project ? { name: project.name, writable: project.writable } : null, projects: (table ?? [project]).filter(Boolean).map((p) => ({ name: p.name, writable: p.writable })), ...recordList(rootDir) });
+    sendJson(res, 200, { version: deployVersion(rootDir), project: project ? { name: project.name, run: project.run, write: project.write } : null, projects: (table ?? [project]).filter(Boolean).map((p) => ({ name: p.name, run: p.run, write: p.write })), ...recordList(rootDir) });
     return true;
   }
   // #73: ONE file a run left behind, read-only — the records page opens a product with
@@ -535,7 +600,7 @@ function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = n
     const startEv = body.events.find((e) => e.type === 'run.start');
     const flowPath = typeof startEv?.payload?.flow === 'string' && startEv.payload.flow ? startEv.payload.flow : null;
     const flow = flowPath ? path.basename(flowPath.replace(/\\/g, '/')).replace(/\.ya?ml$/i, '') : null;
-    sendJson(res, 200, { version: deployVersion(rootDir), project: project ? { name: project.name, writable: project.writable } : null, flow, flow_path: flowPath, ...body });
+    sendJson(res, 200, { version: deployVersion(rootDir), project: project ? { name: project.name, run: project.run, write: project.write } : null, flow, flow_path: flowPath, ...body });
     return true;
   }
   return false;

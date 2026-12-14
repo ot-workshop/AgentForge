@@ -36,7 +36,9 @@ test('#82 no projects.json: one project, this root, writable — today\'s behavi
   assert.equal(error, undefined);
   assert.equal(projects.length, 1);
   assert.equal(projects[0].root, fs.realpathSync(prod));
-  assert.equal(projects[0].writable, true);
+  // #93: the single switch became two — run and write (an old table's `writable` means both)
+  assert.equal(projects[0].run, true);
+  assert.equal(projects[0].write, true);
   assert.equal(pickProject(projects, null).project, projects[0]);
   assert.equal(pickProject(projects, '').project, projects[0]);
 });
@@ -47,7 +49,7 @@ test('#82 a table names the projects, resolves each root, and a broken table is 
   write({ projects: [{ name: '正式', root: '.', writable: false }, { name: '测试', root: testDir, writable: true }] });
   const ok = readProjects(prod);
   assert.equal(ok.error, undefined);
-  assert.deepEqual(ok.projects.map((p) => [p.name, p.root, p.writable]), [['正式', fs.realpathSync(prod), false], ['测试', fs.realpathSync(testDir), true]]);
+  assert.deepEqual(ok.projects.map((p) => [p.name, p.root, p.run, p.write]), [['正式', fs.realpathSync(prod), false, false], ['测试', fs.realpathSync(testDir), true, true]]);
   assert.equal(pickProject(ok.projects, '测试').project.root, fs.realpathSync(testDir));
   const unknown = pickProject(ok.projects, 'nope');
   assert.equal(unknown.error.code, 'E_UNKNOWN_PROJECT');
@@ -78,7 +80,8 @@ test('#82 /projects lists the table; a read-only project refuses a flow save (40
   try {
     const list = await req(port, 'GET', '/projects');
     assert.equal(list.status, 200);
-    assert.deepEqual(list.body.projects.map((p) => [p.name, p.writable]), [['正式', false], ['测试', true]]);
+    // #93: three switches in words — 看 is always on
+    assert.deepEqual(list.body.projects.map((p) => [p.name, p.run, p.write]), [['正式', false, false], ['测试', true, true]]);
 
     const yaml = 'id: t\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n';
     const refused = await req(port, 'POST', '/save-flow?project=' + encodeURIComponent('正式'), { flow: 'flows/t.yaml', yaml });
@@ -164,7 +167,9 @@ test('#82 the two projects see their own runs and flows only, and the records pa
   }
 });
 
-test('#82 a read-only project refuses a run (403, "run it in the test project"); a writable one reaches the run path', async () => {
+// #93: a project with 跑 ✗ refuses a run (the message names 跑 and where to change it);
+// a project with 跑 ✓ is not stopped by that rule
+test('#82 a project that may not run refuses a run (403, naming 跑); one that may reaches the run path', async () => {
   const { prod, testDir } = dirs();
   projectTree(prod, 'main');
   projectTree(testDir, 'zz-78-draw');
@@ -175,8 +180,9 @@ test('#82 a read-only project refuses a run (403, "run it in the test project");
     const q = (name) => '?project=' + encodeURIComponent(name);
     const refused = await req(port, 'POST', '/run' + q('正式'), { flowPath: 'flows/main.yaml', params: {} });
     assert.equal(refused.status, 403, refused.text);
-    assert.equal(refused.body.errors[0].code, 'E_PROJECT_READ_ONLY');
-    assert.match(refused.body.errors[0].fix.action, /测试项目/);
+    assert.equal(refused.body.errors[0].code, 'E_PROJECT_RUN_DISABLED');
+    assert.match(refused.body.errors[0].fix.action, /跑 ✗/);
+    assert.match(refused.body.errors[0].fix.action, /项目权限/);
     assert.equal(fs.existsSync(path.join(prod, '.forge', 'runs', 'main-run')), true);
     const before = fs.readdirSync(path.join(prod, '.forge', 'runs'));
     assert.deepEqual(before, ['main-run'], 'the refused run wrote nothing into the read-only project');
@@ -238,6 +244,99 @@ test('#82 the canvas names the project on its requests and offers the switcher o
   for (const path of ['/homer/chat', '/homer/ask', '/homer/pipeline', '/runtime-info', '/node-provider', '/agent-info']) {
     assert.match(canvas, new RegExp(`withProject\\(['\`]${path.replace(/\//g, '\\/')}`), path);
   }
-  assert.equal((canvas.match(/fetch\('\/projects'\)/g) ?? []).length, 1, 'the project list itself is not scoped');
+  // #93: the list (and its edit) are the whole server's, not one project's
+  assert.equal((canvas.match(/fetch\('\/projects'\)/g) ?? []).length, 2, 'the list and its PUT are not scoped');
+  assert.match(canvas, /fetch\('\/projects', \{ method: 'PUT'/, 'the permissions panel saves through PUT /projects');
   assert.match(canvas, /list\.length < 2/, 'the switcher stays hidden with one project');
+});
+
+// #93 (shangxinha: 「我根本看不到权限差异的配置」): two switches per project — 跑 and 改 —
+// read from the table (the old `writable` still means both), shown in the canvas, and
+// changed there only on a server that says so (`PROJECTS_EDIT=1`).
+test('#93 the table: run/write are read separately; an old `writable` still means both', () => {
+  const { prod, testDir } = dirs();
+  const write = (doc) => fs.writeFileSync(path.join(prod, PROJECTS_FILE), JSON.stringify(doc));
+  write({ projects: [{ name: '正式', root: '.', run: true, write: false }, { name: '测试', root: testDir, run: true, write: true }] });
+  let r = readProjects(prod);
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.projects.map((p) => [p.name, p.run, p.write]), [['正式', true, false], ['测试', true, true]]);
+  write({ projects: [{ name: '正式', root: '.', writable: false }] });
+  r = readProjects(prod);
+  assert.deepEqual(r.projects.map((p) => [p.name, p.run, p.write]), [['正式', false, false]]);
+  write({ projects: [{ name: '正式', root: '.', run: true }] });
+  assert.equal(readProjects(prod).error?.code, 'E_PROJECTS_FILE', 'a half-switched table is refused');
+});
+
+test('#93 跑 ✓ 改 ✗: /run is allowed, /save-flow is 403; the refusals name the switch', async () => {
+  const { prod, testDir } = dirs();
+  projectTree(prod, 'main');
+  fs.writeFileSync(path.join(prod, 'flows', 'save.yaml'), 'id: s\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n');
+  fs.writeFileSync(path.join(prod, PROJECTS_FILE), JSON.stringify({ projects: [{ name: '正式', root: '.', run: true, write: false }, { name: '测试', root: testDir, run: true, write: true }] }));
+  const server = createServer({ rootDir: prod, scheduler: false, allowRun: true });
+  const port = await listen(server);
+  try {
+    const q = (n) => '?project=' + encodeURIComponent(n);
+    const yaml = 'id: t\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n';
+    const save = await req(port, 'POST', '/save-flow' + q('正式'), { flow: yaml, path: 'flows/new.yaml' });
+    assert.equal(save.status, 403, save.text);
+    assert.equal(save.body.errors[0].code, 'E_PROJECT_READ_ONLY');
+    assert.match(save.body.errors[0].fix.action, /改 ✗/);
+    assert.deepEqual(save.body.errors[0].fix.switches, { view: true, run: true, write: false });
+    const run = await req(port, 'POST', '/run' + q('正式'), { flowPath: 'flows/main.yaml', params: {} });
+    assert.notEqual(run.status, 403, `跑 ✓: ${run.text}`);
+  } finally { await close(server); }
+});
+
+test('#93 PUT /projects: changes run/write only, writes the table back, and is refused without PROJECTS_EDIT=1', async () => {
+  const { prod, testDir } = dirs();
+  const table = { projects: [{ name: '正式', root: '.', writable: false }, { name: '测试', root: testDir, writable: true }] };
+  fs.writeFileSync(path.join(prod, PROJECTS_FILE), JSON.stringify(table));
+  // without the switch: 403, nothing written
+  const locked = createServer({ rootDir: prod, scheduler: false, env: {} });
+  let port = await listen(locked);
+  try {
+    const r = await req(port, 'PUT', '/projects', { projects: [{ name: '正式', run: true, write: false }] });
+    assert.equal(r.status, 403);
+    assert.equal(r.body.errors[0].code, 'E_PROJECTS_READ_ONLY');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(prod, PROJECTS_FILE), 'utf8')), table, 'the file is untouched');
+    const list = await req(port, 'GET', '/projects');
+    assert.equal(list.body.editable, false);
+  } finally { await close(locked); }
+  // with it: the switches change, the name/root/unknown fields do not
+  const server = createServer({ rootDir: prod, scheduler: false, env: { PROJECTS_EDIT: '1' } });
+  port = await listen(server);
+  try {
+    const list = await req(port, 'GET', '/projects');
+    assert.equal(list.body.editable, true);
+    assert.deepEqual(list.body.projects.map((p) => [p.name, p.run, p.write, p.switches]), [['正式', false, false, '看 ✓ 跑 ✗ 改 ✗'], ['测试', true, true, '看 ✓ 跑 ✓ 改 ✓']]);
+    for (const bad of [
+      [{ name: '正式', run: true, write: false, root: '/tmp' }],
+      [{ name: '正式', run: true }],
+      [{ name: '正式', run: 'yes', write: false }],
+      [{ name: '别的', run: true, write: false }],
+    ]) {
+      const r = await req(port, 'PUT', '/projects', { projects: bad });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await req(port, 'PUT', '/projects', { projects: [{ name: '正式', run: true, write: false }] })).status, 400, 'every project must be listed');
+    const ok = await req(port, 'PUT', '/projects', { projects: [{ name: '正式', run: true, write: false }, { name: '测试', run: true, write: true }] });
+    assert.equal(ok.status, 200, ok.text);
+    assert.deepEqual(ok.body.projects.map((p) => [p.name, p.run, p.write]), [['正式', true, false], ['测试', true, true]]);
+    const onDisk = JSON.parse(fs.readFileSync(path.join(prod, PROJECTS_FILE), 'utf8'));
+    assert.deepEqual(onDisk.projects.map((p) => [p.name, p.run, p.write]), [['正式', true, false], ['测试', true, true]]);
+    // live at once: the new switch decides the next request
+    const save = await req(port, 'POST', '/save-flow' + encodeURIComponent('?project=正式'), { flow: 'id: t\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n', path: 'flows/x.yaml' });
+    assert.equal(save.status, 403, 'write is still off');
+  } finally { await close(server); }
+});
+
+test('#93 the canvas shows the switches and has a 项目权限 panel that saves through PUT /projects', () => {
+  const html = fs.readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="project-perms-box"/);
+  const js = fs.readFileSync(new URL('../ui/canvas.js', import.meta.url), 'utf8');
+  assert.match(js, /看 ✓ 跑 \$\{p\.run \? '✓' : '✗'\} 改 \$\{p\.write \? '✓' : '✗'\}/, 'each project says its switches');
+  assert.match(js, /async function renderProjectPerms\(\)/);
+  assert.match(js, /fetch\('\/projects', \{ method: 'PUT'/);
+  const rec = fs.readFileSync(new URL('../ui/records.js', import.meta.url), 'utf8');
+  assert.match(rec, /跑 \$\{body\.project\.run \? '✓' : '✗'\}/, 'the records page says them too');
 });

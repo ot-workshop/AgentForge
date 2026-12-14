@@ -103,10 +103,25 @@ async function renderProjectPick() {
   if (list.length < 2) return;
   const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const current = list.find((p) => p.name === projectName) ?? list[0];
-  pick.innerHTML = list.map((p) => '<option value="' + esc(p.name) + '"' + (p.name === current.name ? ' selected' : '') + '>' + esc(p.name) + (p.writable ? '' : '（只读）') + '</option>').join('');
+  // #93: the picker says each project's switches in words, and the row beside it says
+  // the current project's — 「看 ✓ 跑 ✗ 改 ✗」 — never a bare 「只读」 that hides why.
+  const sw = (p) => `看 ✓ 跑 ${p.run ? '✓' : '✗'} 改 ${p.write ? '✓' : '✗'}`;
+  pick.innerHTML = list.map((p) => '<option value="' + esc(p.name) + '"' + (p.name === current.name ? ' selected' : '') + '>' + esc(p.name) + '（' + esc(sw(p)) + '）</option>').join('');
   row.hidden = false;
   const note = document.getElementById('project-note');
-  if (note) note.textContent = current.writable ? '可编辑' : '只读：能看能下载，跑在测试项目里';
+  if (note) note.textContent = sw(current);
+  let btn = document.getElementById('project-perms');
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.id = 'project-perms';
+    btn.type = 'button';
+    btn.textContent = '项目权限';
+    btn.addEventListener('click', () => renderProjectPerms());
+    row.append(btn);
+  }
+  btn.hidden = false;
+  const perms = document.getElementById('project-perms-box');
+  if (perms && !perms.hidden) renderProjectPerms();
   pick.addEventListener('change', () => {
     const q = new URLSearchParams(location.search);
     q.set('project', pick.value);
@@ -315,7 +330,76 @@ async function saveCanvasFlow(overwrite = false) {
 
 // ---------- rendering ----------
 function render() {
-  // #89: the run bar is outside the tabs — repaint it with everything else
+  // #93 (shangxinha: 「我根本看不到权限差异的配置」): the project table's two switches,
+// shown and — on a server started with PROJECTS_EDIT=1 — changed here. A page that can
+// widen its own permissions is no permission, so a server without that switch says so.
+async function renderProjectPerms() {
+  const box = document.getElementById('project-perms-box');
+  if (!box) return;
+  let body = null;
+  try { body = await (await fetch('/projects')).json(); } catch { body = null; }
+  box.replaceChildren();
+  box.hidden = false;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'small';
+  close.textContent = '关闭';
+  close.addEventListener('click', () => { box.hidden = true; });
+  const table = document.createElement('table');
+  table.className = 'perms-table';
+  const head = document.createElement('tr');
+  for (const h of ['项目', '目录', '看', '跑', '改']) head.append(elmOf('th', h));
+  table.append(head);
+  const edits = [];
+  for (const p of body?.projects ?? []) {
+    const tr = document.createElement('tr');
+    tr.append(elmOf('td', p.name), elmOf('td', p.root));
+    tr.append(elmOf('td', '✓'));
+    for (const k of ['run', 'write']) {
+      const td = document.createElement('td');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(p[k]);
+      cb.disabled = !body?.editable;
+      cb.dataset.project = p.name;
+      cb.dataset.switch = k;
+      cb.addEventListener('change', () => { cb.dataset.touched = '1'; });
+      td.append(cb);
+      tr.append(td);
+    }
+    table.append(tr);
+    edits.push(p.name);
+  }
+  const note = elmOf('p', body?.editable ? '看永远允许；跑 = 能否在画布上运行；改 = 能否保存流程、改凭据、定时任务、管家写文件。保存后立即生效。' : '这台服务不允许在页面上改权限（启动时没开 PROJECTS_EDIT=1）：下面是当前配置，改它要动部署目录里的 projects.json。');
+  note.className = 'hint';
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.textContent = '保存';
+  save.disabled = !body?.editable;
+  save.addEventListener('click', async () => {
+    const projects = [...box.querySelectorAll('input[data-project]')].reduce((m, cb) => {
+      const cur = m.get(cb.dataset.project) ?? { name: cb.dataset.project, run: false, write: false };
+      cur[cb.dataset.switch] = cb.checked;
+      m[cb.dataset.project] = cur;
+      return m;
+    }, {});
+    const r = await fetch('/projects', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projects: Object.values(projects) }) });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) { note.textContent = `没有保存：${(j?.errors ?? []).map((e) => `${e.code} ${e.fix?.action ?? ''}`).join('；') || r.status}`; note.className = 'hint err'; return; }
+    note.textContent = '已保存。';
+    render();
+    renderProjectPick();
+  });
+  box.append(close, table, note, save);
+}
+
+function elmOf(tag, text) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = String(text);
+  return e;
+}
+
+// #89: the run bar is outside the tabs — repaint it with everything else
   renderRunBar();
   ensureLayout();
   const z = state.zoom;
