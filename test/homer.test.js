@@ -159,7 +159,9 @@ test('#58 the context describes the pages a reader sees, and every page it names
   const text = homerContextDoc(REPO);
   assert.match(text, /## 页面/);
   for (const page of Object.keys(PAGES)) assert.ok(text.includes(`### ${page}`), page);
-  assert.match(text, /底部「运行」/);
+  // #89: the run inputs moved from one tab to a bar under the canvas — the page's
+  // own description names it there
+  assert.match(text, /画布下面的运行条在任何标签下都在/);
   assert.match(text, /失败原因与修法/);
   for (const a of pageAnchors()) {
     if (a.file) {

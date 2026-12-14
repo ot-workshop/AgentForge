@@ -45,6 +45,16 @@ footer #run-fields { display: flex; gap: 10px; align-items: flex-start; padding:
 footer #run-fields select { width: 16rem; }
 footer #run-fields #run-info { flex: 1; min-width: 0; }
 footer #run-fields #run-info p { margin: 0; }
+/* #89: the run bar — its own row under the canvas and the right column, always visible */
+#run-bar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; flex-wrap: wrap; }
+#run-bar #run-params { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+#run-bar #run-params .field { display: flex; align-items: center; gap: 4px; margin: 0; }
+#run-bar #run-params .field > span { font-size: 12px; color: #5b6472; }
+#run-bar #run-params input { font: inherit; padding: 3px 6px; border: 1px solid #c4cad2; border-radius: 6px; width: 9rem; }
+#run-bar .spacer { flex: 1; }
+#run-bar #btn-run-bar { font: inherit; padding: 4px 16px; border: 1px solid #1f6feb; background: #1f6feb; color: #fff; border-radius: 6px; cursor: pointer; }
+#run-bar #btn-run-bar:hover { background: #1a5fd0; }
+#run-bar #run-reset { font: inherit; padding: 3px 10px; border: 1px solid #c4cad2; background: #fff; border-radius: 6px; cursor: pointer; }
 footer #advanced { margin: 0 12px 6px; }
 footer #advanced summary { cursor: pointer; color: #5b6472; font-size: 12px; }
 footer #advanced button { font: inherit; padding: 3px 8px; margin: 4px 6px 4px 0; border: 1px solid #c4cad2; background: #fff; border-radius: 6px; cursor: pointer; }
