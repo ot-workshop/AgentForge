@@ -54,7 +54,8 @@ test('#48 a claude-code node pinned to a claude binary gets claude\'s argv and t
   setRunner(root, 'claude-code');
   const r = runOne(root, fakeClaude(root), 'cl1');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(argvOf(root, 'cl1'), '-p --output-format json');
+  // #93 C: a claude node without full permissions is confined to its own dir
+  assert.equal(argvOf(root, 'cl1'), `-p --output-format json --permission-mode acceptEdits --add-dir ${path.join(root, '.forge', 'runs', 'cl1', 'node', 'design@1')}`);
   const end = designEnd(root, 'cl1');
   assert.equal(end.payload.status, 'ok');
   assert.equal(end.payload.submit.runtime.name, 'claude', 'the program that ran, not the executor label');
@@ -69,7 +70,7 @@ test('#48 a node runtime.model goes to claude as --model (opencode\'s -m is a mo
   setRunner(root, 'opencode'); // the node's own runtime wins over the spec
   const r = runOne(root, fakeClaude(root), 'cm1', 'flows/model.yaml');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(argvOf(root, 'cm1'), '--model free-model -p --output-format json');
+  assert.equal(argvOf(root, 'cm1'), `--model free-model -p --output-format json --permission-mode acceptEdits --add-dir ${path.join(root, '.forge', 'runs', 'cm1', 'node', 'design@1')}`);
   assert.equal(designEnd(root, 'cm1').payload.submit.runtime.name, 'claude');
 });
 
@@ -85,7 +86,10 @@ test('#48 programName: the basename of the program, never a harness or a followe
 
 test('#48 opencode and codex keep their own argv and model flags', () => {
   assert.deepEqual(executorArgs('opencode', {}), ['run', '--archived', '--format', 'json']);
-  assert.deepEqual(executorArgs('claude-code', {}), ['-p', '--output-format', 'json']);
+  // #93 C: no full permissions → acceptEdits + the node dir (when the task names it)
+  assert.deepEqual(executorArgs('claude-code', {}), ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits']);
+  assert.deepEqual(executorArgs('claude-code', { node_dir: '/w/node/design@1' }), ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits', '--add-dir', '/w/node/design@1']);
+  assert.deepEqual(executorArgs('claude-code', { node_dir: '/w/node/design@1', full_permissions: true }), ['-p', '--output-format', 'json'], 'full permissions: skip-permissions only (added by runDesign), never acceptEdits');
   assert.equal(executorArgs('codex', {})[0], 'exec');
   const parsed = parseExecutorEvents('{"type":"result","is_error":false,"result":"wrote plan.md"}\n', 'claude-code');
   assert.deepEqual([parsed.events, parsed.text], [1, 'wrote plan.md']);

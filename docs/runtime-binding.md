@@ -106,3 +106,17 @@ shangxinha 拍板：只允许预支持的三种 CLI（`opencode | claude-code | 
 - **运行**：provider 经任务书 `task.provider` 到适配器，由适配器在 `runtimeEnv()` 之上只给真正要跑的那个程序。文件里记了执行器，与节点实际执行器不一致就**不用**（记录「not used: stored for X」）；`opencode` 本轮不注入（它读配置文件；记录「not used: opencode needs a config file…」，接口回 `{injected:false}`）。provider 给 `model` 时，节点自己的 `runtime.model` 优先；有 provider 的节点不吃 reuse 命中。
 - **不外泄**：key 不写 `flows/`、事件、运行目录、`run.start`；适配器的回答、`submit`、错误在进事件前逐字掩掉（测试里假 CLI 故意回打 key，事件只有 `[masked]`）。
 - **执行器的裸名**：适配器把 `claude` 这类裸名解析成 PATH 里的**文件**再 spawn（此前用清洗过的 env 解析，不在 `/usr/bin` 的 CLI 会 `ENOENT`）；`FORGE_RUNTIME_BIN || binary || executor` —— run 路径下前两者恒等，#26/#48 的语义不变。
+
+## 附五：claude-code 节点的文件边界（#流水线:#93 C，2026-12-15）
+
+不带 `runtime.full_permissions: true` 的 claude-code 节点，argv 是
+`-p --output-format json --permission-mode acceptEdits --add-dir <本次节点目录>`：
+Claude Code 自己的权限系统把它限制在本次节点目录里（`--add-dir` 之外的读/写被拒，
+Bash 读系统文件如 `/etc/hostname` 也被拒；本机 claude 2.1.335 实测）。这是**权限系统级**边界，
+不是内核沙箱（没有 namespace/容器）；`--dangerously-skip-permissions`（即
+`full_permissions: true`）的节点不加这两个参数，模型可以读写本机用户能碰的任何文件。
+
+部署提示：真执行器 + **正式**项目（`跑 ✓ 改 ✗`）跑画图／写文件的 agent 节点时，节点若没勾
+`full_permissions: true` 会被 acceptEdits 挡在节点目录里——写不出去会报 `E_RUNTIME_NO_ARTIFACT`
+（这是想要的边界）；正式流程如果要在正式项目里跑写文件的节点，需要那个节点显式勾
+`full_permissions: true`，或者让它在「测试」项目（`写 ✓`）里跑。
