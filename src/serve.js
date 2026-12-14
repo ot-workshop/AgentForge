@@ -666,7 +666,15 @@ function canvasRoute(req, res, url, { rootDir, uiDir, strictStart = undefined, a
     // #42: the same list the generated `ui/samples.json` holds — the project's own
     // `flows/` plus each example's `examples/<name>/flows/`. The served canvas reads
     // this route (not the JSON file), so the two must agree.
-    return sendJson(res, 200, { samples: sampleFlows(rootDir) });
+    // #92: a project root that is not there (or cannot be read) is an ERROR that names
+    // it — never a 200 with an empty list, which a page shows as "no flows at all"
+    try {
+      // a project root that is not a readable directory is an error, not "no flows"
+      if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) throw new Error(`the project directory ${path.resolve(rootDir)} does not exist`);
+      return sendJson(res, 200, { samples: sampleFlows(rootDir) });
+    } catch (e) {
+      return sendJson(res, 500, { errors: [structuredError({ code: 'E_SAMPLES_UNAVAILABLE', severity: 'block', locatable: false, path: 'GET /samples', ids: [], fix: { action: 'the project directory could not be read; check it exists and its flows/ and examples/ are readable', root: path.resolve(rootDir), detail: String(e?.message ?? e).slice(0, 200) } })] });
+    }
   }
   if (url.pathname === '/blocks') {
     if (req.method !== 'GET') {
