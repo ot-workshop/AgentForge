@@ -1124,15 +1124,17 @@ function canvasRun(req, res, { rootDir, allowRun, strictStart = false, env = pro
     }
     RUN_LOCK.busy = true;
     try {
-      // demo: the fake runner with its 'ok' answers; real: each node's own executor
-      // (#90 — nothing here grants a node more permission than its flow file says).
+      // demo: THE fake executor — every agent node included (#91: no model is called
+      // in a 演示 run, whatever a node's agent spec says); real: each node's own
+      // executor (#90 — nothing here grants a node more permission than its flow file
+      // says).
       // The real path names each node's program the way the CLI is tested: a node the
       // person pinned with `--agent-bin <stage>=<path>` (the CLI's own option), from
       // an env this server is started with — never a program found on a path nobody
       // chose (and never the machine's real claude in a test).
       const agentBins = input.executor === 'real' ? agentBinsFromEnv(env) : {};
       const executorChosen = input.executor === 'real' ? 'real' : 'demo';
-      const result = await runLinear({ rootDir, flowPath: flowAbs, params, fake: input.executor === 'real' ? null : 'ok', agentBins, trigger: { type: 'canvas', at: new Date().toISOString(), executor: executorChosen } });
+      const result = await runLinear({ rootDir, flowPath: flowAbs, params, fake: input.executor === 'real' ? null : 'ok', agentBins, trigger: { type: 'canvas', at: new Date().toISOString(), executor: executorChosen }, forceFake: executorChosen === 'demo' });
       // Only a refusal BEFORE the run started is a 400 with no run: once a run id
       // exists, a failing step is that run's own result (200 with its exit code).
       if (result.beforeWrite) {

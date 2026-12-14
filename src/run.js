@@ -127,7 +127,7 @@ export function bindAgentWith(doc, stage, produced = new Map(), params = {}) {
 }
 
 
-export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, agentBins = {}, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null, strictStart = undefined }) {
+export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, agentBins = {}, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null, strictStart = undefined, forceFake = false }) {
   // #85: a run id names one directory under `.forge/runs` — checked here, before the
   // run dir, the lock or any event, so an id the records page could not open (a
   // Chinese one made `animal-html2-猫` and every product 400'd later) never runs.
@@ -450,7 +450,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // #30: what each `call` node has produced so far (node id → outputs).
     const callValues = new Map();
     const FIN_DONE = new Set();
-    const maybeFinally = () => runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done: FIN_DONE, lock, runStart: runStart.ts, providerKeys });
+    const maybeFinally = () => runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done: FIN_DONE, lock, runStart: runStart.ts, providerKeys, forceFake });
     const gotoCount = new Map(resume ? Object.entries(resume.gotoCount) : []);
     const visitCount = new Map(resume ? Object.entries(resume.visitCount) : []);
     if (resume) {
@@ -807,7 +807,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       const fromMemory = memHit ? { res: { submit: hitSubmit(memHit, { goal: String(nodeWith?.request ?? ''), outDir: String(runParams.out_dir ?? '') }), submitError: null }, checksWritten: false, credentialValues: Object.values(creds.env), procLeft: null, aborted: null, memoryHit: memHit } : null;
       let agentTurn = fromMemory;
       try {
-        if (!agentTurn) agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin: agentBins && Object.hasOwn(agentBins, stage) ? String(agentBins[stage]) : null, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith });
+        if (!agentTurn) agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin: agentBins && Object.hasOwn(agentBins, stage) ? String(agentBins[stage]) : null, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith, forceFake });
       } catch (e) {
         // #72: a runtime that reached its own deadline without a plan is the step's
         // E_RUNTIME_NO_ARTIFACT (what it reports itself then), not a crash of the
@@ -1116,7 +1116,7 @@ function nodeRunsRuntime(nodeDef, doc, rootDir, stage) {
   }
 }
 
-async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin = null, quota, stageCount, runtimeCalls, runParams, runId, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, startStageStart = false, recalled = [], nodeWith = null }) {
+async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin = null, quota, stageCount, runtimeCalls, runParams, runId, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, startStageStart = false, recalled = [], nodeWith = null, forceFake = false }) {
       if (startStageStart) {
         writer.append({ run_id: runId, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.start', payload: { inputs: [], contextSha256: writeContext(runDir, stage, iteration, { runId, stage, iteration, prevArtifacts: [], finally: true }), timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), finally: true } });
       }
@@ -1135,8 +1135,12 @@ async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime,
         abortWatch.request = a;
         abortWatch.kill?.();
       });
-      const pinnedHere = Boolean(agentBin);
-      const runsRuntime = pinnedHere || (runtime?.stage === stage) || (runtime?.stage !== stage && nodeRunsRuntime(nodeDef, doc, rootDir, stage));
+      // #91 (shangxinha「要」): the canvas's 演示 run is THE FAKE EXECUTOR through and
+      // through — every agent node included, whatever its agent spec or a per-node pin
+      // says. #79's "an agent that names a program runs it" stays for a real run and
+      // for the CLI (`forceFake` is only passed by the canvas demo path).
+      const pinnedHere = Boolean(agentBin) && !forceFake;
+      const runsRuntime = !forceFake && (pinnedHere || (runtime?.stage === stage) || (runtime?.stage !== stage && nodeRunsRuntime(nodeDef, doc, rootDir, stage)));
       if (runsRuntime && runtimeCalls + 1 <= quota) {
         runtimeCalls += 1;
         const rt = runtime?.stage === stage
@@ -1236,7 +1240,7 @@ export function finallyNodesOut(doc) {
 // through the same executors every other node uses. Their own failure is recorded
 // on their stage.end and reported as `finallyErrors` on the run's end; it never
 // changes the run's status (a finally fixes things up, it is not the product).
-async function runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done, lock, runStart, providerKeys = null }) {
+async function runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writer, done, lock, runStart, providerKeys = null, forceFake = false }) {
   providerKeys ??= providerNodeIds(rootDir).map((n) => readProvider(rootDir, n)?.key).filter((k) => typeof k === 'string' && k.length > 0);
   const errors = [];
   const fake = process.env.FORGE_FAKE ?? null;
@@ -1274,7 +1278,7 @@ async function runFinally({ doc, flowPath, flowRecord, rootDir, runDir, id, writ
         // its abort watch, its tool list); the turn is marked `finally` so no edge
         // is taken from it.
         const executorRuntime = process.env.FORGE_RUNTIME_BIN ? { stage: stageId, bin: process.env.FORGE_RUNTIME_BIN, pinned: true } : null;
-        const turn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime: executorRuntime, runtimePinned: Boolean(process.env.FORGE_RUNTIME_BIN), runtimePinnedWasFlag: false, quota: 1, runtimeCalls: 0, runParams: {}, runId: id, runDir, stage: stageId, iteration, writer, creds, nodeDef, stageTimeoutS: null, startStageStart: true, recalled: [] });
+        const turn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime: executorRuntime, runtimePinned: Boolean(process.env.FORGE_RUNTIME_BIN), runtimePinnedWasFlag: false, quota: 1, runtimeCalls: 0, runParams: {}, runId: id, runDir, stage: stageId, iteration, writer, creds, nodeDef, stageTimeoutS: null, startStageStart: true, recalled: [], forceFake });
         res = turn.res;
         res.submit = redactValues(res.submit, providerKeys);
       }
