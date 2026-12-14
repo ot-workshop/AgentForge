@@ -227,6 +227,11 @@ function scalar(v) {
   if (typeof v === 'boolean' || typeof v === 'number') return String(v);
   if (typeof v === 'string') {
     if (v === '') return '""';
+    // #96 B: a string that contains a double quote (a JSON array or object written as
+    // a scalar, e.g. a fan-out `themes` default) is written as a YAML single-quoted
+    // scalar — singles are doubled, backslashes stay literal — so the reader gets
+    // the same string back (`"…"` would escape them and change the value)
+    if (v.includes('"')) return `'${v.replace(/'/g, "''")}'`;
     if (/^[A-Za-z0-9_$.\-\/{{}}@%+ =:@,]+$/.test(v) && !/^[-?:,\[\]{}#&*!|>'"%@`]/.test(v) && !/[:#]\s|\s#|^\s|\s$|:$/.test(v) && !/^(true|false|null|~|-?\d+(\.\d+)?)$/.test(v)) return v;
     return `"${v.replace(/(["\\])/g, '\\$1')}"`;
   }
@@ -306,7 +311,8 @@ function parseScalar(v) {
   if (v === 'true') return true;
   if (v === 'false') return false;
   if (/^-?\d+$/.test(v)) return Number(v);
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) return v.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  if (v.startsWith("'") && v.endsWith("'") && v.length >= 2) return v.slice(1, -1).replace(/''/g, "'");
+  if (v.startsWith('"') && v.endsWith('"')) return v.slice(1, -1).replace(/\\(["\\])/g, '$1');
   if (v.startsWith('[') || v.startsWith('{')) return parseFlowValue(v);
   return v;
 }

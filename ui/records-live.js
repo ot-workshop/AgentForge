@@ -290,3 +290,29 @@ export function artifactPreview(p, size = 0) {
   if (TEXT_EXT.test(p)) return 'text';
   return 'download';
 }
+
+// #96 B: one job from `/snapshot`'s cells — the fan-out node's cell `stage` and its
+// instance cells `stage~1`, `stage~2`… (instance names hold the `~`; iteration 1).
+// Returns null when `stage` has no cell, or when it has no instance cell at all
+// (a plain node is not a job). All values are the run's own words.
+export function jobOf(cells, stage) {
+  const list = Array.isArray(cells) ? cells : [];
+  const main = list.find((c) => c && c.stage === stage);
+  if (!main) return null;
+  const prefix = `${stage}~`;
+  const insts = list
+    .filter((c) => c && typeof c.stage === 'string' && c.stage.startsWith(prefix) && /^\d+$/.test(c.stage.slice(prefix.length)))
+    .map((c) => ({ name: c.stage, n: Number(c.stage.slice(prefix.length)), status: c.status, iteration: c.iteration ?? 1, key: c.key }))
+    .sort((a, b) => a.n - b.n);
+  if (!insts.length) return null;
+  const ok = insts.filter((c) => c.status === 'ok').length;
+  const failed = insts.filter((c) => c.status === 'failed').length;
+  const running = insts.filter((c) => c.status === 'running').length;
+  return { stage, status: main.status, key: main.key, iteration: main.iteration ?? 1, total: insts.length, done: ok + failed, ok, failed, running, cells: insts };
+}
+
+// The job's one-line progress: `3/4 完成`.
+export function jobProgressText(job) {
+  if (!job) return '';
+  return `${job.done}/${job.total} 完成`;
+}

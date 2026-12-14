@@ -1,0 +1,33 @@
+# #96 B：一个节点并行做多件同款事 —— `fanout`（节点级并行 / 一个 job 多个实例）。
+#   forge run --flow examples/fanout-gallery/flows/fanout-gallery.yaml
+# 5 个主题（param `themes` 是 JSON 数组）各跑一次 `paint`，最多 `max: 2` 个同时跑；
+# 每个实例有自己的节点目录 `node/paint~<i>@1/` 和自己的 page.html；
+# 全部结束后 `paint.outputs.items` 是 5 个实例的 outputs（按输入顺序），
+# 归档节点 `**/*.html` 把 5 张页面一起登记成这次运行的产物（画布/记录页上
+# `paint` 是一个可分合的 job：5/5 完成）。
+id: fanout-gallery
+version: 1
+entry: start
+nodes:
+  - id: start
+    type: start
+    params:
+      themes:
+        type: string
+        default: '[{"id":"sunset","hue":20},{"id":"ocean","hue":200},{"id":"forest","hue":130},{"id":"berry","hue":320},{"id":"sand","hue":45}]'
+  - id: paint
+    type: script
+    run: node $PROJECT/examples/fanout-gallery/scripts/fan.mjs
+    # 一个 job = 这个节点 + 它的 5 个实例：并发跑同一节点，每项一个独立目录。
+    fanout:
+      over: "{{params.themes}}"
+      as: item
+      max: 2
+    outputs:
+      out: { type: json }
+  - id: collect
+    type: archive
+    include: ["**/*.html"]
+edges:
+  - { from: start, to: paint }
+  - { from: paint, to: collect }

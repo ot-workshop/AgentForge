@@ -9,6 +9,7 @@ import { isPlainNode, checkPlainNode } from './plain.js';
 import { checkPipelineNode } from './pipeline.js';
 import { START_FIELDS, START_ID, START_TYPE, MAX_CONCURRENCY, flowConfigOf } from './flow-start.js';
 import { checkNodeRetry } from './plain.js';
+import { checkFanoutNode } from './fanout.js';
 import { parseCron, TRIGGER_TYPES } from './triggers.js';
 import { checkConnector, checkCallNode, connectorFile, connectorNames } from './connectors.js';
 import { PARAM_NAME_RE, PARAM_TYPES, coerceDefault, templateRefs, stringLeaves } from './params.js';
@@ -800,6 +801,8 @@ export function validateFlow(flow, opts = {}) {
   // #39: `retry` is a node field like any other — the same rules on every kind.
   for (const n of nodes) {
     if (n?.retry !== undefined) for (const p of checkNodeRetry(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
+    // #96 B: `fanout` is a node field like any other — on every kind but the start node
+    if (n?.fanout !== undefined && n?.type !== START_TYPE) for (const p of checkFanoutNode(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
   }
   // #29: a plain node's own fields (script: run/inputs/outputs; judge: test), and
   // an agent node must still name a block that exists.

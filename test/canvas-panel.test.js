@@ -44,14 +44,15 @@ test('#32 each node kind draws its fields in catalog order with the right contro
     const spec = panelSpec(node, r);
     assert.equal(spec.kind, kind);
     // #67: `ui` is not a field; `runtime` is an optional group the panel itself adds
-    const shown = (f) => !(kind === 'agent' && f.name === 'type') && f.name !== 'ui' && f.name !== 'runtime';
+    // #96 B: `fanout` is an optional group like `runtime` (drawn only once the node has it)
+    const shown = (f) => !(kind === 'agent' && f.name === 'type') && f.name !== 'ui' && f.name !== 'runtime' && f.name !== 'fanout';
     const expected = nodeFields(kind)
       .filter(shown)
       .map((f) => controlFor(f).control);
     assert.equal(spec.fields.length, expected.length, kind);
     // The outer shape of the panel, in catalog order, one builder per field.
     const shape = panelShape(kind);
-    assert.deepEqual(shape.map((x) => x.name), nodeFields(kind).map((f) => f.name).filter((n) => !(kind === 'agent' && n === 'type') && n !== 'ui' && n !== 'runtime'), kind);
+    assert.deepEqual(shape.map((x) => x.name), nodeFields(kind).map((f) => f.name).filter((n) => !(kind === 'agent' && n === 'type') && n !== 'ui' && n !== 'runtime' && n !== 'fanout'), kind);
     const mapped = expected.map((c) => ({ select: 'select', group: 'group', number: 'number', checkbox: 'toggle', map: 'mapText', list: 'mapText', json: 'mapText', readonly: 'readonly' }[c] ?? 'field'));
     assert.ok(spec.fields.length === expected.length);
     assert.deepEqual(shape.map((x) => x.builder), mapped, kind);

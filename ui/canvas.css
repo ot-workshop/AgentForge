@@ -188,3 +188,14 @@ ol.steps li.todo { color: #1f2937; font-weight: 600; }
 #minimap .mm-node { position: absolute; background: #9aa6b5; border-radius: 1px; pointer-events: none; }
 #minimap .mm-view { position: absolute; border: 2px solid #2563eb; background: rgba(37,99,235,.10); border-radius: 2px; pointer-events: none; box-sizing: border-box; }
 #zoom-level { font-variant-numeric: tabular-nums; min-width: 3.2em; }
+
+/* #96 B: a fan-out node's job — the count under the node, instances folded below */
+.node-job { border-style: solid; }
+.node-job .job-summary { display: flex; align-items: center; gap: 4px; padding: 2px 8px 5px; font-size: 11px; color: #33415c; border-top: 1px dashed #d8dde3; }
+.node-job .job-fold { font: inherit; font-size: 10px; line-height: 1; padding: 1px 4px; border: 1px solid #c4cad2; background: #fff; border-radius: 4px; cursor: pointer; }
+.node-job .job-count { font-weight: 600; }
+.node-job .job-instances { list-style: none; margin: 0; padding: 2px 8px 6px 18px; font-size: 11px; }
+.node-job .job-instances li { padding: 1px 0; }
+.node-job .job-instances li.status-ok { color: #15803d; }
+.node-job .job-instances li.status-failed { color: #b91c1c; }
+.node-job .job-instances li.status-running { color: #2563eb; }

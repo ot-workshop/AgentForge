@@ -48,6 +48,12 @@ export const FLOW_SCHEMA = {
     common: [
       { name: 'id', kind: 'text', required: true },
       { name: 'type', kind: 'enum', options: NODE_KINDS, doc: 'agent nodes leave it out and name `uses`; script/judge set it' },
+      // #96 B: node-level fanout — the node runs once per element of an array (a job)
+      { name: 'fanout', kind: 'object', optional: true, fields: [
+        { name: 'over', kind: 'text', required: true, doc: 'a template naming the array: {{params.topics}} or {{node.output}}' },
+        { name: 'as', kind: 'text', doc: 'the name each instance sees its element under (default item)' },
+        { name: 'max', kind: 'integer', min: 1, doc: 'at most this many instances at once (default 2)' },
+      ], doc: 'fan-out: run this node once per element of an array, up to max at once; outputs.items is in input order' },
     ],
     // `runtime` is shared by every node that starts a process.
     runtime: [

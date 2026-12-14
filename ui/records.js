@@ -3,7 +3,7 @@
 // (snapshot cells + every projected event with its seq) and `/events?run=&since=`
 // for a live run. No number on this page is computed from anything newer or older
 // than those three responses.
-import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine, startParams, stageProducts, finalProducts, artifactUrl, artifactPreview, bundleUrl, hasRegisteredProducts } from './records-live.js';
+import { stepBadge, runBadge, toolSummary, runParamsLine, stageFactsLine, submitFactsLine, reusedBadge, reusedLine, permissionsBadge, runUsageLine, usageLine, startParams, stageProducts, finalProducts, artifactUrl, artifactPreview, bundleUrl, hasRegisteredProducts, jobOf, jobProgressText } from './records-live.js';
 import { runGraph, GRAPH_W, GRAPH_H } from './records-graph.js';
 
 // 员工一号 2026-12-03: the page used to be ONE self-invoking closure. Any error thrown
@@ -352,7 +352,21 @@ export function createPage(doc) {
   function renderCells(cells, events = state.events) {
     const tbody = $('steps').querySelector('tbody');
     tbody.innerHTML = '';
+    // #96 B: a fan-out node is a job — its instance cells (`<id>~<n>`) are folded
+    // under the main node's row (one toggle; the instances' own rows are not listed
+    // at the top level). The main row keeps the job's status and count.
+    const jobs = new Map();
     for (const c of cells) {
+      if (typeof c.stage !== 'string') continue;
+      const m = /^(.*)~(\d+)$/.exec(c.stage);
+      if (!m) continue;
+      if (!jobs.has(m[1])) jobs.set(m[1], new Map());
+      jobs.get(m[1]).set(Number(m[2]), c);
+    }
+    const instCells = new Set();
+    for (const byN of jobs.values()) for (const c of byN.values()) instCells.add(c.key ?? `${c.stage}@${c.iteration ?? 1}`);
+    for (const c of cells) {
+      if (instCells.has(c.key ?? `${c.stage}@${c.iteration ?? 1}`)) continue;
       const evs = cellEvents(c, events);
       const start = evs.find((e) => e.type === 'stage.start');
       const end = [...evs].reverse().find((e) => e.type === 'stage.end');
@@ -388,6 +402,39 @@ export function createPage(doc) {
       else if (facts) tbody.appendChild(facts);
       if (tools && typeof tools === 'string') tbody.insertAdjacentHTML('beforeend', tools);
       else if (tools) tbody.appendChild(tools);
+      // #96 B: the job under this node — 「3/4 完成」 and a toggle to unfold each instance
+      const insts = jobs.get(c.stage);
+      if (insts) {
+        const job = jobOf(cells, c.stage);
+        const open = Boolean(state.jobsOpen?.[c.stage]);
+        const trJob = doc.createElement('tr');
+        trJob.className = 'job-row';
+        trJob.dataset.job = c.stage;
+        const toggle = `<button type="button" class="job-toggle" data-job="${esc(c.stage)}">${open ? '收起' : '展开'}实例</button>`;
+        trJob.innerHTML = `<td></td><td colspan="5"><span class="job-count">job ${esc(c.stage)}：${esc(jobProgressText(job))}</span> ` +
+          (job?.failed ? `<span class="status-failed">失败 ${esc(job.failed)}</span> ` : '') + toggle + `</td>`;
+        tbody.appendChild(trJob);
+        trJob.querySelector?.('.job-toggle')?.addEventListener?.('click', () => {
+          state.jobsOpen = { ...(state.jobsOpen ?? {}), [c.stage]: !open };
+          renderCells(cells, events);
+        });
+        if (open) {
+          for (const [n, ic] of [...insts.entries()].sort((a, b) => a[0] - b[0])) {
+            const evs = cellEvents(ic, events);
+            const iEnd = [...evs].reverse().find((e) => e.type === 'stage.end');
+            const ib = stepBadge(ic, iEnd);
+            const trI = doc.createElement('tr');
+            trI.className = 'job-instance';
+            if (trI.dataset) trI.dataset.step = `${ic.stage}@${ic.iteration ?? 1}`;
+            trI.innerHTML = `<td>${esc(ic.stage)}</td><td>@${esc(ic.iteration ?? 1)}</td>` +
+              `<td class="status-${esc(ib.cls)}" title="${esc(ib.detail ?? '')}">${esc(ib.label)}${ib.code ? ` <code>${esc(ib.code)}</code>` : ''}</td>` +
+              `<td><span class="seq" title="事件 seq ${esc(ic.lastSeq)}">${esc(ic.lastSeq)}</span></td>` +
+              `<td>${io(evs.find((e) => e.type === 'stage.start'))}</td><td>${io(iEnd)}</td>`;
+            tbody.appendChild(trI);
+            trI.querySelector?.('td')?.addEventListener?.('click', () => selectNode(`${ic.stage}@${ic.iteration ?? 1}`));
+          }
+        }
+      }
     }
     // re-open the detail the reader had open (a redraw replaces the rows, not the pick)
     if (picked && cells.some((c) => c.key === picked)) openDetail(picked, { cells, events });
