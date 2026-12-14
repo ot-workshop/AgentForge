@@ -309,6 +309,8 @@ async function saveCanvasFlow(overwrite = false) {
 
 // ---------- rendering ----------
 function render() {
+  // #89: the run bar is outside the tabs — repaint it with everything else
+  renderRunBar();
   ensureLayout();
   const z = state.zoom;
   nodesLayer.style.transform = `scale(${z})`;
@@ -1130,7 +1132,6 @@ function renderInspector() {
   ff.append(field('entry', entry));
   const hint = elt('p', 'muted', `${state.flow.nodes.length} 个节点，${state.flow.edges.length} 条边。双击节点标题把它设为 entry。`);
   ff.append(hint);
-  ff.append(renderParamsTable());
 
   const box = el('selection');
   box.replaceChildren();
@@ -1143,10 +1144,6 @@ function renderInspector() {
     // the page's own Run button lives where the flow settings are (the run panel):
     // put it in the selection pane too, so it is reachable with a node selected
     // (that is when the flow settings step aside, #56)
-    const run = elt('button', 'primary', '运行');
-    run.id = 'btn-run-empty';
-    run.addEventListener('click', () => runFlow());
-    box.append(run);
     queueMicrotask(paintSteps);
     return;
   }
@@ -2064,9 +2061,7 @@ function refreshRuns() {
   if (srv) await renderProjectPick();
   await loadBlocks();
   let samples = null;
-  try {
-    samples = await (await fetch(srv ? '/samples' : './samples.json')).json();
-  } catch {
+  try { samples = await (await fetch(srv ? '/samples' : './samples.json')).text().then((t) => JSON.parse(t.replaceAll(String.fromCharCode(96), String.fromCharCode(92) + String.fromCharCode(96)))); } catch {
     samples = null;
   }
   const sel = el('sample');
@@ -2126,104 +2121,85 @@ function refreshRuns() {
   };
 })();
 
-// ---------- #32 step 3: flow params table + run panel ----------
-// The table edits `flow.extra.params` (the flow document's own key); each cell is
-// a control for the catalog's `flow.params` field. Export writes it like any other
-// extra key, so a params edit reaches the YAML the canvas saves.
-function renderParamsTable() {
-  const box = elt('div', 'params');
-  box.append(elt('h3', '', 'Flow 参数（params）'));
-  const current = state.flow.extra.params && typeof state.flow.extra.params === 'object' ? state.flow.extra.params : {};
-  const rows = [];
-  for (const [name, spec] of Object.entries(current)) rows.push({ name, cells: { ...(spec && typeof spec === 'object' ? spec : {}) } });
-  const write = () => {
-    const obj = paramsObject(rows);
-    if (Object.keys(obj).length) state.flow.extra.params = obj;
-    else delete state.flow.extra.params;
-    markDirty();
-    render();
-  };
-  const table = elt('table', 'params-table');
-  const head = elt('tr');
-  for (const h of ['名字', '类型', '默认值', '必填', '']) head.append(elt('th', '', h));
-  table.append(head);
-  for (const row of rows) {
-    const tr = elt('tr');
-    const name = document.createElement('input');
-    name.type = 'text';
-    name.value = row.name;
-    name.addEventListener('change', () => { row.name = name.value.trim(); write(); });
-    const type = document.createElement('select');
-    for (const t of ['string', 'number', 'boolean']) type.append(new Option(t, t));
-    type.value = row.cells.type ?? 'string';
-    type.addEventListener('change', () => { row.cells.type = type.value; write(); });
-    const def = document.createElement('input');
-    def.type = 'text';
-    def.value = row.cells.default === undefined ? '' : String(row.cells.default);
-    def.addEventListener('change', () => {
-      if (def.value === '') delete row.cells.default;
-      else if (type.value === 'number') row.cells.default = Number(def.value);
-      else if (type.value === 'boolean') row.cells.default = def.value === 'true';
-      else row.cells.default = def.value;
-      write();
-    });
-    const req = document.createElement('input');
-    req.type = 'checkbox';
-    req.checked = row.cells.required === true;
-    req.addEventListener('change', () => { if (req.checked) row.cells.required = true; else delete row.cells.required; write(); });
-    const del = elt('button', 'danger', '删除');
-    del.addEventListener('click', () => {
-      const at = rows.indexOf(row);
-      if (at >= 0) rows.splice(at, 1);
-      write();
-    });
-    for (const c of [name, type, def, req, del]) { const td = elt('td'); td.append(c); tr.append(td); }
-    table.append(tr);
-  }
-  box.append(table);
-  const add = elt('button', '', '添加参数');
-  add.addEventListener('click', () => {
-    let i = 1;
-    while (rows.some((r) => r.name === `p${i}`)) i += 1;
-    rows.push({ name: `p${i}`, cells: { type: 'string' } });
-    write();
-  });
-  box.append(add);
-  box.append(renderRunPanel());
-  return box;
+// ---------- #89: the run bar (the canvas footer) -------------------------------
+// shangxinha: 「打开流水线，右侧没有填写 animal 的地方」 — the run inputs lived in one
+// tab and vanished under the other. The bar sits under the canvas and is always
+// visible, whatever tab is open: every parameter is an input (its type from the
+// declaration, its default prefilled, 「必填」 marked) and 「运行」 is one button.
+// A run's values are the run's own (`state.runValues`), never the flow's defaults;
+// opening another flow or switching project clears them.
+//
+// The parameters come from the flow's `start` node (#43: `start.params`). A flow from
+// before that keeps them on its top-level `params` — read as the fallback, nothing else.
+export function declaredParams(flow) {
+  // a start node is `type: start` (the server's own rule, src/flow-start.js) — not
+  // whatever node the entry names, which may be any node
+  const start = (flow?.nodes ?? []).find((n) => n?.type === 'start');
+  const fromStart = start?.extra?.params;
+  if (fromStart && typeof fromStart === 'object' && !Array.isArray(fromStart)) return fromStart;
+  const legacy = flow?.extra?.params ?? flow?.params;
+  return legacy && typeof legacy === 'object' && !Array.isArray(legacy) ? legacy : {};
 }
 
-// The run panel: one input per declared param, typed as the table says. This is a
-// separate `runValues` object (a run's values are not the flow's defaults), so
-// editing one never changes the flow file.
-function renderRunPanel() {
-  const box = elt('div', 'run-panel');
-  box.append(elt('h3', '', '运行（假执行器）'));
+// One run value as the type says: a number param stays a number, a boolean stays a
+// boolean, anything else is the text as typed.
+export function runValue(spec, text) {
+  if (text === '' || text === undefined) return undefined;
+  if (spec?.type === 'number') { const n = Number(text); return Number.isFinite(n) ? n : text; }
+  if (spec?.type === 'boolean') return text === 'true';
+  return String(text);
+}
+
+function renderRunBar() {
+  const box = el('run-params');
+  if (!box) return;
+  box.replaceChildren();
   state.runValues = state.runValues ?? {};
-  const declared = state.flow.extra.params && typeof state.flow.extra.params === 'object' ? state.flow.extra.params : {};
-  if (!Object.keys(declared).length) {
-    box.append(elt('p', 'muted', '这个 Flow 没有参数；点「运行」直接开跑。'));
+  const declared = declaredParams(state.flow);
+  const names = Object.keys(declared);
+  const reset = el('run-reset');
+  if (reset) reset.hidden = !names.length;
+  if (!names.length) {
+    box.append(elt('span', 'muted', '这个流程没有参数。'));
   }
   for (const [name, spec] of Object.entries(declared)) {
     const input = document.createElement('input');
     input.type = spec?.type === 'number' ? 'number' : 'text';
+    input.name = `param-${name}`;
+    input.dataset.param = name;
+    input.placeholder = spec?.default !== undefined ? String(spec.default) : name;
     const v = state.runValues[name];
     if (v !== undefined && v !== null) input.value = String(v);
     else if (spec?.default !== undefined) input.value = String(spec.default);
     input.addEventListener('input', () => {
-      if (input.value === '') delete state.runValues[name];
-      else state.runValues[name] = input.value;
+      const val = runValue(spec, input.value);
+      if (val === undefined) delete state.runValues[name];
+      else state.runValues[name] = val;
     });
     box.append(field(`${name}${spec?.required ? '（必填）' : ''}`, input));
   }
-  const run = elt('button', 'primary', '运行');
-  run.addEventListener('click', () => runFlow());
-  box.append(run);
-  return box;
+  const run = el('btn-run-bar');
+  if (run && !run.dataset.wired) {
+    run.dataset.wired = '1';
+    run.addEventListener('click', () => runFlow());
+  }
+  if (reset && !reset.dataset.wired) {
+    reset.dataset.wired = '1';
+    reset.addEventListener('click', () => { state.runValues = {}; renderRunBar(); });
+  }
 }
 
 async function runFlow() {
   try {
+    const flowPath = state.flowFile ?? 'flows/main.yaml';
+    // #28: a param value is a tool-safe name, no {{…}} / cred:// (the server refuses
+    // it before anything runs) — say so here, beside the input, not as a run refusal
+    for (const [k, v] of Object.entries(state.runValues ?? {})) {
+      if (typeof v === 'string' && (v.includes('{{') || v.includes('}}') || v.includes('cred://'))) {
+        say(`参数 ${k} 是普通文本：不能带 {{…}} 或 cred://`, true);
+        return;
+      }
+    }
     if (state.dirty) {
       const go = window.confirm('画布上有未保存的修改：这次运行用的是上一版文件。先保存再运行吗？\n（确定 = 先保存，取消 = 直接跑上一版）');
       if (go) {
@@ -2231,7 +2207,7 @@ async function runFlow() {
         if (state.dirty) return; // the save was refused (validation) or asked to overwrite
       }
     }
-    const body = { flowPath: state.flowFile ?? 'flows/main.yaml', params: { ...(state.runValues ?? {}) } };
+    const body = { flowPath, params: { ...(state.runValues ?? {}) } };
     const r = await fetch(withProject('/run'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {

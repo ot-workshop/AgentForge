@@ -121,6 +121,52 @@ test(`#59 the canvas page loads in a real browser, shows one tab's pane, and the
 // #58 (AG-3 UI, 员工一号 1d91e9ce): the pipeline box shows the seconds used, the
 // validator's errors verbatim, and the YAML to copy/download; a refusal is the
 // server's own words, never a spinner that never ends.
+test(`#89 the run bar is on the page with every parameter, whatever tab is open${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const s = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${s.port}/ui`, `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < 200 && !window.__canvas?.ready; i++) await wait(25);
+      const sel = document.getElementById('sample');
+      // the animal sample declares animal (default 猫) and style on its start node
+      const opt = [...sel.options].find((o) => /animal-bike/.test(o.dataset.file ?? ''));
+      sel.value = opt.value;
+      sel.dispatchEvent(new Event('change'));
+      await wait(200);
+      const bar = () => [...document.querySelectorAll('#run-params [data-param]')].map((i) => [i.dataset.param, i.value]);
+      const visible = () => { const f = document.getElementById('run-bar'); return f && f.offsetParent !== null; };
+      const seen = {};
+      seen.none = { params: bar(), visible: visible() };
+      window.__canvas.select({ kind: 'node', id: window.__canvas.state.flow.nodes[1].id });
+      await wait(100);
+      seen.node = { params: bar(), visible: visible(), tab: window.__canvas.state.tab };
+      document.getElementById('tab-flow').click();
+      await wait(100);
+      seen.flow = { params: bar(), visible: visible(), tab: window.__canvas.state.tab };
+      document.getElementById('tab-homer').click();
+      await wait(100);
+      seen.homer = { params: bar(), visible: visible(), tab: window.__canvas.state.tab };
+      const input = document.querySelector('#run-params [data-param="animal"]');
+      input.value = '狗';
+      input.dispatchEvent(new Event('input'));
+      seen.sent = window.__canvas.state.runValues;
+      return JSON.stringify(seen);
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    const seen = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
+    for (const k of ['none', 'node', 'flow', 'homer']) {
+      assert.equal(seen[k].visible, true, k + ': the bar is visible');
+      assert.deepEqual(Object.fromEntries(seen[k].params), { animal: '猫', style: '水彩' }, k + ': every parameter has its input');
+    }
+    assert.equal(seen.sent.animal, '狗', 'what the reader typed is the run value');
+  } finally {
+    b.close();
+    s.close();
+  }
+});
+
 test(`#58 the butler tab generates a flow: valid -> YAML + download, invalid -> the errors verbatim${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
   const root = project();
   // the example flow names a script that does not exist here: the validator refuses it
