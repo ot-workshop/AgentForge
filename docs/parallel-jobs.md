@@ -66,23 +66,50 @@
 
 选 1 的理由：它是唯一既有并发、又有每实例状态和汇总、又不动事件流的层。
 
-## 5. fanout 运行语义（#96 B 的实现口径）
+## 5. fanout 运行语义（#96 B 已实现，`src/fanout.js` + `src/run.js`）
 
-- `over` 可以是 `{{params.<name>}}` / `{{<node>.outputs.<name>}}` 解析出的 **json 数组**；
-  解析后不是数组则节点以 `E_FANOUT_INPUT` 失败；空数组则直接产出 `{items: []}` 且不启动实例。
-- 并发：同时最多 `max` 个实例在跑（默认 2；`max` 小于 1 视为非法，校验阶段报错）。
-  假执行器下用时间重叠证明并发；`max` 限制生效。
-- 实例标识：第 i 项（按输入顺序，从 1 起）的实例名是 `<stage>~<i>`；每实例单独目录
-  （`node/<stage>~<i>@1/`），写入/产物互不覆盖。
-- 汇总：主节点 `stage.end.payload.submit.outputs.items` 为按输入顺序的数组；主节点
-  `stage.end` 的 status 反映整组（任一项失败 → failed），payload 带成功/失败计数。
-- 失败保留：已成功实例的事件与目录保留；只补失败项由 `cache: reuse` + 指纹按实例键决定
-  （实现时先限制为 `cache: reuse` 节点只补失败项）。
-- 记录页：job 折叠块（组级状态 + 每个实例的状态，可展开）；画布上一个 fan-out 节点以
-  job 块显示「3/4 完成」，展开看每个实例状态。
-- 不做：跨机器调度、分布式事件流、实例间直接连线。
+```yaml
+  - id: paint                       # 任何非 start 节点：script / agent(uses block) / call / judge
+    type: script
+    run: node $PROJECT/.../fan.mjs
+    fanout:
+      over: "{{params.themes}}"     # 必填：一个 {{…}} 模板，解析结果必须是 JSON 数组
+      as: item                      # 可选（默认 item）：每项在实例的 with / FORGE_SCRIPT_INPUTS 里的名字
+      max: 2                        # 可选（默认 2，1..16）：同时最多几个实例
+    with: { ... }                   # 实例看到节点自己的 with 外加 { <as>: <该项> }
+    outputs: { out: { type: json } }
+```
+
+- **`over`**：`{{params.<name>}}` 或上游节点的 `{{<node>.<output>}}`。`params` 的值是字符串时
+  若是 JSON 数组（`'[{"id":"a"},…]'`）会解析成数组；解析后不是数组 → 节点 `stage.end` 为
+  `failed`、error `E_FANOUT_INPUT`、run 结束 `failed`（该节点之前没有 stage.start 之外的实例）。
+  空数组 `[]` 是合法 job：零实例，主节点 `ok`，`items: []`，`0/0 完成`。
+- **并发**：`max` 个实例同时在跑（进程池 `pool`）；每个实例是独立的进程/一次独立的 agent
+  回合，共享 run 的 `--max-runtime-calls` 配额。假执行器下用时间重叠证明并发（`test/fanout.test.js`）。
+- **实例**：第 i 项（输入顺序，从 1 起）的 stage 名是 `<stage>~<i>`（如 `paint~1`），
+  目录 `node/<stage>~<i>@1/`，记录 `node/<stage>~<i>@1.json`，context `context/<stage>~<i>@1.json`，
+  stage.start/stage.end 用实例名写进同一事件流（`stage.start.payload.fanout = {of, index, total, item}`）。
+  archive 的 `**/*.html`、`/records/artifact`、`/records/artifact-bundle`、`/records/run/<id>` 的
+  `cells[]` 都能直接读到实例目录（`nodeDirsOf` 的 `^[^@]+@\d+$` 本来就收 `~`）。
+- **汇总**：主节点只有一条 `stage.start`/`stage.end`（stage = 节点 id）。`stage.end.payload`：
+  `status`（全部实例 ok → ok，否则 failed）、`submit.outputs.items`（按输入顺序的实例
+  `outputs` 数组，失败实例位置为 `null`）、`fanout: { total, ok, failed, max, as, items, okIndexes, results }`
+  （`items`/`okIndexes`/`results` 给重跑补失败项用）。错误 `E_FANOUT_ITEM_FAILED` 列出失败实例。
+  任一项失败 → 节点失败，成功实例的事件与目录都保留；没有 `on: fail` 边时 run 以 failed 结束。
+- **重跑只补失败项**：节点带 `cache: reuse` 时，重跑（同 flow、同 items）从上一份 job 的
+  `fanout` 记录里取 `okIndexes`/`results`：已成功的实例不再启动，只跑失败/缺的项，`items` 仍是
+  全部项的输入顺序。整个 job 不会整体复用（失败的一定重跑）；条目变了就全部重跑。
+- **页面**：
+  - 画布：fan-out 节点（有 `<id>~<n>` 实例 cell）底下多一行「▸ 3/4 完成（共 4 个实例，失败 1）」，
+    点 ▸ 展开每个实例的 `paint~1 · ok` / `paint~2 · failed`；节点徽标仍是 `/snapshot` 的主 cell 状态。
+  - 记录页：主节点那行下面多一行「job paint：4/4 完成 失败 1 [展开实例]」；展开后逐实例列出
+    stage/iteration/状态/最后 seq/入参/出参（实例行缩进、可点开详情）；实例不另占顶层行。
+    终态：`done = ok + failed`（进行中时 `3/4 完成` 也可出现），「失败 N」只在有失败时出现。
+- **样例**：`examples/fanout-gallery/flows/fanout-gallery.yaml`（5 个主题、`max: 2`、5 张
+  page.html 由 archive `**/*.html` 收齐；`forge run --flow examples/fanout-gallery/flows/fanout-gallery.yaml`）。
+- **不做**：跨机器调度、分布式事件流、实例间直接连线、实例内再 fanout（一个节点一个 `fanout`）。
 
 ## 6. 建议现在做哪一步
 
-按 #96 B 的已定方案做 **节点级 fanout + job 折叠视图**（单机、进程内并发）；跨机器调度保持
+已完成：**节点级 fanout + job 折叠视图**（单机、进程内并发，PR #96 B）；跨机器调度保持
 不做，等出现真实的吞吐需求再单开设计（第 3 节的五点就是那时的清单）。

@@ -96,6 +96,8 @@ error is named once by `E_CONTRACT_MISMATCH`, not also by `E_UNBOUND_INPUT`.
 | `E_FILE_NOT_FOUND` | block | false | `{action, path}` | runtime | — |
 | `E_UNKNOWN_RUN` | block | false | `{action, available[]}` | runtime | — |
 | `E_INVALID_ARGS` | block | false | `{action}` | runtime | — |
+| `E_FANOUT_INPUT` | block | false | `{action, got?}` | runtime | — |
+| `E_FANOUT_ITEM_FAILED` | block | false | `{action, failed[], first?}` | runtime | — |
 | `E_RUNTIME_TIMEOUT` | block | false | `{action, stage, timeout_s}` | runtime | — |
 | `E_RUN_ENDED` | block | false | `{action}` | runtime | — |
 | `E_RUN_NOT_ACTIVE` | block | false | `{action}` | runtime | — |

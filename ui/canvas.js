@@ -5,7 +5,7 @@
 import { emptyFlow, parseFlow, exportFlow, semantics } from './flow-yaml.js';
 import { NODE_W, NODE_H, layout as layoutFlow, routeEdges, bounds as graphBounds, panBy, zoomAt as zoomAround, fitView, allInside, minimap as minimapView, minimapPan, clampZoom, toGraph, ZOOM_MIN, ZOOM_MAX } from './canvas-layout.js';
 // Pure progress rules (no DOM): tested by node --test in test/canvas-live.test.js.
-import { pickRun, cellForNode, statusClass, endLine, failureNote, mergeEvents, roundLines } from './canvas-live.js';
+import { pickRun, cellForNode, statusClass, endLine, failureNote, mergeEvents, roundLines, jobForNode, jobProgressText } from './canvas-live.js';
 // #32 step 2: the node panel is built from the catalog's form model.
 import { panelSpec, paramsObject, undeclaredRefs, getPath } from './canvas-panel.js';
 import { nodeKind, formModel, groupControls, testControls } from './canvas-form.js';
@@ -28,6 +28,8 @@ const state = {
   // #96: the viewport over the graph — screen = pan + graph·zoom. Dragging the empty
   // canvas moves `pan`; the wheel / ± zoom around a point; 适应全图 sets both.
   pan: { x: 0, y: 0 },
+  // #96 B: which job blocks are unfolded on the canvas (node id → true)
+  jobsOpen: {},
   blocks: [],
   warnings: [],
   linking: null, // { from, x, y }
@@ -528,6 +530,27 @@ function renderNodes() {
       const b = elt('span', `badge run ${statusClass(prog.cell.status)}`, `${prog.cell.key}·${prog.cell.status}`);
       b.title = prog.reason;
       head.append(b);
+    }
+    // #96 B: a fan-out node is a job — its instances (`<id>~<n>` cells of the same
+    // run) fold under it: 「3/4 完成」 and, when unfolded, each instance's status.
+    // The main node's own badge above stays the job's status from /snapshot.
+    const job = jobForNode(state.cells, n.id);
+    if (job) {
+      node.classList.add('node-job');
+      const summary = elt('div', 'job-summary');
+      const open = Boolean(state.jobsOpen?.[n.id]);
+      const fold = elt('button', 'job-fold', open ? '▾' : '▸');
+      fold.type = 'button';
+      fold.title = '展开 / 收起这个 job 的实例';
+      fold.dataset.job = n.id;
+      fold.addEventListener('click', (ev) => { ev.stopPropagation(); state.jobsOpen = { ...(state.jobsOpen ?? {}), [n.id]: !(state.jobsOpen ?? {})[n.id] }; render(); });
+      summary.append(fold, elt('span', 'job-count', jobProgressText(job)), elt('span', 'job-total', `（共 ${job.total} 个实例${job.failed ? `，失败 ${job.failed}` : ''}）`));
+      node.append(summary);
+      if (open) {
+        const ul = elt('ul', 'job-instances');
+        for (const c of job.cells) ul.append(elt('li', `status-${statusClass(c.status)}`, `${c.name} · ${c.status}`));
+        node.append(ul);
+      }
     }
     // #74: an archive node has its own colour and says what it collects
     if (n.type === 'archive') {

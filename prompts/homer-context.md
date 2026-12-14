@@ -64,8 +64,8 @@
  - 2. 与蓝鲸 job 的对应与差异：保留的蓝鲸式概念只有「并行分组、组内每个实例有状态、整组有汇总状态、可展开看每个实例」。
  - 3. 要水平扩展（多机）需要改的运行语义，以及为什么先不做：现状是 单 run 单事件流：<run>/events.jsonl 由单个 orchestrator 顺序追加，事件序号 seq
  - 4. 近期更便宜的替代（已选）：1. 节点级 fanout 并发（本次）：同一节点对数组每一项并发执行，默认并发 2、上限 max。
- - 5. fanout 运行语义（#96 B 的实现口径）：- over 可以是 {{params.<name>}} / {{<node>.outputs.<name>}} 解析出的 json 数组；
- - 6. 建议现在做哪一步：按 #96 B 的已定方案做 节点级 fanout + job 折叠视图（单机、进程内并发）；跨机器调度保持
+ - 5. fanout 运行语义（#96 B 已实现，src/fanout.js + src/run.js）：yaml
+ - 6. 建议现在做哪一步：已完成：节点级 fanout + job 折叠视图（单机、进程内并发，PR #96 B）；跨机器调度保持
 
 ## docs/runtime-binding.md
 - 接真实 agent 运行时：需要先定的边界（M2-B 第 1 步）：状态：提案，待拍板。本文只写「接真运行时要把哪些边界定死」和现有代码在这几处的实际行为，选哪家运行时、谁持有凭据、计费算谁的，留「待 shangxinha 定」。
@@ -104,6 +104,9 @@
 ### examples/daily-news
 - 用途：一个只用普通节点（type: script / type: judge）搭起来的网站：抓取 → 去重 → 判断 → 摘要 → 发布页。不调模型，构建过程离线；feed 只从本机文件或 127.0.0.1 取（测试里的假 HTTP 服务就是 127.0.0.1）。
 - 文件：examples/daily-news/flows/daily.yaml
+### examples/fanout-gallery
+- 用途：一个节点并行做多件同款事（节点级 fanout，一个 job 5 个实例）：按参数里的 5 个主题，各自写一张单文件页面（内嵌 SVG），最多 2 个实例同时跑，最后把 5 张页面一起归档。跑法 forge run --flow examples/fanout-gallery/flows/fanout-gallery.yaml。
+- 文件：examples/fanout-gallery/flows/fanout-gallery.yaml
 ### examples/quant-steps
 - 用途：用普通节点（script + judge，不调模型、不碰外网、不接下单）搭的一条最小回测：读入 → 清洗 → 算信号 → 数窗口 → 判断。数据是自己造的假行情，不接真实账户。
 - 文件：examples/quant-steps/flows/quant-fail-demo.yaml、examples/quant-steps/flows/quant-steps.yaml
@@ -125,6 +128,10 @@
 - enough（judge）：判定读 dedup.unique；产出 （无；判定成立 → 通过、不成立 → 失败） → 给 digest（通过时走）、fetch（失败时走）
 - digest（script）：产出 digest:json → 给 publish.digest
 - publish（script）：产出 page:json → 最后一步，没人再读它的产出
+
+### examples/fanout-gallery（examples/fanout-gallery/flows/fanout-gallery.yaml）
+- paint（script）：产出 out:json → 最后一步，没人再读它的产出
+- collect（archive）：产出 （无） → 最后一步，没人再读它的产出
 
 ### examples/quant-steps（examples/quant-steps/flows/quant-fail-demo.yaml）
 - load（script）：产出 raw:json → 给 clean.raw

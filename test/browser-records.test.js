@@ -108,3 +108,106 @@ test(`#57 the records page: the picked step opens beside the graph, a failed ste
     close();
   }
 });
+
+// #96 B: a fan-out node is a job — the records page folds its instances under the
+// main step's row (3/4 完成, unfold to see each), and the canvas node shows the same
+// fold. One real CLI run in a temp project makes the events; the browser only reads.
+test(`#96 B the records page and the canvas fold a fan-out job: 4/4 (失败 1), unfold shows each instance${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const root = project();
+  fs.mkdirSync(path.join(root, 'flows'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'scripts', 'one.mjs'), `import fs from 'node:fs';
+const item = JSON.parse(process.env.FORGE_SCRIPT_INPUTS || '{}').item;
+fs.writeFileSync('out.json', JSON.stringify({ echo: item.id }));
+if (item.fail) { console.error('fail'); process.exit(1); }
+`);
+  fs.writeFileSync(path.join(root, 'flows', 'fan.yaml'), `id: fan
+version: 1
+entry: start
+nodes:
+  - id: start
+    type: start
+    params:
+      topics:
+        type: string
+        default: '[{"id":"a"},{"id":"b","fail":true},{"id":"c"},{"id":"d"}]'
+  - id: prompt
+    type: script
+    run: node $PROJECT/scripts/one.mjs
+    fanout: { over: "{{params.topics}}", as: item, max: 2 }
+    outputs: { out: { type: json } }
+edges:
+  - { from: start, to: prompt }
+`);
+  const cli = spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--run', 'fan-run', '--flow', 'flows/fan.yaml'], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
+  assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+  const { port, close } = await serve(root);
+  const b = await launch(browser);
+  try {
+    // records page: the main row has the job fold; instance rows hidden until unfolded
+    const rec = await runInPage(b.port, `http://127.0.0.1:${port}/records#fan-run`, `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < 80 && !document.querySelector('#steps tbody tr'); i++) await wait(100);
+      await wait(300);
+      const rows = () => [...document.querySelectorAll('#steps tbody tr')];
+      const mainRow = rows().find((tr) => tr.dataset.step === 'prompt@1');
+      const jobRow = rows().find((tr) => tr.className.includes('job-row'));
+      const before = {
+        mainExists: !!mainRow,
+        mainHasFailed: /失败/.test(mainRow?.querySelector('td.status-failed')?.textContent ?? ''),
+        jobText: jobRow?.textContent ?? '',
+        instancesBefore: rows().filter((tr) => tr.className.includes('job-instance')).length,
+        topLevelInstancesBefore: rows().filter((tr) => tr.dataset.step && tr.dataset.step.startsWith('prompt~')).length,
+      };
+      jobRow?.querySelector('button.job-toggle')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await wait(200);
+      const after = {
+        instances: rows().filter((tr) => tr.className.includes('job-instance')).map((tr) => [tr.dataset.step, tr.querySelector('td.status-failed, td.status-ok')?.textContent ?? '']),
+        topLevelInstances: rows().filter((tr) => tr.dataset.step && tr.dataset.step.startsWith('prompt~') && !tr.className.includes('job-instance')).length,
+      };
+      return JSON.stringify({ before, after });
+    })()`, { settleMs: 1200 });
+    assert.equal(rec.exception, null, rec.exception);
+    assert.deepEqual(rec.errors, []);
+    const rr = JSON.parse(rec.value);
+    assert.equal(rr.before.mainExists, true, 'the main node keeps its own row');
+    assert.equal(rr.before.mainHasFailed, true, 'the main row is the failed job');
+    assert.match(rr.before.jobText, /job prompt：4\/4 完成/, `job progress on the records page: ${rr.before.jobText}`);
+    assert.match(rr.before.jobText, /失败 1/);
+    assert.equal(rr.before.instancesBefore, 0, 'instances are folded at first');
+    assert.equal(rr.before.topLevelInstancesBefore, 0, 'instances are not separate top-level rows');
+    assert.deepEqual(rr.after.instances.map(([k]) => k), ['prompt~1@1', 'prompt~2@1', 'prompt~3@1', 'prompt~4@1'], 'unfolded: each instance listed in input order');
+    assert.match(rr.after.instances.find(([k]) => k === 'prompt~2@1')[1], /失败/);
+    assert.equal(rr.after.topLevelInstances, 0);
+
+    // canvas: the fan-out node shows 「3/4 完成」 and folds/unfolds its instances
+    const cv = await runInPage(b.port, `http://127.0.0.1:${port}/ui?run=fan-run`, `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < 200 && !window.__canvas?.ready; i++) await wait(50);
+      window.__canvas.openText(${JSON.stringify(fs.readFileSync(path.join(root, 'flows', 'fan.yaml'), 'utf8'))}, 'flows/fan.yaml');
+      await wait(300);
+      for (let i = 0; i < 200 && ![...document.querySelectorAll('#nodes .node')].some((n) => n.classList.contains('node-job')); i++) await wait(50);
+      await wait(300);
+      const node = [...document.querySelectorAll('#nodes .node')].find((n) => n.classList.contains('node-job'));
+      const before = { found: !!node, id: node?.dataset.id, summary: node?.querySelector('.job-summary')?.textContent ?? '', instances: node?.querySelectorAll('.job-instances li').length ?? -1, badge: node?.querySelector('.badge.run')?.textContent ?? '' };
+      node?.querySelector('button.job-fold')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await wait(200);
+      const node2 = [...document.querySelectorAll('#nodes .node')].find((n) => n.classList.contains('node-job'));
+      const after = { instances: [...(node2?.querySelectorAll('.job-instances li') ?? [])].map((li) => li.textContent), summary: node2?.querySelector('.job-summary')?.textContent ?? '' };
+      return JSON.stringify({ before, after });
+    })()`, { settleMs: 1200 });
+    assert.equal(cv.exception, null, cv.exception);
+    assert.deepEqual(cv.errors, []);
+    const cc = JSON.parse(cv.value);
+    assert.equal(cc.before.found, true, 'the fan-out node is drawn as a job');
+    assert.equal(cc.before.id, 'prompt');
+    assert.match(cc.before.summary, /4\/4 完成/, `job count on the canvas node: ${cc.before.summary}`);
+    assert.match(cc.before.summary, /失败 1/);
+    assert.match(cc.before.badge, /failed/, 'the node badge says the job failed');
+    assert.deepEqual(cc.after.instances.map((t) => t.trim()), ['prompt~1 · ok', 'prompt~2 · failed', 'prompt~3 · ok', 'prompt~4 · ok']);
+  } finally {
+    b.close();
+    close();
+  }
+});

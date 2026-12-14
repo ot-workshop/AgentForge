@@ -63,3 +63,29 @@ export function mergeEvents(state, items) {
 export function roundLines(cells) {
   return (Array.isArray(cells) ? cells : []).map((c) => ({ key: c.key, status: c.status, lastSeq: c.lastSeq }));
 }
+
+// #96 B: the fan-out node's job — the instances of `nodeId` in the selected run's
+// cells (`/snapshot`'s stages[]): cells whose stage is `<nodeId>~<n>`. Returns
+// { status, key, iteration, total, done, ok, failed, running, cells } or null when
+// the node has no cell in this run. All values are the server's own words.
+export function jobForNode(cells, nodeId) {
+  const main = cellForNode(cells, nodeId);
+  if (!main) return null;
+  const prefix = `${nodeId}~`;
+  const insts = (Array.isArray(cells) ? cells : [])
+    .filter((c) => c && typeof c.stage === 'string' && c.stage.startsWith(prefix) && /^\d+$/.test(c.stage.slice(prefix.length)))
+    .map((c) => ({ name: c.stage, n: Number(c.stage.slice(prefix.length)), status: c.status, iteration: c.iteration ?? 1, key: c.key, lastSeq: c.lastSeq }))
+    .sort((a, b) => a.n - b.n);
+  // a node with no instance cell is not a job (every ordinary node)
+  if (!insts.length) return null;
+  const ok = insts.filter((c) => c.status === 'ok').length;
+  const failed = insts.filter((c) => c.status === 'failed').length;
+  const running = insts.filter((c) => c.status === 'running').length;
+  return { status: main.status, key: main.key, iteration: main.iteration ?? 1, total: insts.length, done: ok + failed, ok, failed, running, cells: insts };
+}
+
+// One line for a job: `3/4 完成` (0/0 when the node has no instances yet).
+export function jobProgressText(job) {
+  if (!job) return '';
+  return `${job.done}/${job.total} 完成`;
+}

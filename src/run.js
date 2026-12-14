@@ -33,6 +33,7 @@ import { isPlainNode, parseScriptCommand, fillCommand, evalJudge, scriptEnv, rea
 import { connectionOf, runCallNode } from './connectors.js';
 import { collectArchive } from './archive.js';
 import { providerLaunch, readProvider, providerNodeIds, PROVIDER_EXECUTORS } from './runtime/providers.mjs';
+import { fanoutOf, itemsOf, instanceStage, instanceWith, parseParamArray, resumePlan, aggregate, pool, checkFanoutNode } from './fanout.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
 const DEFAULT_STAGE_TIMEOUT_S = 120;
@@ -89,6 +90,9 @@ function resolveValueTemplate(value, { produced, stage }) {
   const m = /^\{\{\s*([A-Za-z0-9_-]+)\.([a-z][a-z0-9_-]*)\s*\}\}$/.exec(value);
   if (!m) return value;
   const [, node, out] = m;
+  // #96 B: a `{{params.k}}` that survived `expandParams` (given as an array value)
+  // is not a node reference — return it as it is
+  if (node === 'params') return value;
   const key = [...produced.keys()].filter((k) => k.startsWith(`${node}@`)).sort((a, b) => Number(b.split('@')[1]) - Number(a.split('@')[1]))[0];
   if (!key || !produced.get(key).has(out)) {
     const err = structuredError({ code: 'E_UNBOUND_INPUT', severity: 'block', locatable: false, path: `${stage}#with`, ids: [stage], fix: { input: out, from: node, reason: 'that node has not produced this output earlier in this run' } });
@@ -126,6 +130,84 @@ export function bindAgentWith(doc, stage, produced = new Map(), params = {}) {
   return { with: out };
 }
 
+
+// #96 B: the fan-out branch of a node. One **job** = the node and its instances: the
+// node runs once per element of `fanout.over` (a JSON array), at most `fanout.max` at
+// once, each instance in its own node dir `<stage>~<i>@1` and its own record; the
+// main node is one stage.end whose `outputs.items` is `[instance outputs…]` in input
+// order. Any instance failing fails the node, successes are kept, and a `cache: reuse`
+// node on a later run fills only what failed. Nothing here starts a real runtime when
+// `forceFake` is set (the canvas demo path) — the fake runner is a child process and
+// the pool runs them concurrently.
+async function runFanout({ stage, nodeDef, plain, isCall, fan, items, withValues, ctx, runParams, runDir, rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin, quota, runtimeCalls, stageTimeoutS, writer, creds, id, prevArtifacts, recalled, nodeWith, forceFake, prior, providerKeys, ctxValues }) {
+  const started = Date.now();
+  const plan = resumePlan(items, prior);
+  const results = new Array(items.length);
+  for (const [i, outputs] of plan.cached) results[i] = { index: i, item: items[i], status: 'ok', outputs, cached: true };
+  const timeoutS = effectiveTimeoutS(nodeDef, stageTimeoutS) ?? DEFAULT_STAGE_TIMEOUT_S;
+  const worker = async ({ index, item }) => {
+    const inst = instanceStage(stage, index + 1);
+    const itemWith = instanceWith(withValues, item, fan.as);
+    const instNodeWith = instanceWith(nodeWith, item, fan.as);
+    // credentials are the node's own (per node, not per item): already resolved
+    const instCtx = { ...ctx, stage: inst, with: itemWith };
+    const contextSha = writeContext(runDir, inst, 1, instCtx);
+    writeWarnIfHalf(writer, runDir, id, inst);
+    const instStart = (payload = {}) => writer.append({ run_id: id, stage: inst, iteration: 1, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.start', payload: { inputs: [], contextSha256: contextSha, timeout_s: timeoutS, ...payload } });
+    const instEnd = (payload) => writer.append({ run_id: id, stage: inst, iteration: 1, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload });
+    instStart({ fanout: { of: stage, index: index + 1, total: items.length, item } });
+    if (plain || isCall) {
+      let pres;
+      if (plain) {
+        const cmdDef = typeof nodeDef.run === 'string' ? { ...nodeDef, run: expandParams(nodeDef.run, runParams) } : nodeDef;
+        pres = await runPlainNode({ node: cmdDef, kind: nodeDef.type, rootDir, runDir, stage: inst, iteration: 1, withValues: itemWith, values: ctxValues, stageTimeoutS: timeoutS, credentialEnv: creds.env });
+        instEnd({ status: pres.status, submit: pres.submit, tools: [], ...(pres.error ? { error: pres.error } : {}), ...(pres.aborted ? { stoppedBy: { name: String(pres.aborted.name), at: pres.aborted.at ?? null }, reason: pres.aborted.reason ?? '' } : {}) });
+        if (pres.aborted) return { index, item, status: 'failed', outputs: null, error: pres.error, aborted: true };
+        return { index, item, status: pres.status, outputs: pres.submit?.outputs ?? null, error: pres.error ?? null };
+      }
+      const cres = await runCallNode({ node: nodeDef, rootDir, runDir, stage: inst, iteration: 1, inputs: { ...itemWith }, credentialEnv: creds.env, values: ctxValues, callValues: new Map(), stageTimeoutS: timeoutS, connection: connectionOf({ rootDir, flowEnv: process.env }) });
+      instEnd({ status: cres.status, submit: cres.submit, tools: [], ...(cres.error ? { error: cres.error } : {}) });
+      return { index, item, status: cres.status, outputs: cres.submit?.outputs ?? null, error: cres.error ?? null };
+    }
+    // agent node (or block-backed node): the shared agent turn, one per instance,
+    // the runtime quota shared across the job (runtimeCalls is the run's counter)
+    let agentTurn;
+    try {
+      agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin, quota, runtimeCalls, runParams, runId: id, runDir, stage: inst, iteration: 1, writer, creds, nodeDef, stageTimeoutS, prevArtifacts, recalled, nodeWith: instNodeWith, forceFake });
+    } catch (e) {
+      if (e && e.code === 'E_RUNTIME_NO_ARTIFACT' && !e.interrupted) agentTurn = { res: { status: 'failed', submit: null, submitError: e, procLeft: null, aborted: null }, checksWritten: false, credentialValues: Object.values(creds.env), procLeft: null, aborted: null };
+      else throw e;
+    }
+    const res = agentTurn.res;
+    if (agentTurn.aborted) {
+      const stoppedBy = { name: String(agentTurn.aborted.name), at: agentTurn.aborted.at ?? null };
+      const error = structuredError({ code: 'E_STAGE_ABORTED', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${inst}`, ids: [`stage:${inst}`], fix: { action: 'rerun-from-here', run_id: id, stage: inst } });
+      if (agentTurn.procLeft) writer.append(agentTurn.procLeft);
+      instEnd({ status: 'failed', submit: null, tools: [], error, stoppedBy, reason: agentTurn.aborted.reason ?? '' });
+      return { index, item, status: 'failed', outputs: null, error: agentTurn.aborted, aborted: true };
+    }
+    if (res.crash) {
+      const reason = res.stderr.trim().split('\n')[0] || 'runner crashed';
+      // a crash has no stage.end (A5.8); the instance's outcome is failed for the job
+      return { index, item, status: 'failed', outputs: null, error: structuredError({ code: 'E_STAGE_CRASHED', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${inst}`, ids: [`stage:${inst}`], fix: { action: 'the runner crashed', reason } }) };
+    }
+    const scrubSubmit = (x) => redactValues(x, agentTurn.credentialValues);
+    const judged = judgeSubmit({ res, checksWritten: agentTurn.checksWritten, id, stage: inst, flowRecord });
+    let submit = res.submit && typeof res.submit === 'object' ? scrubSubmit(res.submit) : res.submit;
+    submit = redactValues(submit, providerKeys);
+    const subErr = res.submitError ? redactValues(res.submitError, providerKeys) : null;
+    instEnd({ status: judged.status, submit: submitForEvent(submit), tools: toolList(submit), ...(judged.error ? { error: subErr ?? judged.error } : subErr ? { error: subErr } : {}), ...(agentTurn.memoryHit ? { memory: { hit: { id: agentTurn.memoryHit.id, from_run: agentTurn.memoryHit.from_run, from_stage: agentTurn.memoryHit.from_stage } } } : {}) });
+    if (agentTurn.procLeft) writer.append(agentTurn.procLeft);
+    return { index, item, status: judged.status, outputs: submit?.outputs ?? null, error: judged.error ? (subErr ?? judged.error) : subErr };
+  };
+  // only the items `resumePlan` left to run (a `cache: reuse` node after a failed
+  // job keeps the instances that succeeded); the pool returns them in run order
+  const todo = plan.todo;
+  const done = await pool(todo.length, fan.max, async (k) => worker(todo[k]));
+  for (let k = 0; k < todo.length; k++) results[todo[k].index] = done[k];
+  const agg = aggregate({ stage, results, total: items.length, max: fan.max, durationMs: Date.now() - started });
+  return { ...agg, aborted: results.some((r) => r && r.aborted) };
+}
 
 export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, allowDrift, runtime = null, runtimeBin = undefined, runtimePinned = undefined, runtimePinnedWasFlag = false, agentBins = {}, params = {}, maxRuntimeCalls, stageTimeoutS, resume = null, acceptFlowChange = false, openedBy = null, parent = null, trigger = null, strictStart = undefined, forceFake = false }) {
   // #85: a run id names one directory under `.forge/runs` — checked here, before the
@@ -200,6 +282,9 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       for (const n of doc?.nodes ?? []) {
         const e = n?.runtime && (n.runtime.executor ?? n.runtime.runner);
         if (e !== undefined && (typeof e !== 'string' || !EXECUTOR_NAMES.includes(e))) out.push(structuredError({ code: 'E_UNKNOWN_EXECUTOR', severity: 'block', locatable: false, path: `nodes.${n.id}.runtime`, ids: [n.id], fix: { executor: e ?? null, from: 'node.runtime', use: EXECUTOR_NAMES } }));
+      }
+      for (const n of doc?.nodes ?? []) {
+        for (const p of checkFanoutNode(n)) out.push(structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `nodes.${n.id}.${p.field}`, ids: [n.id], fix: p }));
       }
       return out;
     })();
@@ -518,6 +603,9 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
           ? JSON.parse(JSON.stringify(nodeDef.with), (k, v) => (typeof v === 'string' ? expandParams(v, runParams) : v))
           : (nodeDef.with ?? {});
       }
+      // #96 B: the fan-out node itself binds its inputs once (the template in `over`
+      // is resolved below); each instance binds its own `with` from the same node
+      // with the element under `as` on top (see the fan-out branch after stage.start).
       if (agentBindError) {
         writeWarnIfHalf(writer, runDir, id, null);
         writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: agentBindError.code, stage } });
@@ -591,7 +679,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       // a codex home made at this point used to leave a second one behind on aborts)
       const providerKey = providerKeyOf(stage);
       const reuseCreds = () => ({ ...creds.env, ...(providerKey ? { provider: providerKey } : {}) });
-      if (reuseEnabled(nodeDef) && !providerNodes.has(stage)) {
+      if (reuseEnabled(nodeDef) && !providerNodes.has(stage) && !fanoutOf(nodeDef)) {
         const hit = findReusable({ rootDir, doc, node: nodeDef, flowRecord, nodeWith, contextSha, params: runParams, credentials: reuseCreds(), stageTimeoutS: effectiveTimeoutS(nodeDef, stageTimeoutS) });
         if (hit) {
           const payload = reusedPayload({ candidate: hit.candidate, submit: hit.submit });
@@ -627,6 +715,67 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         // of the call (the same bytes the child run's manifest will record).
         payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), ...(isFinallyNode(nodeDef) ? { finally: true } : {}), ...(isPipeline ? { pipeline: { path: pipelineRecordPath(nodeDef.pipeline, rootDir), sha256: pipelineSha(nodeDef.pipeline, rootDir), version: nodeDef.version ?? null, wait: nodeDef.wait ?? 'blocking' } } : {}) },
       });
+      // #96 B: a fan-out node — resolve `over` once, then run the node's instances
+      // concurrently (see runFanout). The node's own stage.start was written above;
+      // its one stage.end below is the job's summary.
+      const fan = fanoutOf(nodeDef);
+      if (fan) {
+        const rawOver = (() => {
+          const v = resolveValueTemplate(fan.over, { produced: ctxValues, stage, callValues });
+          // a parameter given through `params` (runParams) is read as the run resolved it
+          const m = /^\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}$/.exec(fan.over);
+          return m ? parseParamArray(Object.hasOwn(runParams, m[1]) ? runParams[m[1]] : v) : v;
+        })();
+        const { items, error: overErr } = itemsOf(rawOver, stage);
+        if (overErr) {
+          writeWarnIfHalf(writer, runDir, id, stage);
+          writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload: { status: 'failed', submit: null, tools: [], error: overErr } });
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: overErr.code, stage } });
+          writer.sync();
+          writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
+          return { exitCode: 1, runId: id, error: overErr };
+        }
+        // a previous job of this same node with the same items (a rerun): for a
+        // `cache: reuse` node the successful instances are kept and only the failed
+        // items run again (a job is never reused wholesale — a failed one must rerun)
+        const prior = reuseEnabled(nodeDef) ? previousJob(rootDir, flowRecord, stage, items) : null;
+        const agg = await runFanout({ stage, nodeDef, plain, isCall, fan, items, withValues, ctx, runParams, runDir, rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin: agentBins && Object.hasOwn(agentBins, stage) ? String(agentBins[stage]) : null, quota, runtimeCalls, stageTimeoutS, writer, creds, id, prevArtifacts, recalled, nodeWith, forceFake, prior, providerKeys, ctxValues });
+        const payload = {
+          status: agg.status,
+          submit: agg.submit,
+          tools: [],
+          fanout: { total: agg.counts.total, ok: agg.counts.ok, failed: agg.counts.failed, max: fan.max, as: fan.as, items: agg.items, okIndexes: agg.okIndexes, results: agg.results },
+          ...(agg.error ? { error: agg.error } : {}),
+        };
+        writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload });
+        if (agg.submit?.outputs) ctxValues.set(`${stage}@${iteration}`, new Map(Object.entries(agg.submit.outputs)));
+        if (agg.aborted) {
+          const stoppedBy = { name: 'abort', at: new Date().toISOString() };
+          const __ = await maybeFinally();
+          writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'aborted', code: 'E_STAGE_ABORTED', stoppedBy, ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
+          writer.sync();
+          writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'aborted', runStartedAt: runStart.ts, drift: driftAccepted });
+          return { exitCode: 1, runId: id, error: agg.error };
+        }
+        const takenF = pickEdge(graph.out.get(stage) ?? [], agg.status, agg.submit?.status);
+        if (!takenF) {
+          if (agg.status !== 'ok') {
+            const __ = await maybeFinally();
+            writer.append({ run_id: id, stage: null, actor: { kind: 'orchestrator', name: 'forge' }, type: 'run.end', payload: { status: 'failed', code: endCode(agg.error, agg.submit), stage, ...(__.errors.length ? { finallyErrors: __.errors } : {}) } });
+            writer.sync();
+            writeManifest(runDir, { runId: id, flowPath, flowRecord, blocks, status: 'failed', runStartedAt: runStart.ts, drift: driftAccepted });
+            return { exitCode: 1, runId: id, error: agg.error };
+          }
+          const next = graph.linear ? graph.nodes[graph.nodes.indexOf(stage) + 1] : null;
+          if (next == null) break;
+          pending = null;
+          cursor = next;
+          continue;
+        }
+        pending = takenF.raw;
+        cursor = takenF.edge.to;
+        continue;
+      }
       if (isPipeline) {
         const sub = await runSubPipeline({
           node: nodeDef, parentRun: id, stage, iteration, rootDir, runDir,
@@ -2328,10 +2477,15 @@ function blockOutputs(rootDir, doc, stage) {
   }
 }
 
+// #96 B: an instance's name already carries its `~i` (`prompt~2`), so its context
+// and its cell key are `prompt~2@1` — the same `<name>@<iteration>` rule the main
+// stage follows, with the name holding a `~`.
+const contextKey = (stage, iteration) => `${stage}@${iteration}`;
+
 function writeContext(runDir, stage, iteration, ctx) {
   const dir = path.join(runDir, 'context');
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${stage}@${iteration}.json`);
+  const file = path.join(dir, `${contextKey(stage, iteration)}.json`);
   const body = canonicalJson(ctx);
   fs.writeFileSync(file, body + '\n');
   return sha256Hex(body + '\n');
@@ -2463,7 +2617,7 @@ function ensureTrailingNewline(writer, runId) {
 // inside its own process group, under the stage deadline, and may only leave
 // `<output>.json` files; a judge starts nothing. Both return a Submit-shaped
 // object, so the walk, rerun and the records page treat them like any stage.
-async function runPlainNode({ node, kind, rootDir, runDir, stage, iteration, withValues, values, stageTimeoutS }) {
+async function runPlainNode({ node, kind, rootDir, runDir, stage, iteration, withValues, values, stageTimeoutS, credentialEnv = {} }) {
   const started = Date.now();
   const timeoutErr = () => structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'stage', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise --stage-timeout', stage, timeout_s: stageTimeoutS } });
   const nodeDir = nodeWorkdir({ runDir, stage, iteration });
@@ -2513,7 +2667,9 @@ async function runPlainNode({ node, kind, rootDir, runDir, stage, iteration, wit
   return new Promise((resolve) => {
     // `node x.mjs` in a bare container has no PATH; the script's own directory and
     // the project are on it, and `$NODE_DIR` / `$PROJECT` name their files.
-    const env = scriptEnv({ base: process.env, inputs: withValues, nodeDir });
+    // #96 B: a fan-out instance passes the node's own credential env (resolved once
+    // for the node); a plain node without one keeps the old shape ({})
+    const env = scriptEnv({ base: process.env, credentialEnv, inputs: withValues, nodeDir });
     env.PATH = [path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin', nodeDir, rootDir, env.PATH].filter(Boolean).join(':');
     env.NODE_PATH = [path.join(rootDir, 'node_modules'), env.NODE_PATH].filter(Boolean).join(':');
     const filled = fillCommand(argv, { nodeDir, rootDir });
@@ -2624,6 +2780,8 @@ function reuseCandidates({ rootDir, flowRecord, stage }) {
     if (!events.some((e) => e.type === 'run.start' && e.payload?.flow && flowRecord && path.resolve(String(e.payload.flow)) === path.resolve(String(flowRecord)))) continue;
     for (const e of events) {
       if (e.type !== 'stage.end' || e.stage !== stage || !e.payload?.fingerprint) continue;
+      // #96 B: an instance's own fingerprint is a different thing from its node's
+      if (e.payload?.fanout) continue;
       out.push(candidateOf({ runId: rid, event: e }));
     }
   }
@@ -2635,4 +2793,28 @@ function findReusable({ rootDir, doc, node, flowRecord, nodeWith, contextSha, pa
   const fp = fingerprint(stepParts({ rootDir, doc, node, flowRecord, nodeWith, contextSha, params, credentials, stageTimeoutS }));
   const candidate = chooseReuse({ fingerprint: fp, candidates: reuseCandidates({ rootDir, flowRecord, stage: node.id }) });
   return candidate ? { fingerprint: fp, candidate, submit: candidate.submit } : null;
+}
+
+// #96 B: the last finished stage.end of this fan-out node (same flow path, earlier
+// run) whose items equal `items` — the record a `cache: reuse` node resumes from.
+// Only a finished job counts, ok or failed; its successful instances are the ones
+// `resumePlan` keeps; a failed instance is run again.
+function previousJob(rootDir, flowRecord, stage, items) {
+  const runsDir = path.join(rootDir, '.forge', 'runs');
+  let names;
+  try { names = fs.readdirSync(runsDir).sort().reverse(); } catch { return null; }
+  for (const rid of names) {
+    const file = path.join(runsDir, rid, 'events.jsonl');
+    if (!fs.existsSync(file)) continue;
+    let events;
+    try { events = readEvents(file).events; } catch { continue; }
+    if (!events.some((e) => e.type === 'run.start' && e.payload?.flow && flowRecord && path.resolve(String(e.payload.flow)) === path.resolve(String(flowRecord)))) continue;
+    const ends = events.filter((e) => e.type === 'stage.end' && e.stage === stage && e.payload?.fanout && Array.isArray(e.payload.fanout.items));
+    const last = ends[ends.length - 1];
+    if (!last) continue;
+    // only an unbroken attempt counts: an aborted run's job is not a basis to fill from
+    if (events.some((e) => e.type === 'run.end' && e.payload?.status === 'aborted')) continue;
+    return { run: rid, items: last.payload.fanout.items, okIndexes: last.payload.fanout.okIndexes ?? [], results: last.payload.fanout.results ?? {} };
+  }
+  return null;
 }
