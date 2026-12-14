@@ -63,7 +63,7 @@ export async function launch(browser) {
 
 // Drive the only page: navigate, wait for `document.readyState === complete`, then
 // run one expression (awaiting a Promise result) and return its value.
-export async function runInPage(port, url, expression, { settleMs = 2000, readyMs = 20000 } = {}) {
+export async function runInPage(port, url, expression, { settleMs = 2000, readyMs = 20000, viewport = null } = {}) {
   const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const page = list.find((t) => t.type === 'page') ?? list[0];
   const ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -88,6 +88,8 @@ export async function runInPage(port, url, expression, { settleMs = 2000, readyM
   try {
     await send('Runtime.enable');
     await send('Page.enable');
+    // #95: a layout check needs a window size of its own (the headless default is small)
+    if (viewport) await send('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false });
     const nav = await send('Page.navigate', { url }, 15000);
     if (nav.TIMEOUT) throw new Error(`the page did not answer Page.navigate within 15 s: ${url}`);
     const deadline = Date.now() + readyMs;

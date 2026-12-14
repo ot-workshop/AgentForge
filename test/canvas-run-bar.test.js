@@ -49,11 +49,12 @@ test('#89 the bar is in the page, outside the tabs; the old params table and run
   assert.match(html, /id="run-params"/);
   assert.match(html, /id="run-reset"/);
   assert.match(html, /id="btn-run-bar"/);
-  // it sits after </main> (not inside either tab) and before the run-progress footer
-  // #89 (员工一号): under the canvas row, not below the footer — the page's layout is
-  // one scrolling column, and a bar after </main> sat below the fold
+  // #95: the bar is its own row of the page, right after the working row (`</main>`)
+  // and before the run-progress footer — not inside the right column's tabs, and never
+  // over the canvas. (#89 had put it inside <main> as a wrapped last row; on a long
+  // inspector that row landed under the footer.)
   const bar = html.indexOf('id="run-bar"');
-  assert.ok(bar < html.indexOf('</main>'), 'the bar is inside the main row');
+  assert.ok(bar > html.indexOf('</main>'), 'the bar is its own row after the working row');
   assert.ok(bar > html.indexOf('id="pane-homer"'), 'the bar is after the tabs, not inside one');
   assert.ok(bar < html.indexOf('id="run-fields"'), 'and above the run-progress block');
   // the old two places are gone: no params table in the flow tab, no run panel in the pane

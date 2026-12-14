@@ -482,3 +482,41 @@ test(`#75 the generation box shows the team-rule shape problems beside the YAML$
     close();
   }
 });
+
+// #95 (shangxinha: 选中节点后右侧设置被「运行进度」横条挡住、页面太长): the page is one
+// screen — the working row (palette, canvas, inspector) takes what is left between
+// the header and the run bar, the inspector scrolls inside itself, and the
+// run-progress footer never overlaps it.
+test(`#95 the layout: the inspector ends above the run bar and the run-progress footer — one screen, no overlap${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  const s = await serve(root);
+  const b = await launch(browser);
+  try {
+    for (const [w, h] of [[1280, 720], [1440, 900], [1920, 1080]]) {
+      const r = await runInPage(b.port, `http://127.0.0.1:${s.port}/ui`, `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        for (let i = 0; i < 200 && !window.__canvas?.ready; i++) await wait(25);
+        const sel = document.getElementById('sample');
+        const opt = [...sel.options].find((o) => /animal-bike/.test(o.dataset.file ?? ''));
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('change'));
+        await wait(200);
+        window.__canvas.select({ kind: 'node', id: window.__canvas.state.flow.nodes[1].id });
+        await wait(150);
+        const rect = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom) }; };
+        const insp = rect('inspector'), bar = rect('run-bar'), prog = rect('run-progress');
+        const ie = document.getElementById('inspector');
+        return JSON.stringify({ vw: innerWidth, vh: innerHeight, scrollH: document.documentElement.scrollHeight, insp, bar, prog, inspScrolls: ie.scrollHeight >= ie.clientHeight, inspBottomLeBarTop: insp.bottom <= bar.top + 1, inspBottomLeProgTop: insp.bottom <= prog.top + 1 });
+      })()`, { viewport: { width: w, height: h } });
+      assert.equal(r.exception, null, `${w}x${h}: ${r.exception}`);
+      const g = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
+      assert.equal(g.scrollH, h, `${w}x${h}: the page is one screen`);
+      assert.ok(g.inspBottomLeBarTop, `${w}x${h}: the inspector ends above the run bar (${JSON.stringify(g)})`);
+      assert.ok(g.inspBottomLeProgTop, `${w}x${h}: the inspector ends above the run-progress footer (${JSON.stringify(g)})`);
+      assert.ok(g.inspScrolls, `${w}x${h}: the inspector scrolls inside itself`);
+    }
+  } finally {
+    b.close();
+    s.close();
+  }
+});
