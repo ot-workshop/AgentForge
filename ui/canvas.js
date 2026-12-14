@@ -42,6 +42,10 @@ const state = {
   tab: 'selection',
   panelCollapsed: false,
   homer: { session: null, entries: [], sending: false, since: null, error: null },
+  // #94: the 记忆 tab's two reads (GET /memory, GET /roles) — fetched when the tab is
+  // opened, reloaded when the project changes; never written
+  memory: { loaded: false, loading: false, data: null, error: null },
+  roles: { loaded: false, loading: false, data: null, error: null },
   dirty: false,
   saveStatus: null,
   pipeline: { sending: false, startedAt: null, status: null, errors: [], shape: [], yaml: null, suggested: false, saved: null, saveMsg: null, overwrite: false },
@@ -731,8 +735,8 @@ const HOMER_POLL_MS = 2000;
 const PIPELINE_GIVE_UP_MS = 10 * 60_000 - 15_000;
 
 function renderTabs() {
-  const tabs = { selection: el('tab-selection'), flow: el('tab-flow'), homer: el('tab-homer') };
-  const panes = { selection: el('pane-selection'), flow: el('pane-flow'), homer: el('pane-homer') };
+  const tabs = { selection: el('tab-selection'), flow: el('tab-flow'), homer: el('tab-homer'), memory: el('tab-memory') };
+  const panes = { selection: el('pane-selection'), flow: el('pane-flow'), homer: el('pane-homer'), memory: el('pane-memory') };
   if (!tabs.selection) return;
   for (const [k, b] of Object.entries(tabs)) {
     const on = state.tab === k && !state.panelCollapsed;
@@ -740,7 +744,7 @@ function renderTabs() {
     b.setAttribute('aria-selected', String(on));
     if (!b.dataset.wired) {
       b.dataset.wired = '1';
-      b.addEventListener('click', () => { state.tab = k; state.panelCollapsed = false; render(); if (k === 'homer') homerOpen(); });
+      b.addEventListener('click', () => { state.tab = k; state.panelCollapsed = false; render(); if (k === 'homer') homerOpen(); if (k === 'memory') memoryOpen(); });
     }
   }
   const fold = el('tab-fold');
@@ -762,6 +766,211 @@ function renderTabs() {
     if (wrap) wrap.hidden = false;
   }
   if (state.tab === 'homer' && !state.panelCollapsed) { renderHomer(); wirePipeline(); renderPipeline(); }
+  if (state.tab === 'memory' && !state.panelCollapsed) { renderMemoryPane(); if (!state.memory.loaded && !state.memory.loading) memoryOpen(); }
+}
+
+// ---------- #94: the 记忆 tab (project memory, each agent's notes, agent roles) --------
+// Read-only. Two reads, both of the project named in the URL (`withProject`), both
+// allowed in a read-only project: GET /memory (notes grouped by layer, README fallback)
+// and GET /roles (each agent → responsibility → role). Opening the tab fetches both;
+// a failed read says so in the pane instead of showing an empty list.
+async function memoryOpen() {
+  if (state.memory.loading) return;
+  state.memory.loading = true;
+  const [mem, roles] = await Promise.all([
+    fetch(withProject('/memory'), { headers: { Accept: 'application/json' } }).then(async (r) => ({ ok: r.ok, body: await r.json().catch(() => null) })).catch(() => ({ ok: false, body: null })),
+    fetch(withProject('/roles'), { headers: { Accept: 'application/json' } }).then(async (r) => ({ ok: r.ok, body: await r.json().catch(() => null) })).catch(() => ({ ok: false, body: null })),
+  ]);
+  state.memory = { loaded: true, loading: false, data: mem.ok ? mem.body : null, error: mem.ok ? null : memoryReadError(mem.body, 'GET /memory') };
+  state.roles = { loaded: true, loading: false, data: roles.ok ? roles.body : null, error: roles.ok ? null : memoryReadError(roles.body, 'GET /roles') };
+  renderMemoryPane();
+}
+
+function memoryReadError(body, what) {
+  const e = Array.isArray(body?.errors) ? body.errors[0] : null;
+  const detail = e?.fix?.action ?? e?.message ?? e?.code ?? null;
+  return detail ? `读不到（${what}）：${detail}` : `读不到（${what}）：服务没有正常回应`;
+}
+
+function renderMemoryPane() {
+  const pBody = el('mem-project-body');
+  const aBody = el('mem-agents-body');
+  const rBody = el('mem-roles-body');
+  if (!pBody || !aBody || !rBody) return;
+  [pBody, aBody, rBody].forEach((b) => b.replaceChildren());
+  if (state.memory.error || !state.memory.data) {
+    pBody.append(elt('p', 'mem-empty', state.memory.error ?? '正在读项目记忆…'));
+  } else {
+    renderProjectMemory(pBody, state.memory.data);
+  }
+  if (state.memory.error || !state.memory.data) {
+    aBody.append(elt('p', 'mem-empty', state.memory.error ?? '正在读各 agent 的工作笔记…'));
+  } else {
+    renderAgentNotes(aBody, state.memory.data);
+  }
+  if (state.roles.error || !state.roles.data) {
+    rBody.append(elt('p', 'mem-empty', state.roles.error ?? '正在读 agent 职责…'));
+  } else {
+    renderRoles(rBody, state.roles.data);
+  }
+}
+
+// One note: its id is the summary (click to open the full text and its source); a
+// short preview stays visible while closed. conflicts / supersedes are tags, not edits.
+function memoryNoteEl(note) {
+  const det = elt('details', 'mem-note');
+  det.dataset.id = note.id;
+  const sum = elt('summary', '');
+  sum.append(elt('span', 'mem-id', note.id));
+  det.append(sum);
+  const line = elt('div', 'mem-preview', memoryPreview(note.body));
+  det.append(line);
+  const tags = elt('div', 'mem-meta');
+  if (note.stage) tags.append(elt('span', 'mem-tag', `stage ${note.stage}`));
+  if (note.at) tags.append(elt('span', 'mem-tag', String(note.at).slice(0, 16).replace('T', ' ')));
+  if (note.use) tags.append(elt('span', 'mem-tag', `用过 ${note.use} 次`));
+  if (note.superseded_by) tags.append(elt('span', 'mem-tag superseded', `已被 ${note.superseded_by} 取代`));
+  if (Array.isArray(note.conflicts) && note.conflicts.length) tags.append(elt('span', 'mem-tag conflict', `冲突：${note.conflicts.join('、')}`));
+  det.append(tags);
+  const full = elt('div', 'mem-full');
+  full.append(elt('div', 'mem-meta', `来源：${[note.run ? `run ${note.run}` : null, note.stage ? `stage ${note.stage}` : null, note.iteration ? `第 ${note.iteration} 轮` : null, note.at ? `时间 ${note.at}` : null, note.file].filter(Boolean).join(' · ')}`));
+  if (note.title) full.append(elt('div', 'mem-meta', `标题：${note.title}`));
+  if (note.reason) full.append(elt('div', 'mem-meta', `理由：${note.reason}`));
+  if (Array.isArray(note.supersedes) && note.supersedes.length) full.append(elt('div', 'mem-meta', `取代了：${note.supersedes.join('、')}`));
+  if (Array.isArray(note.conflicts) && note.conflicts.length) full.append(elt('div', 'mem-meta', `与其他结论冲突：${note.conflicts.join('、')}`));
+  full.append(elt('pre', 'mem-text', note.body));
+  det.append(full);
+  return det;
+}
+
+const memoryPreview = (body) => {
+  const one = String(body ?? '').replace(/\s+/g, ' ').trim();
+  return one.length > 80 ? one.slice(0, 80) + '…' : one;
+};
+
+function renderProjectMemory(box, data) {
+  const project = Array.isArray(data.project) ? data.project : [];
+  const groups = Array.isArray(data.groups) ? data.groups : [];
+  const other = Array.isArray(data.other) ? data.other : [];
+  if (!project.length) {
+    box.append(elt('p', 'mem-empty', '这个项目还没有任何项目记忆'));
+    // #94: the README is the butler's background, not a memory note — say so
+    if (data.fallback) {
+      const fb = elt('div', 'mem-fallback');
+      if (data.fallback.missing || data.fallback.body === null) {
+        fb.append(elt('p', '', `发现回退（fallback）：${data.fallback.source ?? 'README.md'} 也不存在或为空，没有可显示的项目背景。`));
+      } else {
+        fb.append(elt('p', '', `以下不是项目记忆，是回退到 ${data.fallback.source}（项目背景，管家答题时读它）：`));
+        fb.append(elt('pre', 'mem-fallback-text', data.fallback.body));
+      }
+      box.append(fb);
+    }
+  }
+  for (const n of project) box.append(memoryNoteEl(n));
+  if (groups.length) {
+    box.append(elt('h4', 'mem-meta', '组记忆（L2 · group）'));
+    for (const n of groups) box.append(memoryNoteEl(n));
+  }
+  if (other.length) {
+    box.append(elt('h4', 'mem-meta', '其他笔记'));
+    for (const n of other) box.append(memoryNoteEl(n));
+  }
+}
+
+function renderAgentNotes(box, data) {
+  const agents = Array.isArray(data.agents) ? data.agents : [];
+  if (!agents.length) {
+    box.append(elt('p', 'mem-empty', '还没有任何 agent 的工作笔记'));
+    return;
+  }
+  for (const a of agents) {
+    const sec = elt('section', 'mem-agent');
+    sec.dataset.owner = a.owner;
+    sec.append(elt('h4', '', `agent ${a.owner}`));
+    if (!Array.isArray(a.notes) || !a.notes.length) {
+      sec.append(elt('p', 'mem-empty', `agent ${a.owner} 还没有工作笔记`));
+    } else {
+      for (const n of a.notes) sec.append(memoryNoteEl(n));
+    }
+    box.append(sec);
+  }
+}
+
+function roleFields(box, r) {
+  const row = (label, value) => {
+    if (value === null || value === undefined || value === '') return;
+    const p = elt('p', 'agent-row');
+    p.append(elt('b', '', `${label}：`), elt('span', '', String(value)));
+    box.append(p);
+  };
+  const list = (label, xs) => {
+    if (!Array.isArray(xs) || !xs.length) return;
+    box.append(elt('p', 'agent-row', `${label}：`));
+    const ul = elt('ul', '');
+    for (const x of xs) ul.append(elt('li', '', x));
+    box.append(ul);
+  };
+  row('agent 名', r.name);
+  if (r.identity?.role) row('角色（identity.role）', r.identity.role);
+  row('responsibility', r.responsibility);
+  row('文件', r.file);
+  if (r.problem) {
+    box.append(elt('p', 'agent-problem', `problem：${r.problem}`));
+    return;
+  }
+  if (!r.role) return;
+  row('职责文件', r.role.file);
+  row('mission', r.role.mission);
+  list('criteria', r.role.criteria);
+  row('may', Array.isArray(r.role.may) && r.role.may.length ? r.role.may.join('、') : null);
+  row('may_not', Array.isArray(r.role.may_not) && r.role.may_not.length ? r.role.may_not.join('、') : null);
+}
+
+function renderRoles(box, data) {
+  const agents = Array.isArray(data.agents) ? data.agents : [];
+  if (!agents.length) {
+    box.append(elt('p', 'mem-empty', '这个项目还没有任何 agent 规范（agents/*.yaml）'));
+    return;
+  }
+  for (const r of agents) {
+    const sec = elt('section', 'mem-agent');
+    sec.dataset.agent = r.name;
+    sec.append(elt('h4', '', `${r.name}${r.identity?.role ? `（${r.identity.role}）` : ''}`));
+    if (r.role?.mission) sec.append(elt('p', 'mem-preview', r.role.mission));
+    else if (r.problem) sec.append(elt('p', 'agent-problem', r.problem));
+    box.append(sec);
+  }
+}
+
+// The agent node's own part of 选中节点: agent name (spec `name`, identity.role),
+// `responsibility` → the role id, and the role's mission/criteria/may/may_not — read
+// from the same GET /roles the 记忆 tab reads (no second copy of the data). Read-only.
+function agentRoleBlock(n) {
+  const sec = elt('section', 'agent-role');
+  sec.id = `agent-role-${n.id}`;
+  sec.append(elt('h4', '', '职责（只读）'));
+  const body = elt('div', 'agent-role-body');
+  body.append(elt('p', 'muted', '正在读 agent 职责…'));
+  sec.append(body);
+  const am = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(n.uses ?? ''));
+  fetch(withProject(`/agent-info?uses=${encodeURIComponent(n.uses)}&node=${encodeURIComponent(n.id)}&runtime=${encodeURIComponent(JSON.stringify(n.runtime ?? null))}`))
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)
+    .then((info) => {
+      if (!info || info.agentMissing || !info.agent?.file) return { missing: info?.agentMissing ?? `这个节点（${n.uses ?? '?'}）没有对应的 agents/*.yaml` };
+      const id = String(info.agent.file).replace(/^agents\//, '').replace(/\.ya?ml$/, '');
+      return fetch(withProject('/roles'), { headers: { Accept: 'application/json' } })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => (j && Array.isArray(j.agents) ? j.agents.find((a) => a.name === id) ?? { name: id, file: info.agent.file, identity: null, responsibility: info.agent.responsibility ?? null, role: null, problem: `GET /roles 里没有 agents/${id}.yaml` } : { name: id, file: info.agent.file, identity: null, responsibility: info.agent.responsibility ?? null, role: null, problem: '读不到 GET /roles' }))
+        .catch(() => ({ name: id, file: info.agent.file, identity: null, responsibility: info.agent.responsibility ?? null, role: null, problem: '读不到 GET /roles（服务不在线？）' }));
+    })
+    .then((r) => {
+      body.replaceChildren();
+      if (r.missing) { body.append(elt('p', 'agent-problem', r.missing)); return; }
+      roleFields(body, r);
+    })
+    .catch(() => { body.replaceChildren(elt('p', 'agent-problem', '读不到 agent 职责（服务不在线？）')); });
+  return sec;
 }
 
 function homerEl(tag, cls, text) {
@@ -1736,6 +1945,9 @@ function renderNodeInspector(box, n) {
   // from the files themselves; a field a file does not set is not shown.
   if (!n.type && n.uses) {
     box.append(agentInfoBlock(n));
+    // #94: an agent node shows the agent it names and its role (mission / criteria /
+    // may / may_not), read-only, from the same GET /roles as the 记忆 tab
+    box.append(agentRoleBlock(n));
   }
 }
 
