@@ -17,6 +17,9 @@
   <input type="file" id="open-file" accept=".yaml,.yml" hidden>
   <button id="btn-open" type="button">打开 YAML</button>
   <select id="sample" aria-label="样例流程"></select>
+  <!-- #92: why the picker is empty, and a way to try again — never silently -->
+  <span id="sample-note" class="hint" hidden></span>
+  <button id="sample-retry" type="button" hidden>重试</button>
   <button id="btn-zoom-out" type="button" title="缩小">−</button>
   <button id="btn-zoom-in" type="button" title="放大">+</button>
 </header>
