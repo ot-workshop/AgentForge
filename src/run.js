@@ -394,6 +394,11 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       payload: {
         flow: flowRecord,
         fake: fake ?? null,
+        // #90: a canvas run says which executor it asked for (a real run's `fake` is
+        // null too — this makes "demo" explicit and "real" visible in the record)
+        ...(trigger && typeof trigger === 'object' && (trigger.executor === 'real' || trigger.executor === 'demo')
+          ? { executor: trigger.executor }
+          : {}),
         // #28: only declared params, already typed; an empty map means "none declared".
         params: runParams,
         // #36: a child run names the run, stage and turn of the sub-pipeline node

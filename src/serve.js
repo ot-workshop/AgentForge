@@ -74,6 +74,29 @@ function runsAllowed(allowRun) {
   return process.env.FORGE_ALLOW_RUN === '1';
 }
 
+// #90: the canvas may ask for a REAL run (each node's own executor and model, which may
+// cost money or use a credential on this machine). That is a deployment decision and
+// off unless the server is started with `REAL_RUN=1` — and never falls back silently:
+// `real` on a server without it is a 403 that says so.
+// `FORGE_AGENT_BIN="stage=/path/to/program[;stage2=/path/to/program2]"` — the same
+// per-node pin the CLI takes as `--agent-bin` (a real run's node keeps its own
+// executor; only its program is the one the person named).
+function agentBinsFromEnv(env = process.env) {
+  const out = {};
+  for (const item of String(env.FORGE_AGENT_BIN ?? '').split(';')) {
+    const i = item.indexOf('=');
+    if (i <= 0) continue;
+    const stage = item.slice(0, i).trim();
+    const bin = item.slice(i + 1).trim();
+    if (stage && bin && path.isAbsolute(bin)) out[stage] = bin;
+  }
+  return out;
+}
+
+function realRunsAllowed(env = process.env) {
+  return env.REAL_RUN === '1';
+}
+
 // One canvas-started run at a time, across every server in this process.
 const RUN_LOCK = { busy: false };
 
@@ -296,7 +319,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     }
     // Canvas "run this flow" (#32 step 3): additive, and off unless enabled.
     if (url.pathname === '/run') {
-      return canvasRun(req, res, { rootDir, allowRun, strictStart: strict });
+      return canvasRun(req, res, { rootDir, allowRun, strictStart: strict, env });
     }
     // Canvas prototype routes (M2-A). They are additive and last: /healthz,
     // /snapshot and /events above are evaluated exactly as before.
@@ -1049,7 +1072,7 @@ function isFlowPath(rel) {
 // `flowPath` must be a flow file inside the project; the parameters go through the
 // same resolveParams as `forge run --param`; the run uses the fake executor only —
 // a real model is a CLI decision a person makes (and answers for).
-function canvasRun(req, res, { rootDir, allowRun, strictStart = false }) {
+function canvasRun(req, res, { rootDir, allowRun, strictStart = false, env = process.env }) {
   if (!runsAllowed(allowRun)) {
     return sendJson(res, 404, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'POST /run is disabled on this server; start it with allowRun: true or FORGE_ALLOW_RUN=1 (local development only)' } })] });
   }
@@ -1058,8 +1081,12 @@ function canvasRun(req, res, { rootDir, allowRun, strictStart = false }) {
   readBody(req).then(async (body) => {
     let input;
     try { input = JSON.parse(body); } catch { input = null; }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return bad(400, 'send {"flowPath": "<path inside the project>", "params": {...}}');
-    if (input.runtime !== undefined) return bad(400, 'the canvas runs the fake executor only; a real model is a CLI decision', 'POST /run runtime');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return bad(400, 'send {"flowPath": "<path inside the project>", "params": {...}, "executor": "demo" | "real"}');
+    if (input.runtime !== undefined) return bad(400, 'a node executor is the flow file\'s business (runtime:), not this request', 'POST /run runtime');
+    if (input.executor !== undefined && input.executor !== 'demo' && input.executor !== 'real') return bad(400, 'executor is demo (the fake executor) or real (each node\'s own executor)', 'POST /run executor');
+    if (input.executor === 'real' && !realRunsAllowed(env)) {
+      return sendJson(res, 403, { errors: [structuredError({ code: 'E_REAL_RUN_DISABLED', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'this server does not run real executors from the canvas (start it with REAL_RUN=1 to allow it); use 演示, or run the flow with forge run from a terminal' } })] });
+    }
     if (typeof input.flowPath !== 'string' || !input.flowPath) return bad(400, 'flowPath is a path relative to the project root', 'POST /run flowPath');
     if (path.isAbsolute(input.flowPath) || input.flowPath.includes('\0') || input.flowPath.replace(/\\/g, '/').split('/').includes('..')) return bad(400, 'flowPath must stay inside the project root', 'POST /run flowPath');
     const flowAbs = path.resolve(rootDir, input.flowPath);
@@ -1097,7 +1124,15 @@ function canvasRun(req, res, { rootDir, allowRun, strictStart = false }) {
     }
     RUN_LOCK.busy = true;
     try {
-      const result = await runLinear({ rootDir, flowPath: flowAbs, params, fake: 'ok' });
+      // demo: the fake runner with its 'ok' answers; real: each node's own executor
+      // (#90 — nothing here grants a node more permission than its flow file says).
+      // The real path names each node's program the way the CLI is tested: a node the
+      // person pinned with `--agent-bin <stage>=<path>` (the CLI's own option), from
+      // an env this server is started with — never a program found on a path nobody
+      // chose (and never the machine's real claude in a test).
+      const agentBins = input.executor === 'real' ? agentBinsFromEnv(env) : {};
+      const executorChosen = input.executor === 'real' ? 'real' : 'demo';
+      const result = await runLinear({ rootDir, flowPath: flowAbs, params, fake: input.executor === 'real' ? null : 'ok', agentBins, trigger: { type: 'canvas', at: new Date().toISOString(), executor: executorChosen } });
       // Only a refusal BEFORE the run started is a 400 with no run: once a run id
       // exists, a failing step is that run's own result (200 with its exit code).
       if (result.beforeWrite) {
