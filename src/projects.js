@@ -5,14 +5,18 @@
 //
 //   <rootDir>/projects.json
 //   { "projects": [
-//       { "name": "正式", "root": ".", "writable": false },
-//       { "name": "测试", "root": "/home/raft/af-work", "writable": true }
+//       { "name": "正式", "root": ".", "run": false, "write": false },
+//       { "name": "测试", "root": "/home/raft/af-work", "run": true, "write": true }
 //   ] }
 //
-// No file: exactly one project, the server's own root, writable — today's behaviour,
+// No file: exactly one project, the server's own root, run + write — today's behaviour,
 // unchanged. `name` is the key a request uses; the root is resolved as given (an
 // absolute path, or one relative to the file's directory) and must be a directory.
-// A read-only project refuses every write route (edit/save a flow, start a run).
+// #93 (shangxinha: 「我看不到权限差异的配置」): two switches per project, not one —
+//   run   — may the canvas start a run in it (`POST /run`; `run.start` included)
+//   write — may a flow/credential/schedule/butler request write into it
+// Looking and downloading are always allowed. The old single `writable` is still read
+// (run = write = writable), so an old table keeps its meaning.
 import fs from 'node:fs';
 import path from 'node:path';
 import { structuredError } from './errors.js';
@@ -30,27 +34,37 @@ export function readProjects(rootDir) {
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch (e) {
     if (e && e.code === 'ENOENT') {
-      return { projects: [{ name: 'default', root: path.resolve(rootDir), writable: true, self: true }] };
+      return { projects: [{ name: 'default', root: path.resolve(rootDir), run: true, write: true, self: true }] };
     }
     return { projects: [], error: bad('fix the project table: it cannot be read', e.code ?? e.message) };
   }
   let doc;
   try { doc = JSON.parse(raw); } catch (e) { return { projects: [], error: bad('fix the project table: it is not JSON', e.message) }; }
-  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.projects)) return { projects: [], error: bad('the project table is {"projects": [{name, root, writable}]}') };
+  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.projects)) return { projects: [], error: bad('the project table is {"projects": [{name, root, run, write}]}') };
   const base = path.dirname(file);
   const projects = [];
   const seen = new Set();
   for (const [i, p] of doc.projects.entries()) {
-    if (!p || typeof p !== 'object') return { projects: [], error: bad(`projects[${i}] is an object {name, root, writable}`) };
+    if (!p || typeof p !== 'object') return { projects: [], error: bad(`projects[${i}] is an object {name, root, run, write}`) };
     if (typeof p.name !== 'string' || !NAME.test(p.name)) return { projects: [], error: bad(`projects[${i}].name is 1-64 letters, digits, _ - . or CJK`, p.name ?? null) };
     if (seen.has(p.name)) return { projects: [], error: bad(`projects[${i}].name "${p.name}" is used twice`) };
     if (typeof p.root !== 'string' || !p.root) return { projects: [], error: bad(`projects[${i}].root is the project directory`, p.root ?? null) };
-    if (typeof p.writable !== 'boolean') return { projects: [], error: bad(`projects[${i}].writable is true or false (a read-only project refuses edits and runs)`, p.writable ?? null) };
+    // #93: run / write are the two switches; the old `writable` still means both
+    const switches = (() => {
+      const legacy = typeof p.writable === 'boolean' ? { run: p.writable, write: p.writable } : null;
+      const run = typeof p.run === 'boolean' ? p.run : legacy?.run;
+      const write = typeof p.write === 'boolean' ? p.write : legacy?.write;
+      if (typeof run !== 'boolean' || typeof write !== 'boolean') return null;
+      // a project that may not write cannot meaningfully run the canvas either: the
+      // run would start from a flow file it cannot save — allowed only deliberately
+      return { run, write };
+    })();
+    if (!switches) return { projects: [], error: bad(`projects[${i}] is {name, root, run: bool, write: bool} (an old table's "writable" means both)`, p.writable ?? null) };
     let dir;
     try { dir = fs.realpathSync(path.resolve(base, p.root)); } catch { return { projects: [], error: bad(`projects[${i}].root "${p.root}" is not a directory`) }; }
     if (!fs.statSync(dir).isDirectory()) return { projects: [], error: bad(`projects[${i}].root "${p.root}" is not a directory`) };
     seen.add(p.name);
-    projects.push({ name: p.name, root: dir, writable: p.writable, self: false });
+    projects.push({ name: p.name, root: dir, run: switches.run, write: switches.write, self: false });
   }
   if (!projects.length) return { projects: [], error: bad('the project table lists no project') };
   return { projects };
@@ -77,14 +91,24 @@ export function pickProject(projects, name) {
   return { project: found };
 }
 
-// A write in a read-only project: the deployed one is for looking and running only.
-export function readOnlyRefusal(project, what) {
+// #93: the three switches in words, for a refusal and for the page
+export function projectSwitches(project) {
+  const mark = (b) => (b ? '✓' : '✗');
+  return { view: true, run: Boolean(project?.run), write: Boolean(project?.write), text: `看 ${mark(true)} 跑 ${mark(project?.run)} 改 ${mark(project?.write)}` };
+}
+
+// A request the project's switches refuse: say which switch, and where it is changed.
+export function projectRefusal(project, kind, what) {
+  const sw = projectSwitches(project);
+  const why = kind === 'run'
+    ? `this project may not run (跑 ✗): ${what} is refused`
+    : `this project may not be written to (改 ✗): ${what} is refused`;
   return structuredError({
-    code: 'E_PROJECT_READ_ONLY',
+    code: kind === 'run' ? 'E_PROJECT_RUN_DISABLED' : 'E_PROJECT_READ_ONLY',
     severity: 'block',
     locatable: false,
     path: `project:${project?.name ?? '?'}`,
     ids: [`project:${project?.name ?? '?'}`],
-    fix: { action: `this project is read-only: ${what} is refused; a change goes through its repository (test project → PR → deploy)`, project: project?.name ?? null },
+    fix: { action: `${why}; the project's 看/跑/改 are changed in the canvas (「项目权限」) or in projects.json`, project: project?.name ?? null, switches: { view: sw.view, run: sw.run, write: sw.write }, switchText: sw.text },
   });
 }

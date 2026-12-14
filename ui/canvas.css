@@ -3,6 +3,11 @@ html, body { height: 100%; margin: 0; }
 body { font: 13px/1.45 system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif; display: flex; flex-direction: column; color: #1f2328; background: #f6f7f9; }
 header { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: #fff; border-bottom: 1px solid #d8dde3; }
 header .spacer { flex: 1; }
+/* #93: the project permissions panel */
+.perms { position: absolute; top: 44px; right: 12px; z-index: 20; background: #fff; border: 1px solid #d8dde3; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); padding: 10px; min-width: 420px; }
+.perms table { border-collapse: collapse; width: 100%; }
+.perms th, .perms td { text-align: left; padding: 3px 8px; border-bottom: 1px solid #eef1f5; font-size: 12px; }
+.perms .err { color: #b42318; }
 header button, header select { font: inherit; padding: 4px 10px; border: 1px solid #c4cad2; background: #fff; border-radius: 6px; cursor: pointer; }
 header button:hover { background: #eef1f5; }
 .banner { color: #8a4b00; background: #fff4e0; border: 1px solid #f0c987; border-radius: 6px; padding: 2px 8px; }

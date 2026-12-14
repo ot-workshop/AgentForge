@@ -83,7 +83,7 @@ export function createPage(doc) {
     const current = body.project?.name ?? null;
     const pick = $('project-pick');
     if (pick && projects.length) {
-      pick.innerHTML = projects.map((p) => `<option value="${esc(p.name)}"${p.name === current ? ' selected' : ''}>${esc(p.name)}${p.writable ? '' : '（只读）'}</option>`).join('');
+      pick.innerHTML = projects.map((p) => `<option value="${esc(p.name)}"${p.name === current ? ' selected' : ''}>${esc(p.name)}（看 ✓ 跑 ${p.run ? '✓' : '✗'} 改 ${p.write ? '✓' : '✗'}）</option>`).join('');
       $('project-row').hidden = false;
       if (pick._bound !== true && typeof pick.addEventListener === 'function') {
         pick.addEventListener('change', () => {
@@ -94,7 +94,7 @@ export function createPage(doc) {
         pick._bound = true;
       }
       if ($('col-project')) $('col-project').hidden = false;
-      if ($('project-note')) $('project-note').textContent = current ? `当前：${current}${body.project?.writable ? '' : '（只读：能看能下载，跑在测试项目里）'}` : '';
+      if ($('project-note')) $('project-note').textContent = body.project ? `当前：${current}（看 ✓ 跑 ${body.project.run ? '✓' : '✗'} 改 ${body.project.write ? '✓' : '✗'}）` : '';
     }
     const rows = body.runs ?? [];
     const tbody = $('runs').querySelector('tbody');
