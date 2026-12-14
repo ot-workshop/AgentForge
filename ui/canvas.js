@@ -3,7 +3,7 @@
 // orchestrator; validation goes through the repository's own validator
 // (`forge serve` -> POST /validate, or `./bin/forge.js validate <file>`).
 import { emptyFlow, parseFlow, exportFlow, semantics } from './flow-yaml.js';
-import { NODE_W, NODE_H, layout as layoutFlow, routeEdges } from './canvas-layout.js';
+import { NODE_W, NODE_H, layout as layoutFlow, routeEdges, bounds as graphBounds, panBy, zoomAt as zoomAround, fitView, allInside, minimap as minimapView, minimapPan, clampZoom, toGraph, ZOOM_MIN, ZOOM_MAX } from './canvas-layout.js';
 // Pure progress rules (no DOM): tested by node --test in test/canvas-live.test.js.
 import { pickRun, cellForNode, statusClass, endLine, failureNote, mergeEvents, roundLines } from './canvas-live.js';
 // #32 step 2: the node panel is built from the catalog's form model.
@@ -25,6 +25,9 @@ const state = {
   flow: emptyFlow(),
   sel: null, // { kind: 'node', id } | { kind: 'edge', index }
   zoom: 1,
+  // #96: the viewport over the graph — screen = pan + graph·zoom. Dragging the empty
+  // canvas moves `pan`; the wheel / ± zoom around a point; 适应全图 sets both.
+  pan: { x: 0, y: 0 },
   blocks: [],
   warnings: [],
   linking: null, // { from, x, y }
@@ -236,9 +239,80 @@ function nodeBox(id) {
 
 function autoLayout() {
   // #42 ③: the view's default placement — one row per depth from the entry, straight
-  // down the page. Positions stay in memory; nothing writes them into YAML (#42 ②).
+  // down the page. #96: a layer of many nodes wraps into a grid of up to MAX_PER_ROW
+  // (layoutFlow's default), so the drawing stays within a reasonable width.
+  // Positions stay in memory; nothing writes them into YAML (#42 ②).
   const { pos } = layoutFlow({ nodes: state.flow.nodes, edges: state.flow.edges }, state.flow.entry);
   for (const n of state.flow.nodes) if (pos[n.id]) n.ui = { x: pos[n.id].x, y: pos[n.id].y };
+}
+
+// #96: the viewport (pan / zoom) — every function here only changes `state.pan` and
+// `state.zoom`, never a node's ui.x / ui.y.
+const MIN_ZOOM_BUTTON = 0.4; // the ± buttons stop here; 适应全图 may go to ZOOM_MIN (0.15)
+
+function canvasSize() {
+  const r = canvas.getBoundingClientRect();
+  return { w: Math.max(0, r.width), h: Math.max(0, r.height) };
+}
+
+function resetView() {
+  state.zoom = 1;
+  state.pan = { x: 0, y: 0 };
+}
+
+// Graph positions as the router and fit view read them: {id: {x, y}}.
+function graphPos() {
+  const pos = {};
+  for (const n of state.flow.nodes) if (n.ui) pos[n.id] = { x: n.ui.x, y: n.ui.y };
+  return pos;
+}
+
+function fitAll() {
+  const view = canvasSize();
+  if (!view.w || !view.h) return;
+  const fit = fitView(graphBounds(graphPos()), view);
+  state.zoom = fit.zoom;
+  state.pan = fit.pan;
+}
+
+// Check if all nodes are inside the viewport with the current pan/zoom (pure geometry).
+function allNodesVisible() {
+  return allInside(graphPos(), state.pan, state.zoom, canvasSize());
+}
+
+function setZoom(next, at) {
+  const view = canvasSize();
+  const anchor = at ?? { x: view.w / 2, y: view.h / 2 };
+  const r = zoomAround(state.pan, state.zoom, next, anchor, { min: ZOOM_MIN, max: ZOOM_MAX });
+  state.zoom = r.zoom;
+  state.pan = r.pan;
+}
+
+// #96: the minimap in the canvas corner — the graph's box and the current viewport.
+function renderMinimap() {
+  const box = el('minimap');
+  if (!box) return;
+  const view = canvasSize();
+  const map = { w: box.clientWidth, h: box.clientHeight };
+  box.replaceChildren();
+  if (!view.w || !view.h || !map.w || !map.h) return;
+  const pos = graphPos();
+  const m = minimapView(pos, state.pan, state.zoom, view, map);
+  if (!m.box) return;
+  for (const [id, p] of Object.entries(pos)) {
+    const d = elt('div', 'mm-node');
+    d.style.left = `${Math.round(m.offset.x + p.x * m.scale)}px`;
+    d.style.top = `${Math.round(m.offset.y + p.y * m.scale)}px`;
+    d.style.width = `${Math.max(2, Math.round(NODE_W * m.scale))}px`;
+    d.style.height = `${Math.max(2, Math.round(NODE_H * m.scale))}px`;
+    box.append(d);
+  }
+  const vp = elt('div', 'mm-view');
+  vp.style.left = `${Math.round(m.viewport.x)}px`;
+  vp.style.top = `${Math.round(m.viewport.y)}px`;
+  vp.style.width = `${Math.round(m.viewport.w)}px`;
+  vp.style.height = `${Math.round(m.viewport.h)}px`;
+  box.append(vp);
 }
 
 function place(id, x, y) {
@@ -407,12 +481,16 @@ function elmOf(tag, text) {
   renderRunBar();
   ensureLayout();
   const z = state.zoom;
-  nodesLayer.style.transform = `scale(${z})`;
+  const tf = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${z})`;
+  nodesLayer.style.transform = tf;
   nodesLayer.style.transformOrigin = '0 0';
-  svg.style.transform = `scale(${z})`;
+  svg.style.transform = tf;
   svg.style.transformOrigin = '0 0';
+  const level = el('zoom-level');
+  if (level) level.textContent = `${Math.round(z * 100)}%`;
   renderNodes();
   renderEdges();
+  renderMinimap();
   renderInspector();
   renderProgressPanel();
   renderSave();
@@ -711,7 +789,10 @@ function renderEdges() {
     const a = nodeBox(state.linking.from);
     if (a) {
       const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      line.setAttribute('d', `M${a.x + a.w / 2},${a.y + a.h} L${state.linking.x},${state.linking.y}`);
+      // #96: the linking preview is drawn in graph coordinates (the svg is panned and
+      // zoomed like the nodes), so the pointer is converted back to the graph
+      const g = toGraph(state.pan, state.zoom, state.linking);
+      line.setAttribute('d', `M${a.x + a.w / 2},${a.y + a.h} L${g.x},${g.y}`);
       line.setAttribute('stroke', '#b45309');
       line.setAttribute('stroke-dasharray', '4 3');
       line.setAttribute('fill', 'none');
@@ -2115,8 +2196,9 @@ canvas.addEventListener('drop', (e) => {
   e.preventDefault();
   const ref = e.dataTransfer.getData('text/plain');
   const rect = canvas.getBoundingClientRect();
-  const x = (e.clientX - rect.left) / state.zoom - NODE_W / 2;
-  const y = (e.clientY - rect.top) / state.zoom - NODE_H / 2;
+  const g = toGraph(state.pan, state.zoom, { x: e.clientX - rect.left, y: e.clientY - rect.top });
+  const x = g.x - NODE_W / 2;
+  const y = g.y - NODE_H / 2;
   // #74: the archive entry drags in a `type: archive` node, not a block
   if (ref === ARCHIVE_REF) {
     const a = addArchiveNode(x, y);
@@ -2148,13 +2230,48 @@ function defaultInputs(blk) {
   return blk.inputs?.request ? { request: '{{input.request}}' } : {};
 }
 
+// #96: dragging the empty canvas pans the view (never a node: a node's own pointerdown
+// handles the drag and stops here). A click without movement only clears the selection.
+// The wheel zooms around the pointer. Neither touches any node's ui.x / ui.y.
 canvas.addEventListener('pointerdown', (e) => {
-  const isNode = e.target.closest('.node');
-  if (!isNode) {
+  if (e.target.closest('.node') || e.target.closest('#minimap')) return;
+  if (e.button !== undefined && e.button !== 0) return;
+  if (!state.sel || state.sel.kind === 'node' || state.sel.kind === 'edge') {
     state.sel = null;
     render();
   }
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const startPan = { ...state.pan };
+  let moved = false;
+  const move = (ev) => {
+    const dx = ev.clientX - startX;
+    const dy = ev.clientY - startY;
+    if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+    moved = true;
+    canvas.classList.add('panning');
+    state.pan = panBy(startPan, dx, dy);
+    render();
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    canvas.classList.remove('panning');
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
 });
+
+canvas.addEventListener('wheel', (e) => {
+  if (e.target.closest('#minimap')) return;
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const factor = Math.exp(-Math.max(-120, Math.min(120, e.deltaY)) * 0.0015);
+  setZoom(state.zoom * factor, { x: e.clientX - rect.left, y: e.clientY - rect.top });
+  render();
+}, { passive: false });
 
 nodesLayer.addEventListener('pointerdown', (e) => {
   const out = e.target.closest('.port.out');
@@ -2163,7 +2280,7 @@ nodesLayer.addEventListener('pointerdown', (e) => {
   e.stopPropagation();
   const from = out.dataset.out;
   const rect = canvas.getBoundingClientRect();
-  state.linking = { from, x: (e.clientX - rect.left) / state.zoom, y: (e.clientY - rect.top) / state.zoom };
+  state.linking = { from, ...toGraph(state.pan, state.zoom, { x: e.clientX - rect.left, y: e.clientY - rect.top }) };
   canvas.classList.add('linking');
   renderEdges();
 });
@@ -2185,8 +2302,9 @@ nodesLayer.addEventListener('pointerup', (e) => {
 window.addEventListener('pointermove', (e) => {
   if (!state.linking) return;
   const rect = canvas.getBoundingClientRect();
-  state.linking.x = (e.clientX - rect.left) / state.zoom;
-  state.linking.y = (e.clientY - rect.top) / state.zoom;
+  const g = toGraph(state.pan, state.zoom, { x: e.clientX - rect.left, y: e.clientY - rect.top });
+  state.linking.x = g.x;
+  state.linking.y = g.y;
   renderEdges();
 });
 
@@ -2218,11 +2336,36 @@ canvas.addEventListener('keydown', (e) => {
 
 // ---------- toolbar ----------
 el('btn-zoom-in').addEventListener('click', () => {
-  state.zoom = Math.min(2, state.zoom + 0.1);
+  setZoom(Math.max(MIN_ZOOM_BUTTON, state.zoom) + 0.1);
   render();
 });
 el('btn-zoom-out').addEventListener('click', () => {
-  state.zoom = Math.max(0.4, state.zoom - 0.1);
+  setZoom(Math.max(MIN_ZOOM_BUTTON, state.zoom - 0.1));
+  render();
+});
+// #96: 适应全图 — fit every node in the canvas (may zoom out to ZOOM_MIN)
+el('btn-fit').addEventListener('click', () => {
+  fitAll();
+  render();
+});
+// #96: 重新排布 — re-run the automatic placement once (the user's dragged positions
+// are replaced in memory only; nothing is written to the file). The placement is
+// the view's, not the flow's meaning, so `markDirty` (which compares the flow's
+// semantics) would say "saved"; `state.dirty` is set directly so 「有未保存的修改」
+// shows and 保存 is needed, and opening another flow clears it.
+el('btn-relayout').addEventListener('click', () => {
+  autoLayout();
+  state.dirty = true;
+  renderSave();
+  render();
+});
+// #96: clicking the minimap moves the view so that point is centred
+el('minimap').addEventListener('click', (e) => {
+  const box = el('minimap');
+  const r = box.getBoundingClientRect();
+  const view = canvasSize();
+  const click = { x: e.clientX - r.left, y: e.clientY - r.top };
+  state.pan = minimapPan(graphPos(), state.zoom, view, { w: box.clientWidth, h: box.clientHeight }, click);
   render();
 });
 
@@ -2269,6 +2412,9 @@ function openText(text, name) {
     const flow = parseFlow(text);
     if (!flow.nodes.length) throw new Error('文件里没有 nodes');
     state.flow = flow;
+    // #96: a newly opened flow starts at 1.0 with no pan — a small graph is not forced
+    // smaller; 适应全图 is the button for the rest
+    resetView();
     state.flowFile = name && isFlowPath(String(name)) ? String(name) : null;
     state.runValues = {};
     state.sel = null;
@@ -2464,6 +2610,10 @@ function refreshRuns() {
     runEndText,
     loadRuns,
     liveTick,
+    // #96: viewport hooks for the browser test (same functions the buttons call)
+    fitAll: () => { fitAll(); render(); },
+    relayout: () => { autoLayout(); state.dirty = true; renderSave(); render(); },
+    allNodesVisible,
   };
 })();
 

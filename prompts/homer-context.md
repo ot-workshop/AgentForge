@@ -58,6 +58,15 @@
  - 三条硬规则（写进 prompt）：1. 能写死的不给 agent：任何可以用 judge 或 script 判定的，不进 agent 节点；agent 只做"必须理解内容"的事。
  - 怎么自检一条流水线：拿两个目标站点（或同一流程的两个 params），把它们写成同一模板的两次运行，然后断言：
 
+## docs/parallel-jobs.md
+- 并行「job」：一个并行节点组（#流水线:#96 B 的方案）：一句话：一个 job = 一个 fan-out 节点和它并发的实例。它在同一个 run 里并行跑同一节点
+ - 1. 「一个 job」对应 AgentForge 里的什么：- 一个 fan-out 节点：在 flow 里声明的普通节点，多一个 fanout 字段：
+ - 2. 与蓝鲸 job 的对应与差异：保留的蓝鲸式概念只有「并行分组、组内每个实例有状态、整组有汇总状态、可展开看每个实例」。
+ - 3. 要水平扩展（多机）需要改的运行语义，以及为什么先不做：现状是 单 run 单事件流：<run>/events.jsonl 由单个 orchestrator 顺序追加，事件序号 seq
+ - 4. 近期更便宜的替代（已选）：1. 节点级 fanout 并发（本次）：同一节点对数组每一项并发执行，默认并发 2、上限 max。
+ - 5. fanout 运行语义（#96 B 的实现口径）：- over 可以是 {{params.<name>}} / {{<node>.outputs.<name>}} 解析出的 json 数组；
+ - 6. 建议现在做哪一步：按 #96 B 的已定方案做 节点级 fanout + job 折叠视图（单机、进程内并发）；跨机器调度保持
+
 ## docs/runtime-binding.md
 - 接真实 agent 运行时：需要先定的边界（M2-B 第 1 步）：状态：提案，待拍板。本文只写「接真运行时要把哪些边界定死」和现有代码在这几处的实际行为，选哪家运行时、谁持有凭据、计费算谁的，留「待 shangxinha 定」。
  - 0. 现状（已核实）：- 阶段执行器固定为仓库里的假程序：src/run.js:285（invokeRunner）里取 fixtures/fake-runner.js，src/run.js:290-294 用 spawnSync(process.execPath, [script, stage]) 同步跑一次；没有第二种执行器，没有超时、没

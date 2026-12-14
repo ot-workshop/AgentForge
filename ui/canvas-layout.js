@@ -43,28 +43,132 @@ export function depths({ nodes = [], edges = [] } = {}, entry = null) {
   return depth;
 }
 
-// One position per node: rows by depth, a node's column inside its row by file
-// order, every node in a row on the same centre line. Boxes never overlap.
-export function layout({ nodes = [], edges = [] } = {}, entry = null) {
+// #96 (shangxinha: 「画布节点太多就看不到下面的节点了」): a layer with many nodes wraps.
+// One row per depth stays the rule, but a row no longer grows without bound: past
+// MAX_PER_ROW nodes it folds into a grid inside the same layer (rows of up to
+// MAX_PER_ROW, all sharing the layer's centre line). A layer of 8 nodes is two rows
+// of 4; a flow of 12 layers is narrower than the old single-row-per-layer drawing.
+// `perRow` defaults to MAX_PER_ROW; a caller may pass fewer (a narrower viewport).
+export const MAX_PER_ROW = 4;
+export const ZOOM_MIN = 0.15; // 适应全图 may shrink this far; the ± buttons stop at 0.4
+export const ZOOM_MAX = 2;
+
+export function layout({ nodes = [], edges = [] } = {}, entry = null, opts = {}) {
   const depth = depths({ nodes, edges }, entry);
-  const rows = new Map();
+  const perRow = Math.max(1, Math.floor(Number(opts?.perRow) || MAX_PER_ROW));
+  const all = new Map();
   for (const n of nodes) {
     const d = depth.get(n.id) ?? 0;
-    if (!rows.has(d)) rows.set(d, []);
-    rows.get(d).push(n.id);
+    if (!all.has(d)) all.set(d, []);
+    all.get(d).push(n.id);
   }
-  const order = [...rows.keys()].sort((a, b) => a - b);
-  const widest = Math.max(1, ...order.map((d) => rows.get(d).length));
+  const order = [...all.keys()].sort((a, b) => a - b);
+  // each layer's nodes split into stripes of `perRow`
+  const stripes = [];
+  for (const d of order) {
+    const ids = all.get(d);
+    for (let i = 0; i < ids.length; i += perRow) stripes.push({ depth: d, ids: ids.slice(i, i + perRow) });
+  }
+  const widest = Math.max(1, ...stripes.map((s) => s.ids.length));
   const rowW = widest * NODE_W + (widest - 1) * GAP_X;
   const pos = new Map();
-  order.forEach((d, row) => {
-    const ids = rows.get(d);
+  stripes.forEach((s, stripe) => {
+    const ids = s.ids;
     const w = ids.length * NODE_W + (ids.length - 1) * GAP_X;
     const left = MARGIN + (rowW - w) / 2;
-    const y = MARGIN + row * (NODE_H + GAP_Y);
-    ids.forEach((id, i) => pos.set(id, { x: Math.round(left + i * (NODE_W + GAP_X)), y, row, col: i }));
+    const y = MARGIN + stripe * (NODE_H + GAP_Y);
+    ids.forEach((id, i) => pos.set(id, { x: Math.round(left + i * (NODE_W + GAP_X)), y, row: stripe, col: i, depth: s.depth }));
   });
-  return { pos: Object.fromEntries(pos), depth: Object.fromEntries(depth), rowCount: order.length };
+  const outDepth = {};
+  for (const [d, ids] of all) for (const id of ids) outDepth[id] = d;
+  return { pos: Object.fromEntries(pos), depth: outDepth, rowCount: stripes.length, layerCount: order.length, perRow };
+}
+
+// The bounding box of every placed box: {x, y, w, h} (null for no positions).
+export function bounds(pos) {
+  const ps = Object.values(pos ?? {}).filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (!ps.length) return null;
+  const x = Math.min(...ps.map((p) => p.x));
+  const y = Math.min(...ps.map((p) => p.y));
+  const x2 = Math.max(...ps.map((p) => p.x + NODE_W));
+  const y2 = Math.max(...ps.map((p) => p.y + NODE_H));
+  return { x, y, w: x2 - x, h: y2 - y };
+}
+
+// #96 viewport geometry, pure: the canvas is `view.w × view.h` px on screen; graph
+// coordinates map to screen as sx = pan.x + x·zoom, sy = pan.y + y·zoom. `zoom` is
+// clamped to [min, max]; `pan` is rounded to whole pixels so DOM rects stay exact.
+export const clampZoom = (z, min = ZOOM_MIN, max = ZOOM_MAX) => Math.min(max, Math.max(min, Number.isFinite(z) ? z : 1));
+export const toScreen = (pan, zoom, p) => ({ x: pan.x + p.x * zoom, y: pan.y + p.y * zoom });
+export const toGraph = (pan, zoom, p) => ({ x: (p.x - pan.x) / zoom, y: (p.y - pan.y) / zoom });
+
+// Drag the empty canvas by (dx, dy) screen pixels: the drawing moves with the pointer.
+export function panBy(pan, dx, dy) {
+  return { x: Math.round(pan.x + dx), y: Math.round(pan.y + dy) };
+}
+
+// Zoom to `nextZoom` keeping the graph point under `at` (a screen point) where it is:
+// at = pan' + graph·nextZoom. The graph point is taken with the current pan/zoom, so
+// the anchor never drifts; pan is rounded, the graph point under the pointer stays
+// within half a pixel.
+export function zoomAt(pan, zoom, nextZoom, at, { min = ZOOM_MIN, max = ZOOM_MAX } = {}) {
+  const z = clampZoom(nextZoom, min, max);
+  const g = toGraph(pan, zoom, at);
+  return { zoom: z, pan: { x: Math.round(at.x - g.x * z), y: Math.round(at.y - g.y * z) } };
+}
+
+// 适应全图: the zoom and pan that put `box` (the graph's bounding box) inside a
+// `view.w × view.h` viewport with `pad` px on every side. Never zooms in past 1
+// (a small flow is not blown up by the button; opening a flow keeps 1.0 too); may go
+// down to `min` (ZOOM_MIN) for a large graph. The box is centred in the viewport.
+export function fitView(box, view, { pad = 24, min = ZOOM_MIN, max = ZOOM_MAX } = {}) {
+  const cur = { zoom: 1, pan: { x: 0, y: 0 } };
+  if (!box || !(box.w > 0) || !(box.h > 0) || !(view?.w > 0) || !(view?.h > 0)) return cur;
+  const availW = Math.max(1, view.w - 2 * pad);
+  const availH = Math.max(1, view.h - 2 * pad);
+  const zoom = clampZoom(Math.min(1, Math.abs(availW / box.w), Math.abs(availH / box.h)), min, Math.min(max, 1));
+  const pan = {
+    x: Math.round((view.w - box.w * zoom) / 2 - box.x * zoom),
+    y: Math.round((view.h - box.h * zoom) / 2 - box.y * zoom),
+  };
+  return { zoom, pan };
+}
+
+// Does every node's screen rectangle lie inside the viewport [0, view.w] × [0, view.h]?
+export function allInside(pos, pan, zoom, view, { pad = 0 } = {}) {
+  return Object.values(pos ?? {}).every((p) => {
+    const a = toScreen(pan, zoom, p);
+    return a.x >= pad - 0.5 && a.y >= pad - 0.5 && a.x + NODE_W * zoom <= view.w - pad + 0.5 && a.y + NODE_H * zoom <= view.h - pad + 0.5;
+  });
+}
+
+// The minimap: the whole graph's box fitted into a map of `map.w × map.h`, and the
+// current viewport (in graph coordinates: from toGraph(pan, zoom, {0,0}) to
+// toGraph(pan, zoom, view)) mapped into that same box, clamped to it.
+export function minimap(pos, pan, zoom, view, map, { pad = 6 } = {}) {
+  const box = bounds(pos);
+  const out = { box, scale: 1, offset: { x: 0, y: 0 }, viewport: null, map };
+  if (!box || !(map?.w > 0) || !(map?.h > 0)) return out;
+  const scale = Math.min((map.w - 2 * pad) / box.w, (map.h - 2 * pad) / box.h);
+  const offset = { x: (map.w - box.w * scale) / 2 - box.x * scale, y: (map.h - box.h * scale) / 2 - box.y * scale };
+  out.scale = scale;
+  out.offset = offset;
+  const g1 = toGraph(pan, zoom, { x: 0, y: 0 });
+  const g2 = toGraph(pan, zoom, { x: view.w, y: view.h });
+  const x = offset.x + g1.x * scale;
+  const y = offset.y + g1.y * scale;
+  out.viewport = { x: Math.max(0, x), y: Math.max(0, y), w: Math.max(1, Math.min(map.w, offset.x + g2.x * scale) - Math.max(0, x)), h: Math.max(1, Math.min(map.h, offset.y + g2.y * scale) - Math.max(0, y)) };
+  return out;
+}
+
+// Clicking the minimap at (mx, my): the pan that puts that graph point in the middle
+// of the viewport (the graph point is read with the same map it was drawn on).
+export function minimapPan(pos, zoom, view, map, click, { pad = 6 } = {}) {
+  const m = minimap(pos, { x: 0, y: 0 }, zoom, view, map, { pad });
+  if (!m.box) return { x: 0, y: 0 };
+  const gx = (click.x - m.offset.x) / m.scale;
+  const gy = (click.y - m.offset.y) / m.scale;
+  return { x: Math.round(view.w / 2 - gx * zoom), y: Math.round(view.h / 2 - gy * zoom) };
 }
 
 const boxOf = (p) => (p ? { x: p.x, y: p.y, w: NODE_W, h: NODE_H } : null);
@@ -80,8 +184,11 @@ export function backEdgeFlags({ edges = [] } = {}, pos) {
     const a = pos[e.from];
     const b = pos[e.to];
     if (!a || !b) return false;
-    if (b.row > a.row) return false;
-    return true;
+    // #96: with a layer's `depth` known, a forward hop is into a strictly later layer;
+    // a drop to a lower stripe of the SAME layer (a wrapped grid) is not a return.
+    // Without depth (bare x/y boxes, #54) the stripe row is the only row there is.
+    if (Number.isInteger(a.depth) && Number.isInteger(b.depth)) return b.depth < a.depth;
+    return b.row <= a.row;
   });
 }
 
@@ -105,22 +212,33 @@ export const BACK_GAP = 28;
 // `Infinity` straight into the SVG path (PR #83-era: the canvas never finished
 // loading because of it).
 function withRows(pos) {
-  const rows = new Map(); // y -> row
+  // #96: a wrapped layer is a grid of stripes — a box's stripe (its `row`) and its
+  // layer (`depth`) are different things. A forward edge runs from a lower layer to
+  // a higher one; an edge that merely drops to a lower stripe of the SAME layer is
+  // neither a forward hop (it comes off a box's bottom edge and lands on the top of a
+  // side-by-side neighbour one stripe down) nor a back edge. `routeEdges` needs the
+  // boxes' stripe rows (to avoid crossing them) and, for `backEdgeFlags`, the layer.
   const out = {};
-  for (const [id, p] of Object.entries(pos)) if (p && Number.isInteger(p.row) && !rows.has(p.y)) rows.set(p.y, p.row);
-  if (!rows.size) {
+  // a layout's boxes all carry a stripe row; bare {x, y} boxes (#54) carry none
+  const laid = Object.values(pos).length > 0 && Object.values(pos).every((p) => p && Number.isInteger(p.row));
+  if (laid) return Object.fromEntries(Object.entries(pos).map(([id, p]) => [id, p]));
+  const stripes = new Map(); // y -> stripe row
+  if (!stripes.size) {
     const ys = [...new Set(Object.values(pos).filter((p) => p && Number.isFinite(p.y)).map((p) => p.y))].sort((a, b) => a - b);
-    ys.forEach((y, i) => rows.set(y, i));
+    ys.forEach((y, i) => stripes.set(y, i));
   } else {
-    // boxes without a row: the row of the nearest y at or above them, else 0
-    const ys = [...rows.keys()].sort((a, b) => a - b);
+    const ys = [...stripes.keys()].sort((a, b) => a - b);
     for (const p of Object.values(pos)) {
       if (!p || Number.isInteger(p.row)) continue;
       const near = [...ys].reverse().find((y) => y <= p.y);
-      rows.set(p.y, near === undefined ? 0 : rows.get(near));
+      stripes.set(p.y, near === undefined ? 0 : stripes.get(near));
     }
   }
-  for (const [id, p] of Object.entries(pos)) out[id] = p && Number.isInteger(p.row) ? p : { ...p, row: rows.get(p.y) ?? 0, col: p.col ?? 0 };
+  for (const [id, p] of Object.entries(pos)) {
+    out[id] = p && Number.isInteger(p.row) && Number.isInteger(p.depth)
+      ? p
+      : { ...p, row: p && Number.isInteger(p.row) ? p.row : (stripes.get(p?.y) ?? 0), col: p?.col ?? 0 };
+  }
   return out;
 }
 
@@ -173,11 +291,11 @@ export function routeEdges(flow = {}, rawPos = {}) {
       const [x1, x2] = cands.find(([p, q]) => clearOf(p, q, yTop, yBottom)) ?? cands[1];
       return [{ x1, y1: yTop, x2, y2: yBottom, mx: (x1 + x2) / 2, my: (yTop + yBottom) / 2 }];
     }
-    const lowest = Math.max(...Object.values(pos).filter((p) => p.row >= b.row && p.row <= a.row).map((p) => p.y + NODE_H));
+    const lowest = Math.max(...Object.values(pos).filter((p) => p.y + NODE_H > a.y && p.y < b.y + NODE_H).map((p) => p.y + NODE_H), a.y + NODE_H);
     // the return starts in the gutter below the source's row (never on another
     // node's bottom edge), below whatever rows the hop drops past
     const yDown = Math.max(a.y + NODE_H + BACK_GAP, lowest + BACK_GAP);
-    const right = Math.max(...Object.values(pos).filter((p) => p.row >= b.row && p.row <= a.row).map((p) => p.x + NODE_W));
+    const right = Math.max(...Object.values(pos).filter((p) => p.y + NODE_H > a.y && p.y < b.y + NODE_H).map((p) => p.x + NODE_W), a.x + NODE_W);
     const outX = a.x + NODE_W / 2;
     const inX = Math.ceil(right + GAP_X / 2);
     // the target's side line: the return climbs a little clear of the target's box,

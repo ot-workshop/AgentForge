@@ -23,6 +23,10 @@
   <button id="sample-retry" type="button" hidden>重试</button>
   <button id="btn-zoom-out" type="button" title="缩小">−</button>
   <button id="btn-zoom-in" type="button" title="放大">+</button>
+  <!-- #96: fit the whole graph in the canvas; re-run the automatic placement -->
+  <button id="btn-fit" type="button" title="适应全图：把整个流程图放进画布">适应全图</button>
+  <button id="btn-relayout" type="button" title="重新排布：按流程层次自动摆放所有节点（会改动画布上的位置，需保存）">重新排布</button>
+  <span id="zoom-level" class="hint" title="当前缩放"></span>
 </header>
 <main>
   <aside id="palette">
@@ -37,6 +41,9 @@
         <marker id="arrow-sel" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b45309"/></marker>
       </defs></svg>
       <div id="nodes"></div>
+      <!-- #96: the view indicator — the whole graph's box with the current viewport
+           drawn inside it; click to move the view there -->
+      <div id="minimap" title="小地图：整张图与当前视野（点击移过去）" aria-label="小地图"></div>
     </div>
   </section>
   <aside id="inspector">
