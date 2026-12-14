@@ -49,6 +49,7 @@ const state = {
   // flow's defaults); `save-path` is the project-relative path the page will run.
   flowFile: null,
   runValues: {},
+  runExecutor: 'demo',
   cells: [], // runs[].stages[] of `runId`, as /snapshot gave them
   runEnd: null, // the run's run.end projection, when it has ended
   lastSeq: 0,
@@ -2150,6 +2151,12 @@ export function runValue(spec, text) {
   return String(text);
 }
 
+// #90: the run bar's executor choice — 演示 unless the reader picked 真执行器 (and the
+// page remembers it only for this visit; a reload starts at 演示).
+export function runExecutorChoice(choice) {
+  return choice === 'real' ? 'real' : 'demo';
+}
+
 function renderRunBar() {
   const box = el('run-params');
   if (!box) return;
@@ -2177,6 +2184,16 @@ function renderRunBar() {
       else state.runValues[name] = val;
     });
     box.append(field(`${name}${spec?.required ? '（必填）' : ''}`, input));
+  }
+  const pick = el('run-executor');
+  if (pick) {
+    pick.value = state.runExecutor === 'real' ? 'real' : 'demo';
+    if (!pick.dataset.wired) {
+      pick.dataset.wired = '1';
+      pick.addEventListener('change', () => { state.runExecutor = pick.value === 'real' ? 'real' : 'demo'; renderRunBar(); });
+    }
+    const note = el('run-real-note');
+    if (note) note.hidden = pick.value !== 'real';
   }
   const run = el('btn-run-bar');
   if (run && !run.dataset.wired) {
@@ -2207,7 +2224,12 @@ async function runFlow() {
         if (state.dirty) return; // the save was refused (validation) or asked to overwrite
       }
     }
-    const body = { flowPath, params: { ...(state.runValues ?? {}) } };
+    // #90: 演示 (the fake executor) unless the reader picked 真执行器; a real run is
+    // said out loud once, by the browser, before it starts — and the server refuses
+    // it unless that deployment has real runs on (`REAL_RUN=1`).
+    const executor = runExecutorChoice(state.runExecutor);
+    if (executor === 'real' && !window.confirm('这次会用真模型：每个节点按它自己配置的执行器跑（可能产生费用、用到本机凭据）。继续吗？')) return;
+    const body = { flowPath, params: { ...(state.runValues ?? {}) }, ...(executor === 'real' ? { executor: 'real' } : {}) };
     const r = await fetch(withProject('/run'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
@@ -2217,9 +2239,9 @@ async function runFlow() {
     // #89: next steps are links, not a run id the reader has to retype
     say('');
     output.append(
-      document.createTextNode(`已开跑 ${j.run_id}。`),
+      document.createTextNode(`已开跑 ${j.run_id}（${executor === 'real' ? '真执行器：用各节点配置的模型' : '演示：不调真模型'}）。`),
       link('/records#' + encodeURIComponent(j.run_id), '在「运行记录」里看结果与过程'),
-      document.createTextNode('（页面上的运行是演示执行器：不调真模型，agent 节点只写占位产物；真结果以运行记录或用命令行真模型跑为准。）'),
+      document.createTextNode(executor === 'real' ? '真执行器按各节点的配置跑；节点没在流程里勾「全放开」就按默认权限跑，写不了文件的那步会报错。' : '（页面上的演示执行器不调真模型，agent 节点只写占位产物；真结果要切到「真执行器」或用命令行跑。）'),
     );
     state.runPicked = j.run_id;
     await loadRuns();

@@ -610,14 +610,22 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
   // resolved on THIS process's PATH (the runtime's env is a cleaned copy, where a bare
   // name finds nothing). A relative `--runtime-bin` (`./fake.js`) is not a path: the
   // program starts in the node's own directory.
+  // #90 (员工一号's order): an ABSOLUTE `FORGE_RUNTIME_BIN` is still the final say (a
+  // deployment or a person pinned it); then the book's `runtime_bin` when it is an
+  // absolute path that exists here (this node's own program — what a real run hands in);
+  // then the caller's absolute path; then a bare name (`--runtime-bin claude`, or the
+  // env when it is not a path — never the value `1`, which is a switch, not a program);
+  // then the node's executor. A name is resolved on THIS process's PATH.
   {
     const fromEnv = process.env.FORGE_RUNTIME_BIN;
     const envPath = fromEnv && fromEnv.includes('/') ? fromEnv : null;
-    const envName = envPath ? null : (fromEnv || null);
+    const envName = fromEnv && !fromEnv.includes('/') && !/^[01]$/.test(fromEnv) ? fromEnv : null;
     const given = typeof binary === 'string' && binary ? binary : null;
     const givenPath = given && path.isAbsolute(given) ? given : null;
-    const bookBin = typeof task.runtime_bin === 'string' && task.runtime_bin ? task.runtime_bin : null;
-    const name = envPath ?? givenPath ?? bookBin
+    const bookBin = typeof task.runtime_bin === 'string' && task.runtime_bin && path.isAbsolute(task.runtime_bin) ? task.runtime_bin : null;
+    const bookHere = bookBin && fs.existsSync(bookBin) ? bookBin : null;
+    const name = envPath ?? bookHere ?? givenPath
+      ?? (bookBin && fs.existsSync(bookBin) ? bookBin : null)
       ?? (given && !given.includes('/') ? given : null)
       ?? envName ?? task.executor ?? null;
     binary = name && !String(name).includes('/') ? resolveOnPath(String(name)) : name;

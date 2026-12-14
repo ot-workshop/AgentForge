@@ -105,6 +105,12 @@
   <div id="run-params"></div>
   <button id="run-reset" type="button" class="small" hidden>重置为默认</button>
   <span class="spacer"></span>
+  <!-- #90: 演示 (the fake executor, costs nothing) or 真执行器 (each node's own model) -->
+  <select id="run-executor" aria-label="执行器">
+    <option value="demo" selected>演示（不调真模型）</option>
+    <option value="real">真执行器（用各节点配置的模型，可能产生费用/用到凭据）</option>
+  </select>
+  <span id="run-real-note" class="hint" hidden>这次会用真模型</span>
   <button id="btn-run-bar" type="button" class="primary">运行</button>
 </footer>
 </main>

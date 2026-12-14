@@ -57,6 +57,8 @@ footer #run-fields #run-info p { margin: 0; }
 #run-bar .spacer { flex: 1; }
 #run-bar #btn-run-bar { font: inherit; padding: 4px 16px; border: 1px solid #1f6feb; background: #1f6feb; color: #fff; border-radius: 6px; cursor: pointer; }
 #run-bar #btn-run-bar:hover { background: #1a5fd0; }
+#run-bar #run-executor { font: inherit; padding: 3px 6px; border: 1px solid #c4cad2; border-radius: 6px; background: #fff; }
+#run-bar #run-real-note { color: #8a4b00; background: #fff4e0; border: 1px solid #f0c987; border-radius: 6px; padding: 1px 8px; }
 #run-bar #run-reset { font: inherit; padding: 3px 10px; border: 1px solid #c4cad2; background: #fff; border-radius: 6px; cursor: pointer; }
 footer #advanced { margin: 0 12px 6px; }
 footer #advanced summary { cursor: pointer; color: #5b6472; font-size: 12px; }
