@@ -19,6 +19,7 @@ import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './trig
 import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
 import { startNodeOf } from './flow-start.js';
 import { loadNotesUncached } from './memory.js';
+import { memoryView, rolesView } from './memory-view.js';
 import { resolveArtifact, previewKind } from './artifacts.js';
 import { buildBundle, runEvents } from './bundle.js';
 import { validRunId, RUN_ID_HINT } from './run-id.js';
@@ -381,6 +382,16 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     // #70: which pre-supported CLIs this machine has, and a node's own provider.
     if (url.pathname === '/runtime-info' || url.pathname === '/node-provider') {
       return runtimeRoute(req, res, url, { rootDir, detect }).catch((e) => sendJson(res, 500, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: url.pathname, ids: [], fix: { action: 'retry', detail: String(e?.message ?? e).slice(0, 200) } })] }));
+    }
+    // #94: the memory / roles panels — read-only, from the project this request names.
+    // Looking is always allowed, so these answer 200 in a read-only (看 ✓ 跑 ✗ 改 ✗) project.
+    if (url.pathname === '/memory') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed(res, ['GET', 'HEAD']);
+      return sendJson(res, 200, memoryView(activeProject.root));
+    }
+    if (url.pathname === '/roles') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed(res, ['GET', 'HEAD']);
+      return sendJson(res, 200, { agents: rolesView(activeProject.root) });
     }
     // Canvas "run this flow" (#32 step 3): additive, and off unless enabled.
     if (url.pathname === '/run') {

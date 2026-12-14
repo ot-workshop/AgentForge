@@ -46,6 +46,8 @@
       <button id="tab-selection" class="tab on" type="button" role="tab" aria-selected="true">选中</button>
       <button id="tab-flow" class="tab" type="button" role="tab" aria-selected="false">流程</button>
       <button id="tab-homer" class="tab" type="button" role="tab" aria-selected="false">管家</button>
+      <!-- #94: the project's memory and the agents' roles, read-only -->
+      <button id="tab-memory" class="tab" type="button" role="tab" aria-selected="false">记忆</button>
       <button id="tab-fold" class="tab fold" type="button" title="收起右栏 / 展开">«</button>
     </div>
     <div id="pane-selection" class="pane" role="tabpanel">
@@ -55,6 +57,23 @@
     <div id="pane-flow" class="pane" role="tabpanel" hidden>
       <h2 id="flow-head">流程</h2>
       <div id="flow-wrap"><div id="flow-fields"></div></div>
+    </div>
+    <!-- #94: three collapsible sections — project memory, each agent's own notes, and
+         each agent's role. Filled by ui/canvas.js from GET /memory and GET /roles. -->
+    <div id="pane-memory" class="pane" role="tabpanel" hidden>
+      <h2>记忆</h2>
+      <details id="mem-project" class="mem-sec" open>
+        <summary>项目记忆</summary>
+        <div id="mem-project-body" class="mem-body"><p class="muted">正在读项目记忆…</p></div>
+      </details>
+      <details id="mem-agents" class="mem-sec" open>
+        <summary>各 agent 的工作笔记（按 agent）</summary>
+        <div id="mem-agents-body" class="mem-body"></div>
+      </details>
+      <details id="mem-roles" class="mem-sec" open>
+        <summary>agent 职责</summary>
+        <div id="mem-roles-body" class="mem-body"></div>
+      </details>
     </div>
     <div id="pane-homer" class="pane" role="tabpanel" hidden>
       <div id="homer-head">

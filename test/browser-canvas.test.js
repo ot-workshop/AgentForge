@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { browserOrNull, launch, runInPage } from './support/browser.mjs';
+import { writeMemories } from '../src/memory.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const browser = browserOrNull();
@@ -80,7 +81,7 @@ test(`#59 the canvas page loads in a real browser, shows one tab's pane, and the
     assert.deepEqual(boot.errors, []);
     const state = JSON.parse(boot.value);
     assert.equal(state.ready, true, 'the page finished booting (it used to never finish: #54)');
-    assert.deepEqual(state.tabs, ['选中', '流程', '管家', '«']);
+    assert.deepEqual(state.tabs, ['选中', '流程', '管家', '记忆', '«']);
     assert.deepEqual(state.panes, [false, true, true], 'just 选中 shows at first');
     assert.ok(state.blocks > 5, 'the block library rendered');
 
@@ -515,6 +516,109 @@ test(`#95 the layout: the inspector ends above the run bar and the run-progress 
       assert.ok(g.inspBottomLeProgTop, `${w}x${h}: the inspector ends above the run-progress footer (${JSON.stringify(g)})`);
       assert.ok(g.inspScrolls, `${w}x${h}: the inspector scrolls inside itself`);
     }
+  } finally {
+    b.close();
+    s.close();
+  }
+});
+
+test(`#94 the 记忆 tab on an empty project says so (and names the README fallback); a role-less agent is a problem, not a blank${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  fs.mkdirSync(path.join(root, 'blocks', 'bare'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'agents', 'bare.yaml'), 'name: bare\nversion: 1\nidentity:\n  role: 无职责的 agent\n');
+  fs.writeFileSync(path.join(root, 'blocks', 'bare', 'v1.yaml'), 'id: bare\nversion: 1\ntitle: 无职责块\nagent: bare@1\ninputs: {}\noutputs: {out: {type: json}}\n');
+  const s = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${s.port}/ui`, `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < 400 && !window.__canvas?.ready; i++) await wait(25);
+      document.getElementById('tab-memory').click();
+      for (let i = 0; i < 200 && !document.querySelector('#mem-project-body .mem-empty'); i++) await wait(25);
+      await wait(100);
+      const project = document.getElementById('mem-project-body').textContent;
+      const agents = document.getElementById('mem-agents-body').textContent;
+      const roles = document.getElementById('mem-roles-body').textContent;
+      const fallbackShown = !!document.querySelector('#mem-project-body .mem-fallback pre');
+      // a block whose agent has no responsibility: the node inspector says problem
+      window.__canvas.state.flow = { id: 't', version: 1, entry: 'n', nodes: [{ id: 'n', uses: 'block:bare@1', ui: { x: 0, y: 0 } }], edges: [] };
+      window.__canvas.select({ kind: 'node', id: 'n' });
+      for (let i = 0; i < 200 && !document.querySelector('.agent-role .agent-problem'); i++) await wait(25);
+      const role = document.querySelector('.agent-role')?.textContent ?? '';
+      return JSON.stringify({ project, agents, roles, fallbackShown, role });
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    assert.deepEqual(r.errors, []);
+    const g = JSON.parse(r.value);
+    assert.ok(g.project.includes('这个项目还没有任何项目记忆'), g.project);
+    assert.equal(g.fallbackShown, true, 'the README fallback is shown, marked as not-a-note');
+    assert.ok(g.agents.includes('还没有任何 agent 的工作笔记'), g.agents);
+    assert.ok(g.roles.includes('bare'), 'the role-less agent is listed');
+    assert.match(g.role, /agent 名：bare/);
+    assert.match(g.role, /identity\.role）：无职责的 agent/);
+    assert.match(g.role, /problem：.*responsibility/);
+  } finally {
+    b.close();
+    s.close();
+  }
+});
+
+test(`#94 the 记忆 tab: three sections with the project's notes and roles, empty states said; 选中节点 shows the agent's duty${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  // one L1 note (agent `write`) and one L2 project decision, written by the same code a run uses
+  const doc = { nodes: [{ id: 'write', uses: 'script:write@1' }] };
+  writeMemories({ rootDir: root, doc, stage: 'write', runId: 'run-panel', iteration: 1, writes: [{ layer: 'L1', title: 'writer note', content: 'the writer keeps its own private note' }] });
+  writeMemories({ rootDir: root, doc, stage: 'write', runId: 'run-panel', iteration: 1, writes: [{ layer: 'L2', title: 'project rule', content: 'the whole project decided this' }] });
+  const s = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${s.port}/ui`, `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < 400 && !window.__canvas?.ready; i++) await wait(25);
+      const sel = document.getElementById('sample');
+      const opt = [...sel.options].find((o) => /animal-bike/.test(o.dataset.file ?? ''));
+      sel.value = opt.value; sel.dispatchEvent(new Event('change'));
+      await wait(200);
+      document.getElementById('tab-memory').click();
+      for (let i = 0; i < 200 && !document.querySelector('#mem-project-body .mem-note') && !document.querySelector('#mem-project-body .mem-empty'); i++) await wait(25);
+      await wait(100);
+      const sections = [...document.querySelectorAll('#pane-memory details.mem-sec > summary')].map((x) => x.textContent);
+      const projectNotes = [...document.querySelectorAll('#mem-project-body .mem-note')];
+      projectNotes[0].open = true;
+      const pText = projectNotes[0].textContent;
+      const agentNotes = [...document.querySelectorAll('#mem-agents-body .mem-agent')].map((x) => ({ owner: x.dataset.owner, text: x.textContent }));
+      const roles = [...document.querySelectorAll('#mem-roles-body .mem-agent')].map((x) => x.textContent);
+      // now select an agent node: 选中 shows its agent name, responsibility and role
+      const node = window.__canvas.state.flow.nodes.find((n) => n.uses && n.uses.startsWith('block:'));
+      window.__canvas.select({ kind: 'node', id: node.id });
+      for (let i = 0; i < 200 && !document.querySelector('.agent-role .agent-role-body .agent-row'); i++) await wait(25);
+      await wait(100);
+      const role = document.querySelector('.agent-role')?.textContent ?? '';
+      // the old 「这个 agent」 block with 「这一步记忆」 is still there
+      const agentInfo = document.getElementById('agent-info')?.textContent ?? '';
+      const insp = document.getElementById('inspector').getBoundingClientRect();
+      const prog = document.getElementById('run-progress').getBoundingClientRect();
+      return JSON.stringify({ sections, pText, agentNotes, roles, role, agentInfo, inspBottom: Math.round(insp.bottom), progTop: Math.round(prog.top) });
+    })()`);
+    assert.equal(r.exception, null, r.exception);
+    assert.deepEqual(r.errors, []);
+    const g = JSON.parse(r.value);
+    assert.deepEqual(g.sections, ['项目记忆', '各 agent 的工作笔记（按 agent）', 'agent 职责']);
+    assert.match(g.pText, /the whole project decided this/);
+    assert.match(g.pText, /来源：run run-panel · stage write/);
+    assert.match(g.pText, /\.forge\/memory\//);
+    assert.ok(g.agentNotes.some((a) => a.owner === 'write' && a.text.includes('the writer keeps its own private note')));
+    assert.ok(g.roles.some((t) => /coder/.test(t) && /实现/.test(t) && /设计计划/.test(t)), `roles list: ${g.roles[0]}`);
+    // the draw node in the animal sample → illustrator: the name, identity.role, responsibility and role fields
+    assert.match(g.role, /agent 名：illustrator/);
+    assert.match(g.role, /identity\.role）：插画/);
+    assert.match(g.role, /responsibility：illustrator/);
+    assert.match(g.role, /mission：/);
+    assert.match(g.role, /criteria：/);
+    assert.match(g.role, /may：/);
+    assert.match(g.role, /may_not：/);
+    assert.match(g.agentInfo, /这个 agent（只读）/);
+    assert.ok(g.inspBottom <= g.progTop + 1, 'the longer 选中 panel still ends above the footer');
   } finally {
     b.close();
     s.close();
