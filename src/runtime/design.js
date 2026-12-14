@@ -517,7 +517,19 @@ export function executorArgs(executor, task = {}) {
     return mode === 'none' ? [...base, '-'] : [...base, '--sandbox', mode, '-'];
   }
   if (executor === 'claude-code') {
-    return ['-p', '--output-format', 'json'];
+    // #93 C (measured on claude 2.1.335, 2026-12-15): without full permissions a
+    // claude run is confined by Claude Code's own permission system to the directory
+    // it is given: `--permission-mode acceptEdits` lets the model write files in the
+    // working directory (the node's own dir) without asking a person, and
+    // `--add-dir <nodeDir>` names that directory explicitly. Reads/writes outside it
+    // and shell access to system files are refused by the permission system (not a
+    // kernel sandbox). A node with `full_permissions: true` gets
+    // `--dangerously-skip-permissions` instead (see runDesign below) and never these
+    // two: `--permission-mode` + `--dangerously-skip-permissions` conflict.
+    const base = ['-p', '--output-format', 'json'];
+    if (task.full_permissions === true) return base;
+    const nodeDir = task.node_dir ?? task.run_dir ?? null;
+    return [...base, '--permission-mode', 'acceptEdits', ...(typeof nodeDir === 'string' && nodeDir ? ['--add-dir', nodeDir] : [])];
   }
   return opencodeArgs();
 }

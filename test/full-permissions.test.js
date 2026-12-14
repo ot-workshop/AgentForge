@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { readEvents } from '../src/eventlog.js';
 import { buildRuntimePrompt, fixedPrefix } from '../src/runtime/prefix.js';
 import { permissionsBadge } from '../ui/records-live.js';
+import { executorArgs } from '../src/runtime/design.js';
 
 const REPO = new URL('..', import.meta.url).pathname;
 const FORGE = path.join(REPO, 'bin', 'forge.js');
@@ -76,7 +77,8 @@ test('#51 without the flag claude gets no --dangerously-skip-permissions and rep
   writeFlow(root, '{ runner: claude-code }');
   const r = run(root, dir, 'off');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(argvOf(root, 'off'), '-p --output-format json');
+  // #93 C: without the flag claude is confined to the node dir by its permission system
+  assert.equal(argvOf(root, 'off'), `-p --output-format json --permission-mode acceptEdits --add-dir ${path.join(root, '.forge', 'runs', 'off', 'node', 'design@1')}`);
   assert.equal(designEnd(root, 'off').payload.submit.runtime.permissions, undefined);
 });
 
@@ -87,6 +89,7 @@ test('#51 full_permissions: true on a claude-code node adds the flag and the rec
   writeFlow(root, '{ runner: claude-code, full_permissions: true, timeout_s: 300 }');
   const r = run(root, dir, 'on');
   assert.equal(r.status, 0, r.stdout + r.stderr);
+  // #51/#93 C: full permissions is skip-permissions alone — never acceptEdits too
   assert.equal(argvOf(root, 'on'), '-p --output-format json --dangerously-skip-permissions');
   assert.equal(designEnd(root, 'on').payload.submit.runtime.permissions, 'full');
   assert.equal(permissionsBadge(designEnd(root, 'on')).label, '已全放开');
@@ -150,4 +153,22 @@ test('#51 validate accepts runtime.full_permissions (a boolean field on the node
   writeFlow(root, '{ runner: claude-code, full_permissions: true }');
   const r = spawnSync(process.execPath, [FORGE, 'validate', 'flows/fp.yaml'], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+// #93 C (员工一号's order): a claude-code node that is NOT full-permissions is
+// confined by Claude Code's own permission system — argv carries
+// `--permission-mode acceptEdits` and `--add-dir <node dir>`; full permissions is
+// `--dangerously-skip-permissions` alone (the two conflict); others untouched.
+test('#93 C executorArgs: claude-code without full permissions gets acceptEdits + --add-dir; with it, skip-permissions only; other executors unchanged', () => {
+  const base = ['-p', '--output-format', 'json'];
+  assert.deepEqual(executorArgs('claude-code', {}), [...base, '--permission-mode', 'acceptEdits'], 'default: acceptEdits, no --add-dir when no dir is named');
+  assert.deepEqual(executorArgs('claude-code', { node_dir: '/r/.forge/runs/x/node/design@1' }), [...base, '--permission-mode', 'acceptEdits', '--add-dir', '/r/.forge/runs/x/node/design@1']);
+  assert.deepEqual(executorArgs('claude-code', { run_dir: '/r/.forge/runs/x/node/design@1' }), [...base, '--permission-mode', 'acceptEdits', '--add-dir', '/r/.forge/runs/x/node/design@1'], 'run_dir is the fallback name');
+  // full permissions: neither --permission-mode nor --add-dir here; runDesign adds only --dangerously-skip-permissions
+  assert.deepEqual(executorArgs('claude-code', { node_dir: '/n', full_permissions: true }), base);
+  // other executors do not see either flag
+  for (const ex of ['opencode', 'codex', 'fake']) {
+    const argv = executorArgs(ex, { node_dir: '/n', full_permissions: false });
+    assert.ok(!argv.includes('--permission-mode') && !argv.includes('--add-dir') && !argv.includes('acceptEdits'), `${ex}: no claude permission flags`);
+  }
 });

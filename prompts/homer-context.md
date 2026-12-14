@@ -80,6 +80,7 @@
  - 附二：design 接 opencode（#流水线:#24，2026-12-01）：§6 的三件已由 shangxinha 拍定：运行时 = 本机 opencode，密钥放 18991 那台部署机（凭据对象 #23），只把 design 一个阶段接真模型。落在代码里的样子：
  - 附三：节点可指定执行器 + 固定前缀（#流水线:#26，员工一号 06fde83b）：- 解析：node.runtime.executor（Flow）> AgentSpec runtime.runner > 平台默认 opencode；runtime.model 可随其一并给。不自动选；名字不在 opencode | claude-code | codex（加测试用的 fake）里 → E_RUNTIM
  - 附四：这台机器上的 provider（#流水线:#70，shangxinha 2026-12-08）：shangxinha 拍板：只允许预支持的三种 CLI（opencode | claude-code | codex，测试另用 fake），不开放注册任意程序；一个 agent 节点的 provider（接口地址 + 认证 + key）只存本机，文件名用节点 id。
+ - 附五：claude-code 节点的文件边界（#流水线:#93 C，2026-12-15）：不带 runtime.full_permissions: true 的 claude-code 节点，argv 是
 
 ## docs/sub-pipeline.md
 - 子流水线节点 type: pipeline（#流水线:#36）：一句话：一个节点 = 一次独立的子 run。父 run 在自己的事件链里只记这件事的结果摘要；

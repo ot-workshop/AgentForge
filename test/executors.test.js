@@ -131,7 +131,9 @@ test('#26 argv per executor (measured on this machine; claude measured 2026-12-0
   // start on this host (measured 2026-12-01); the node is confined by its cwd + env.
   assert.deepEqual(executorArgs('codex', {}), ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'danger-full-access', '-']);
   assert.deepEqual(executorArgs('codex', { sandbox: 'read-only' }), ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '-']);
-  assert.deepEqual(executorArgs('claude-code', {}), ['-p', '--output-format', 'json']);
+  // #93 C: a claude node without full permissions is confined to its own directory
+  assert.deepEqual(executorArgs('claude-code', {}), ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits']);
+  assert.deepEqual(executorArgs('claude-code', { node_dir: '/r/node/design@1' }), ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits', '--add-dir', '/r/node/design@1']);
 });
 
 test('#26 parsers: the same reply out of three dialects', () => {
@@ -182,7 +184,8 @@ test('#26 a codex- and a claude-code-dialect reply both end in a normal design r
     assert.equal(end.payload.submit.runtime.name, executor);
     assert.match(end.payload.submit.runtime.version, /1\.0$/, 'the program\'s own --version output');
     const call = JSON.parse(fs.readFileSync(path.join(root, '.forge', 'runs', runId, 'node', 'design@1', 'calls', '0.json'), 'utf8'));
-    assert.deepEqual(call.argv, executorArgs(executor, {}), 'the recorded argv is the executor\'s');
+    // #93 C: claude carries the node's own directory as its --add-dir
+    assert.deepEqual(call.argv, executorArgs(executor, executor === 'claude-code' ? { node_dir: path.join(root, '.forge', 'runs', runId, 'node', 'design@1') } : {}), 'the recorded argv is the executor\'s');
   }
 });
 
@@ -222,7 +225,7 @@ printf '%s\\n' '{"type":"result","is_error":false,"result":"wrote plan.md"}'
   });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const call = fs.readFileSync(path.join(root, '.forge', 'runs', 'bare1', 'node', 'design@1', 'calls', '0.txt'), 'utf8');
-  assert.equal(call.split('\n')[0], '-p --output-format json', 'not opencode\'s run --archived');
+  assert.match(call.split('\n')[0], /^-p --output-format json --permission-mode acceptEdits --add-dir .+node\/design@1$/, 'not opencode\'s run --archived; confined to the node dir (#93 C)');
   assert.equal(designEnd(root, 'bare1').payload.submit.runtime.name, 'claude');
 });
 
