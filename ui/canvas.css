@@ -11,12 +11,19 @@ header .spacer { flex: 1; }
 header button, header select { font: inherit; padding: 4px 10px; border: 1px solid #c4cad2; background: #fff; border-radius: 6px; cursor: pointer; }
 header button:hover { background: #eef1f5; }
 .banner { color: #8a4b00; background: #fff4e0; border: 1px solid #f0c987; border-radius: 6px; padding: 2px 8px; }
-/* #89 (员工一号): the canvas row (palette, canvas, inspector) with the run bar as its
-   last row — the bar stays in view above the run-progress footer, not below the fold */
-main { flex: 1; display: flex; flex-wrap: wrap; align-content: stretch; min-height: 0; }
-main > :not(#run-bar) { min-height: 0; }
-aside { width: 250px; overflow: auto; background: #fff; border-right: 1px solid #d8dde3; padding: 10px; }
-#inspector { border-right: 0; border-left: 1px solid #d8dde3; width: 300px; }
+/* #89 (员工一号): the canvas row (palette, canvas, inspector); #95: the run bar is its
+   own row below it (see the layout note beneath) */
+/* #95 (shangxinha: 选中节点后「运行进度」横条挡住右侧设置、页面过长): the page keeps its
+   OWN layout — the header, then the working row (palette, canvas, inspector) that fills
+   the rest of the screen and scrolls inside itself, then the run bar, then the
+   run-progress footer. Each is its own row: the footer can never overlap the inspector,
+   and the page itself never grows past the window. On a narrow window the palette and
+   the inspector give way first (they scroll; the canvas keeps its share). */
+body { overflow: hidden; }
+/* the height comes from body being a column flex (#95); #71's overlay layout opts out */
+main { flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; }
+aside { width: 250px; flex: 0 1 250px; min-width: 180px; overflow: auto; background: #fff; border-right: 1px solid #d8dde3; padding: 10px; }
+#inspector { border-right: 0; border-left: 1px solid #d8dde3; width: 300px; flex: 0 1 300px; min-width: 220px; overflow: auto; }
 /* #56: a selected node owns the panel — a quiet left rule marks the change */
 #inspector.focus { border-left: 3px solid #2563eb; }
 aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #5b6472; margin: 12px 0 6px; }
@@ -46,15 +53,18 @@ aside h2:first-child { margin-top: 0; }
 .port { position: absolute; width: 11px; height: 11px; border-radius: 50%; background: #fff; border: 2px solid #5b6472; top: 50%; margin-top: -6px; cursor: crosshair; }
 .port.in { left: -6px; }
 .port.out { right: -6px; }
-/* #89: the run picker and its status sit under the canvas — a compact bar, not a column */
-footer { background: #fff; border-top: 1px solid #d8dde3; }
+/* #95: the run bar and the run-progress footer are rows of the PAGE, under the working
+   row — never on top of it. The progress footer takes at most a third of the window and
+   scrolls inside itself; the bar wraps its inputs and never scrolls away. */
+footer { background: #fff; border-top: 1px solid #d8dde3; flex: 0 0 auto; max-height: 30vh; overflow: auto; }
+#run-bar { max-height: none; overflow: visible; }
 footer #run-head { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #5b6472; margin: 6px 12px 2px; }
 footer #run-fields { display: flex; gap: 10px; align-items: flex-start; padding: 0 12px 6px; }
 footer #run-fields select { width: 16rem; }
 footer #run-fields #run-info { flex: 1; min-width: 0; }
 footer #run-fields #run-info p { margin: 0; }
 /* #89: the run bar — its own row under the canvas and the right column, always visible */
-#run-bar { flex: 1 0 100%; display: flex; align-items: center; gap: 10px; padding: 6px 12px; flex-wrap: wrap; background: #fff; border-top: 1px solid #d8dde3; }
+#run-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 6px 12px; flex-wrap: wrap; background: #fff; border-top: 1px solid #d8dde3; }
 #run-bar #run-params { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 #run-bar #run-params .field { display: flex; align-items: center; gap: 4px; margin: 0; }
 #run-bar #run-params .field > span { font-size: 12px; color: #5b6472; }
