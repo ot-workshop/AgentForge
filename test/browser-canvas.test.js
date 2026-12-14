@@ -624,3 +624,127 @@ test(`#94 the 记忆 tab: three sections with the project's notes and roles, emp
     s.close();
   }
 });
+
+test(`#96 the canvas view: empty-space drag pans, the wheel zooms at the pointer, 适应全图 fits every node, 重新排布 marks unsaved — node ui.x/ui.y untouched by pan/zoom${browser.bin ? '' : ` (skipped: ${browser.reason})`}`, { skip: browser.bin ? false : browser.reason }, async () => {
+  const root = project();
+  // a wide flow: start → 9 nodes in one layer → join; 12 nodes total
+  const yaml = ['id: wide', 'version: 1', 'entry: start', 'nodes:', '  - id: start', '    type: start'];
+  for (let i = 0; i < 9; i++) yaml.push(`  - id: w${i}`, '    type: script', '    run: node x.mjs');
+  yaml.push('  - id: join', '    type: script', '    run: node x.mjs');
+  // nodes first, then all edges: 9 parallel nodes, a join, and a tall chain below w0
+  for (let i = 0; i < 11; i++) yaml.push(`  - id: t${i}`, '    type: script', '    run: node x.mjs');
+  yaml.push('edges:');
+  for (let i = 0; i < 9; i++) yaml.push(`  - { from: start, to: w${i} }`);
+  for (let i = 0; i < 9; i++) yaml.push(`  - { from: w${i}, to: join }`);
+  yaml.push('  - { from: join, to: start }');
+  for (let i = 0; i < 11; i++) yaml.push(`  - { from: ${i === 0 ? 'w0' : `t${i - 1}`}, to: t${i} }`);
+  const s = await serve(root);
+  const b = await launch(browser);
+  try {
+    const r = await runInPage(b.port, `http://127.0.0.1:${s.port}/ui`, `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < 400 && !window.__canvas?.ready; i++) await wait(25);
+      window.__canvas.openText(${JSON.stringify(yaml.join('\n'))}, 'wide.yaml');
+      await wait(150);
+      const c = window.__canvas;
+      const canvas = document.getElementById('canvas');
+      const rect = canvas.getBoundingClientRect();
+      const node = () => c.state.flow.nodes.find((n) => n.id === 'join');
+      const snapshotXY = () => c.state.flow.nodes.map((n) => [n.id, n.ui.x, n.ui.y]);
+      const xy0 = snapshotXY();
+      const view0 = { zoom: c.state.zoom, pan: { ...c.state.pan } };
+      const nodeCount = document.querySelectorAll('#nodes .node').length;
+      const rowCount = new Set(c.state.flow.nodes.map((n) => n.ui.y)).size;
+      // 9 parallel nodes wrap: at most 4 per row (plus the start row and the join row)
+      const wrapRows = (() => { const rows = new Map(); for (const n of c.state.flow.nodes) { const k = n.ui.y; rows.set(k, (rows.get(k) || 0) + 1); } return [...rows.values()]; })();
+
+      // pan: drag the empty canvas from a spot with no node
+      const empty = { x: rect.left + rect.width - 40, y: rect.top + 40 };
+      const down = new PointerEvent('pointerdown', { bubbles: true, clientX: empty.x, clientY: empty.y, button: 0 });
+      canvas.dispatchEvent(down);
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: empty.x - 120, clientY: empty.y + 55 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: empty.x - 120, clientY: empty.y + 55 }));
+      await wait(50);
+      const afterPan = { pan: { ...c.state.pan }, xySame: JSON.stringify(snapshotXY()) === JSON.stringify(xy0) };
+
+      // wheel zoom anchored at a point: the graph point under the pointer stays there
+      const at = { x: rect.left + 300, y: rect.top + 200 };
+      const gBefore = { x: (at.x - rect.left - c.state.pan.x) / c.state.zoom, y: (at.y - rect.top - c.state.pan.y) / c.state.zoom };
+      canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -240, clientX: at.x, clientY: at.y }));
+      await wait(30);
+      const gAfter = { x: (at.x - rect.left - c.state.pan.x) / c.state.zoom, y: (at.y - rect.top - c.state.pan.y) / c.state.zoom };
+      const afterWheel = { zoom: c.state.zoom, pan: { ...c.state.pan }, anchorDrift: Math.hypot(gAfter.x - gBefore.x, gAfter.y - gBefore.y), xySame: JSON.stringify(snapshotXY()) === JSON.stringify(xy0) };
+
+      // 适应全图: every node's screen rectangle inside the canvas, zoom may go below 0.4
+      document.getElementById('btn-fit').click();
+      await wait(80);
+      const cRect = canvas.getBoundingClientRect();
+      const inside = [...document.querySelectorAll('#nodes .node')].every((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left >= cRect.left - 1 && r.top >= cRect.top - 1 && r.right <= cRect.right + 1 && r.bottom <= cRect.bottom + 1;
+      });
+      const afterFit = { zoom: c.state.zoom, pan: { ...c.state.pan }, inside, xySame: JSON.stringify(snapshotXY()) === JSON.stringify(xy0), scrollH: document.documentElement.scrollHeight, vh: innerHeight };
+      const mm = document.querySelector('#minimap .mm-view');
+      const afterFitMinimap = mm ? mm.getBoundingClientRect().toJSON() : null;
+
+      // 重新排布: a node dragged by hand is put back on its automatic spot, the flow is
+      // marked unsaved (有未保存的修改), and the view (pan/zoom) is left as it was
+      const before = JSON.stringify(snapshotXY());
+      const join = c.state.flow.nodes.find((n) => n.id === 'join');
+      join.ui.x += 400; join.ui.y -= 50; // as if the user dragged it
+      const moved = JSON.stringify(snapshotXY()) !== before;
+      const viewBefore = JSON.stringify({ zoom: c.state.zoom, pan: c.state.pan });
+      document.getElementById('btn-relayout').click();
+      await wait(50);
+      const afterRelayout = { dirty: c.state.dirty, saveStateShown: !document.getElementById('save-state').hidden, restored: JSON.stringify(snapshotXY()) === before, moved, viewKept: JSON.stringify({ zoom: c.state.zoom, pan: c.state.pan }) === viewBefore };
+      // clicking the minimap moves the view (some pan change), not a node
+      const mmEl = document.getElementById('minimap');
+      const mr = mmEl.getBoundingClientRect();
+      const panBeforeClick = JSON.stringify(c.state.pan);
+      const xyBeforeClick = JSON.stringify(snapshotXY());
+      mmEl.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: mr.left + mr.width / 2, clientY: mr.top + mr.height - 6 }));
+      await wait(50);
+      const afterMinimapClick = { panChanged: JSON.stringify(c.state.pan) !== panBeforeClick, xySame: JSON.stringify(snapshotXY()) === xyBeforeClick, pan: { ...c.state.pan } };
+
+      // a small flow opens at 1.0 with no pan (not forced smaller)
+      const sel = document.getElementById('sample');
+      const opt = [...sel.options].find((o) => /animal-bike/.test(o.dataset.file ?? ''));
+      sel.value = opt.value; sel.dispatchEvent(new Event('change'));
+      await wait(150);
+      const small = { zoom: c.state.zoom, pan: { ...c.state.pan } };
+
+      return JSON.stringify({ nodeCount, rowCount, wrapRows, view0, afterPan, afterWheel, afterFit, afterFitMinimap, afterRelayout, afterMinimapClick, small, mmW: document.getElementById('minimap').clientWidth, mmH: document.getElementById('minimap').clientHeight });
+    })()`, { viewport: { width: 1280, height: 720 } });
+    assert.equal(r.exception, null, r.exception);
+    assert.deepEqual(r.errors, []);
+    const g = JSON.parse(r.value);
+    assert.equal(g.nodeCount, 22, 'start + 9 wide + join + 11 chain');
+    assert.ok(g.wrapRows.every((x) => x <= 4), `no row has more than 4 nodes: ${g.wrapRows}`);
+    assert.ok(g.rowCount > 2, 'the 9-node layer wrapped into several rows');
+    assert.deepEqual(g.view0, { zoom: 1, pan: { x: 0, y: 0 } });
+    assert.deepEqual(g.afterPan.pan, { x: -120, y: 55 }, 'empty-space drag pans the view');
+    assert.equal(g.afterPan.xySame, true, 'panning does not move any node');
+    assert.ok(g.afterWheel.zoom > 1, `wheel up zooms in (${g.afterWheel.zoom})`);
+    assert.ok(g.afterWheel.anchorDrift < 1.5, `the graph point under the pointer stays (drift ${g.afterWheel.anchorDrift} px)`);
+    assert.equal(g.afterWheel.xySame, true, 'zooming does not change ui.x/ui.y');
+    assert.equal(g.afterFit.inside, true, 'after 适应全图 every node is inside the canvas viewport');
+    assert.ok(g.afterFit.zoom < 0.4, `a 21-node flow with a 12-row chain needs a zoom below 0.4 (${g.afterFit.zoom})`);
+    assert.ok(g.afterFit.zoom >= 0.15, 'never below the 0.15 floor');
+    assert.equal(g.afterFit.xySame, true, '适应全图 does not move any node');
+    assert.equal(g.afterFit.scrollH, g.afterFit.vh, 'the page stays one screen');
+    assert.ok(g.mmW > 0 && g.mmH > 0 && g.afterFitMinimap, 'the minimap shows');
+    assert.ok(g.afterFitMinimap.width >= g.mmW - 6 && g.afterFitMinimap.height >= g.mmH - 6, 'after fitting, the viewport rectangle spans the minimap');
+    assert.equal(g.afterRelayout.dirty, true, '重新排布 marks the flow unsaved');
+    assert.equal(g.afterRelayout.saveStateShown, true, 'and 有未保存的修改 shows');
+    assert.equal(g.afterRelayout.moved, true, 'the hand-dragged node was off its automatic spot');
+    assert.equal(g.afterRelayout.restored, true, '重新排布 puts it back where the automatic layout places it');
+    assert.equal(g.afterRelayout.viewKept, true, '重新排布 leaves the pan/zoom alone');
+    assert.equal(g.afterMinimapClick.panChanged, true, 'clicking the minimap moves the view');
+    assert.equal(g.afterMinimapClick.xySame, true, 'and moves no node');
+    assert.ok(Math.abs(g.afterMinimapClick.pan.x - g.afterFit.pan.x) > 100 || Math.abs(g.afterMinimapClick.pan.y - g.afterFit.pan.y) > 100, 'the view jumped to the clicked part of the graph');
+    assert.deepEqual(g.small, { zoom: 1, pan: { x: 0, y: 0 } }, 'a small flow opens at 1.0 with no pan');
+  } finally {
+    b.close();
+    s.close();
+  }
+});
