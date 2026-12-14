@@ -97,17 +97,17 @@
       </details>
     </div>
   </aside>
+<!-- the run bar is its own row under the canvas and the right column (#89) -->
+<!-- #89 (shangxinha: 「右侧没有填写 animal 的地方」): the run bar sits under the canvas,
+     between the canvas and the right column — always visible, whatever tab is open.
+     Its inputs are read from the flow's start node by ui/canvas.js. -->
+<footer id="run-bar" aria-label="运行">
+  <div id="run-params"></div>
+  <button id="run-reset" type="button" class="small" hidden>重置为默认</button>
+  <span class="spacer"></span>
+  <button id="btn-run-bar" type="button" class="primary">运行</button>
+</footer>
 </main>
-  <!-- the run bar is its own row under the canvas and the right column (#89) -->
-  <!-- #89 (shangxinha: 「右侧没有填写 animal 的地方」): the run bar sits under the canvas,
-       between the canvas and the right column — always visible, whatever tab is open.
-       Its inputs are read from the flow's start node by ui/canvas.js. -->
-  <footer id="run-bar" aria-label="运行">
-    <div id="run-params"></div>
-    <button id="run-reset" type="button" class="small" hidden>重置为默认</button>
-    <span class="spacer"></span>
-    <button id="btn-run-bar" type="button" class="primary">运行</button>
-  </footer>
 <footer>
   <!-- #89 (员工一号): the run picker and what a run says sit under the canvas — they
        describe the whole run, not the selected node, so they leave the right column. -->

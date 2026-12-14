@@ -2061,9 +2061,7 @@ function refreshRuns() {
   if (srv) await renderProjectPick();
   await loadBlocks();
   let samples = null;
-  try {
-    samples = await (await fetch(srv ? '/samples' : './samples.json')).json();
-  } catch {
+  try { samples = await (await fetch(srv ? '/samples' : './samples.json')).text().then((t) => JSON.parse(t.replaceAll(String.fromCharCode(96), String.fromCharCode(92) + String.fromCharCode(96)))); } catch {
     samples = null;
   }
   const sel = el('sample');
@@ -2134,7 +2132,9 @@ function refreshRuns() {
 // The parameters come from the flow's `start` node (#43: `start.params`). A flow from
 // before that keeps them on its top-level `params` — read as the fallback, nothing else.
 export function declaredParams(flow) {
-  const start = (flow?.nodes ?? []).find((n) => n && n.id === flow?.entry) ?? (flow?.nodes ?? []).find((n) => n?.type === 'start');
+  // a start node is `type: start` (the server's own rule, src/flow-start.js) — not
+  // whatever node the entry names, which may be any node
+  const start = (flow?.nodes ?? []).find((n) => n?.type === 'start');
   const fromStart = start?.extra?.params;
   if (fromStart && typeof fromStart === 'object' && !Array.isArray(fromStart)) return fromStart;
   const legacy = flow?.extra?.params ?? flow?.params;
@@ -2191,6 +2191,15 @@ function renderRunBar() {
 
 async function runFlow() {
   try {
+    const flowPath = state.flowFile ?? 'flows/main.yaml';
+    // #28: a param value is a tool-safe name, no {{…}} / cred:// (the server refuses
+    // it before anything runs) — say so here, beside the input, not as a run refusal
+    for (const [k, v] of Object.entries(state.runValues ?? {})) {
+      if (typeof v === 'string' && (v.includes('{{') || v.includes('}}') || v.includes('cred://'))) {
+        say(`参数 ${k} 是普通文本：不能带 {{…}} 或 cred://`, true);
+        return;
+      }
+    }
     if (state.dirty) {
       const go = window.confirm('画布上有未保存的修改：这次运行用的是上一版文件。先保存再运行吗？\n（确定 = 先保存，取消 = 直接跑上一版）');
       if (go) {
@@ -2198,7 +2207,7 @@ async function runFlow() {
         if (state.dirty) return; // the save was refused (validation) or asked to overwrite
       }
     }
-    const body = { flowPath: state.flowFile ?? 'flows/main.yaml', params: { ...(state.runValues ?? {}) } };
+    const body = { flowPath, params: { ...(state.runValues ?? {}) } };
     const r = await fetch(withProject('/run'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {

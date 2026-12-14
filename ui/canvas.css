@@ -6,7 +6,10 @@ header .spacer { flex: 1; }
 header button, header select { font: inherit; padding: 4px 10px; border: 1px solid #c4cad2; background: #fff; border-radius: 6px; cursor: pointer; }
 header button:hover { background: #eef1f5; }
 .banner { color: #8a4b00; background: #fff4e0; border: 1px solid #f0c987; border-radius: 6px; padding: 2px 8px; }
-main { flex: 1; display: flex; min-height: 0; }
+/* #89 (员工一号): the canvas row (palette, canvas, inspector) with the run bar as its
+   last row — the bar stays in view above the run-progress footer, not below the fold */
+main { flex: 1; display: flex; flex-wrap: wrap; align-content: stretch; min-height: 0; }
+main > :not(#run-bar) { min-height: 0; }
 aside { width: 250px; overflow: auto; background: #fff; border-right: 1px solid #d8dde3; padding: 10px; }
 #inspector { border-right: 0; border-left: 1px solid #d8dde3; width: 300px; }
 /* #56: a selected node owns the panel — a quiet left rule marks the change */
@@ -46,7 +49,7 @@ footer #run-fields select { width: 16rem; }
 footer #run-fields #run-info { flex: 1; min-width: 0; }
 footer #run-fields #run-info p { margin: 0; }
 /* #89: the run bar — its own row under the canvas and the right column, always visible */
-#run-bar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; flex-wrap: wrap; }
+#run-bar { flex: 1 0 100%; display: flex; align-items: center; gap: 10px; padding: 6px 12px; flex-wrap: wrap; background: #fff; border-top: 1px solid #d8dde3; }
 #run-bar #run-params { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 #run-bar #run-params .field { display: flex; align-items: center; gap: 4px; margin: 0; }
 #run-bar #run-params .field > span { font-size: 12px; color: #5b6472; }

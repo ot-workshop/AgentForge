@@ -28,6 +28,10 @@ test('#89 the parameters are the start node\'s (an old flow\'s top-level params 
   const old = parseFlow('id: old\nparams:\n  goal: { type: string, default: "x" }\nnodes:\n  - id: a\n    type: design\n');
   assert.deepEqual(Object.keys(f(old)), ['goal'], 'a flow from before #43 keeps its top-level params');
   assert.deepEqual(f(parseFlow('id: none\nnodes:\n  - id: a\n    type: start\n')), {});
+  // the start node is `type: start`, not whatever the entry names: a flow whose entry
+  // is some other node declares its params on the start node all the same
+  const odd = parseFlow('id: odd\nentry: b\nnodes:\n  - id: a\n    type: start\n    params:\n      animal: { type: string, default: "狗" }\n  - id: b\n    uses: block:design@1\n');
+  assert.deepEqual(Object.keys(f(odd)), ['animal'], 'the start node, whichever node is the entry');
 });
 
 test('#89 a run value follows the declared type', () => {
@@ -46,8 +50,11 @@ test('#89 the bar is in the page, outside the tabs; the old params table and run
   assert.match(html, /id="run-reset"/);
   assert.match(html, /id="btn-run-bar"/);
   // it sits after </main> (not inside either tab) and before the run-progress footer
+  // #89 (员工一号): under the canvas row, not below the footer — the page's layout is
+  // one scrolling column, and a bar after </main> sat below the fold
   const bar = html.indexOf('id="run-bar"');
-  assert.ok(bar > html.indexOf('</main>'), 'the bar is under the main row, not a tab');
+  assert.ok(bar < html.indexOf('</main>'), 'the bar is inside the main row');
+  assert.ok(bar > html.indexOf('id="pane-homer"'), 'the bar is after the tabs, not inside one');
   assert.ok(bar < html.indexOf('id="run-fields"'), 'and above the run-progress block');
   // the old two places are gone: no params table in the flow tab, no run panel in the pane
   assert.ok(!page.includes('renderParamsTable'), 'the flow tab\'s params table is removed');
