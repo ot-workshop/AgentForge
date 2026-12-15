@@ -1722,6 +1722,27 @@ export function resolveExecutor(doc, rootDir, stage) {
   return { executor: DEFAULT_EXECUTOR, model: null, from: 'platform default', nodeId: stage };
 }
 
+// #104: the task text a node is handed. `with.request` first (a design/analyze node
+// writes its request); when the node's `with` has no `request` (a draw node hands
+// `with.prompt`), the node's other bound inputs are the task — each as `name: value`,
+// values as text (strings as they are, objects/arrays as JSON). No node-bound inputs at
+// all -> '' (what a node with no inputs always got).
+export function agentTaskText(withValues, params = {}) {
+  const clean = (text) => String(text)
+    .replace(/\{\{input\.request\}\}/g, 'the request in this task')
+    .replace(/\{\{\s*input\.[A-Za-z0-9_-]+\s*\}\}/g, (m) => m.slice(2, -2).trim())
+    .replace(/\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}/g, (m, k) => (params && Object.hasOwn(params, k) ? String(params[k]) : m));
+  const w = withValues && typeof withValues === 'object' && !Array.isArray(withValues) ? withValues : {};
+  if (Object.hasOwn(w, 'request') && w.request !== undefined && w.request !== null && String(w.request) !== '') return clean(w.request);
+  const parts = [];
+  for (const [k, v] of Object.entries(w)) {
+    if (k === 'request' || v === undefined || v === null) continue;
+    const text = typeof v === 'string' ? clean(v) : JSON.stringify(v);
+    if (text !== '') parts.push(`${k}: ${text}`);
+  }
+  return parts.join('\n');
+}
+
 async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {}, nodeWith = null, recalled = [] }) {
   const unavailable = (detail, action = 'retry-stage') =>
     structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action, detail: String(detail).slice(-800) } });
@@ -1761,17 +1782,17 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     // #41: what recall found for this node (ids, layer, scope, masked text) — the
     // prompt's last part names them so the agent knows what the project remembers.
     memory: recalled.map((m) => ({ id: m.id, layer: m.layer, scope: m.scope, body: m.body })),
-    request: String((doc?.nodes?.find((n) => n.id === stage)?.with?.request) ?? '')
-      // The flow's own request reaches the node as text. `{{params.k}}` is expanded
-      // by the caller (`nodeWith`/`bindAgentWith`); a leftover `{{input.request}}`
-      // (or any other unresolved template) is not something a model should read as
-      // its task (员工一号 84d9729f saw the model answer "the task is a placeholder").
-      .replace(/\{\{input\.request\}\}/g, 'the request in this task')
-      .replace(/\{\{\s*input\.[A-Za-z0-9_-]+\s*\}\}/g, (m) => m.slice(2, -2).trim())
-      // `params` is this function's own argument (runLinear passes runParams in);
-      // `runParams` does not exist here (a real runtime with a templated request
-      // used to crash with "runParams is not defined").
-      .replace(/\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}/g, (m, k) => (flowParams && Object.hasOwn(flowParams, k) ? String(flowParams[k]) : m)),
+    // #104 (shangxinha: 「f429 你确定提示词成功传给 draw 了嘛？为什么画的还是狗」):
+    // the task text used to be `with.request` ONLY — a draw node's `with` is
+    // `{prompt: "<the prompt node's output>"}` and carries no `request`, so its
+    // `Task:` was empty and the model drew the default animal (from the flow) instead
+    // of the prompt it was handed. The task is the node's bound `with` values (request
+    // first, then the other inputs in their declared order when there is no request);
+    // a plain node with `with: { request }` reads exactly as before.
+    request: agentTaskText(doc?.nodes?.find((n) => n.id === stage)?.with, flowParams),
+    // The bound inputs as a map (the same values the task text is built from) — kept
+    // in the book so a runtime that reads `task.with` sees them too.
+    with: nodeWith && typeof nodeWith === 'object' ? { ...nodeWith } : {},
     doc,
     node_dir: nodeDir,
     // #88: the directory the adapter's program runs in (it is `runDir` there) — a
