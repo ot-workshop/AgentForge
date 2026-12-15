@@ -132,6 +132,29 @@ Rules that do not change:
      - { from: step2, to: collect }
    ```
 
+7. **Read the whole request first — do not drop what the person asked for.**
+   Before writing the flow, list in your head what the person asked for: the inputs
+   (params), the steps, what each step must do, and the picture/scene/format the
+   person described. Every one of those must appear in the flow:
+   - a **param** the person names (`animal`, `theme`, ...) is a `start.params` key and
+     is used in `with:`;
+   - **what the person wants made** (e.g. "a cat riding a bicycle", "in watercolor",
+     "a poster with three panels") goes into the step's `with:` text **in the person's
+     own words**, next to the param: `request: "一只{{params.animal}}骑脚踏车"` — never
+     reduce it to `request: "{{params.animal}}"` or to a generic word like "a picture".
+     The agent step only knows what this text says plus its params; a scene or style
+     you leave out of `with:` is gone from every run (shangxinha 2026-12-15: asked for
+     an animal riding a bicycle, got `request: "{{params.animal}}"` and a prompt with
+     no bicycle);
+   - the **defaults** of params describe the person's example (a sensible place for
+     their animal/scene), and the **step names / ids** reflect the steps they asked
+     for (write prompt, draw, evaluate, archive);
+   - do not add steps or params the person did not ask for that would change the
+     result, and do not drop an "and" — if the person asked for two things (write a
+     prompt AND draw, or a header AND a footer), both are in the flow.
+   If the request has a detail this version cannot do (a block that does not exist),
+   keep everything else and say what is missing in one sentence before the YAML.
+
 Version: $VERSION
 What this version is (generated from README.md and docs/; keep it current):
 $CONTEXT
