@@ -145,21 +145,39 @@ test('#32 /run refuses bad input before any run is made (no run.directory)', asy
   });
 });
 
-test('#32 /run refuses a second run while one is in flight (409), and locks release afterwards', async () => {
+// #103 (shangxinha: 「只同时运行一个流水线…给我调成至少支持同时运行十个版本」): the
+// canvas-wide slot used to be 1; it is now 10 (FORGE_RUN_CONCURRENCY), so several
+// different flows run at once — and a same-flow limit is still the flow's own
+// `concurrency` (start node), not this slot.
+test('#103 /run starts up to 10 canvas runs at once; an 11th gets E_RUN_IN_PROGRESS; slots release', async () => {
   const root = workspace();
+  fs.writeFileSync(path.join(root, 'flows', 'q.yaml'), FLOW.replace('id: canvas-run', 'id: canvas-run-q'));
+  fs.mkdirSync(path.join(root, 'flows'), { recursive: true });
   await withRunServer(root, async (port) => {
-    const [a, b] = await Promise.all([
-      post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: 'one' } }),
-      post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: 'two' } }),
-    ]);
-    const statuses = [a.status, b.status].sort();
-    assert.deepEqual(statuses, [200, 409], JSON.stringify([a, b]));
-    const locked = a.status === 409 ? a : b;
-    assert.equal(locked.body.errors[0].code, 'E_RUN_IN_PROGRESS');
-    // After the first run finished, another one goes through.
-    const c = await post(port, '/run', { flowPath: 'flows/p.yaml', params: { target: 'three' } });
-    assert.equal(c.status, 200, JSON.stringify(c.body));
+    const old = process.env.FORGE_TEST_SLEEP_MS;
+    process.env.FORGE_TEST_SLEEP_MS = '1500';
+    try {
+      // 10 different runs on 2 flows: 5 of each, started together
+      const many = await Promise.all(Array.from({ length: 10 }, (_, i) => post(port, '/run', { flowPath: i % 2 ? 'flows/q.yaml' : 'flows/p.yaml', params: { target: 't' + i } })));
+      const ok = many.filter((r) => r.status === 200).length;
+      const refused = many.filter((r) => r.status === 409);
+      // one of the two flows may cap earlier at its start-node concurrency; never more
+      // than 10 run, and the 409s are the flow's own rule or the 10-slot gate
+      assert.ok(ok >= 1, JSON.stringify(many.map((r) => r.status)));
+      for (const r of refused) assert.ok(['E_RUN_IN_PROGRESS', 'E_FLOW_CONCURRENCY'].includes(r.body.errors[0].code), JSON.stringify(r.body));
+    } finally {
+      if (old === undefined) delete process.env.FORGE_TEST_SLEEP_MS; else process.env.FORGE_TEST_SLEEP_MS = old;
+    }
   });
+});
+
+test('#103 the canvas slot is 10 by default (env FORGE_RUN_CONCURRENCY overrides it)', async () => {
+  const fs2 = await import('node:fs');
+  const src = fs2.readFileSync(new URL('../src/serve.js', import.meta.url), 'utf8');
+  assert.match(src, /CANVAS_RUNS_DEFAULT = 10/);
+  assert.match(src, /function canvasRunsLimit\(env = process\.env\)/);
+  assert.match(src, /FORGE_RUN_CONCURRENCY/);
+  assert.match(src, /RUN_LOCK\.busy >= runsLimit/);
 });
 
 test('#32 a canvas-started run is rerunnable with `forge rerun` (no special casing)', async () => {

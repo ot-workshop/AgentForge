@@ -160,8 +160,16 @@ function realRunsAllowed(env = process.env) {
   return env.REAL_RUN === '1';
 }
 
-// One canvas-started run at a time, across every server in this process.
-const RUN_LOCK = { busy: false };
+// #103 (shangxinha: 「只同时运行一个流水线…给我调成至少支持同时运行十个版本」): the
+// canvas may start several runs at once — up to CANVAS_RUNS (default 10, tunable with
+// FORGE_RUN_CONCURRENCY) in this process. A same-flow limit is still the flow's own
+// `concurrency` (start node); this is only the server-wide count of canvas runs.
+const CANVAS_RUNS_DEFAULT = 10;
+function canvasRunsLimit(env = process.env) {
+  const n = Number(env.FORGE_RUN_CONCURRENCY);
+  return Number.isInteger(n) && n > 0 ? n : CANVAS_RUNS_DEFAULT;
+}
+const RUN_LOCK = { busy: 0 };
 
 // #36: when every run in the snapshot is closed, the deframer (the function that
 // finds message boundaries in a never-ending `/events` stream) can close at once.
@@ -1193,8 +1201,9 @@ function canvasRun(req, res, { rootDir, allowRun, strictStart = false, env = pro
     }
     // #42: the concurrency guard is asked only once the request itself is sound, so
     // a malformed path/params is always the 400 that says so, never a 409.
-    if (RUN_LOCK.busy) {
-      return sendJson(res, 409, { errors: [structuredError({ code: 'E_RUN_IN_PROGRESS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'another canvas run is in progress; wait for it to finish' } })] });
+    const runsLimit = canvasRunsLimit(env);
+    if (RUN_LOCK.busy >= runsLimit) {
+      return sendJson(res, 409, { errors: [structuredError({ code: 'E_RUN_IN_PROGRESS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: `${runsLimit} canvas runs are already in progress; wait for one to finish (set FORGE_RUN_CONCURRENCY to allow more)`, running: runsLimit } })] });
     }
     // #43 ②: the flow's own concurrency limit (start node, default 1): a second run
     // of the SAME flow answers 409 with the runs that hold it, never waits. Another
@@ -1209,7 +1218,7 @@ function canvasRun(req, res, { rootDir, allowRun, strictStart = false, env = pro
         return sendJson(res, 409, { errors: [structuredError({ code: 'E_FLOW_CONCURRENCY', severity: 'block', locatable: false, path: 'POST /run', ids: holders.map((h) => `run:${h.run_id}`), fix: { action: `this flow runs at most ${limit} at once (the start node's concurrency); wait for it to finish`, flow: flowId, concurrency: limit, running: holders.map((h) => h.run_id) } })] });
       }
     }
-    RUN_LOCK.busy = true;
+    RUN_LOCK.busy += 1;
     try {
       // demo: THE fake executor — every agent node included (#91: no model is called
       // in a 演示 run, whatever a node's agent spec says); real: each node's own
@@ -1229,10 +1238,10 @@ function canvasRun(req, res, { rootDir, allowRun, strictStart = false, env = pro
       }
       return sendJson(res, 200, { run_id: result.runId, exit_code: result.exitCode, ...(result.error ? { errors: [result.error] } : {}) });
     } finally {
-      RUN_LOCK.busy = false;
+      RUN_LOCK.busy -= 1;
     }
   }).catch((e) => {
-    RUN_LOCK.busy = false;
+    if (RUN_LOCK.busy > 0) RUN_LOCK.busy -= 1;
     sendJson(res, 400, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'the request body could not be read', detail: String(e?.message ?? e).slice(0, 200) } })] });
   });
 }
