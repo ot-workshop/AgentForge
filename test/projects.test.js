@@ -195,6 +195,32 @@ test('#82 a project that may not run refuses a run (403, naming 跑); one that m
   }
 });
 
+// #97 (shangxinha: 「管家新建的 test-animal-bike.yaml 报错 that flow file does not exist」):
+// POST /run ran against the server's own root, not the project named with ?project= —
+// a flow saved into 测试 (a writable project) was looked up in the deployment root and
+// not found. The run must resolve flowPath inside the active project.
+test('#97 /run resolves flowPath inside the project the request names', async () => {
+  const { prod, testDir } = dirs();
+  projectTree(prod, 'main');
+  projectTree(testDir, 'zz-78-draw');
+  fs.writeFileSync(path.join(testDir, 'flows', 'only-in-test.yaml'), fs.readFileSync(path.join(testDir, 'flows', 'zz-78-draw.yaml')));
+  fs.writeFileSync(path.join(prod, PROJECTS_FILE), JSON.stringify({ projects: [{ name: '正式', root: '.', writable: false }, { name: '测试', root: testDir, writable: true }] }));
+  const server = createServer({ rootDir: prod, scheduler: false, allowRun: true });
+  const port = await listen(server);
+  try {
+    const q = (name) => '?project=' + encodeURIComponent(name);
+    const ok = await req(port, 'POST', '/run' + q('测试'), { flowPath: 'flows/only-in-test.yaml', params: {} });
+    // the file is found now: a validation error or a started run, never "does not exist"
+    assert.ok(!/does not exist/.test(JSON.stringify(ok.body)), ok.text);
+    assert.ok(ok.body.run_id || ok.status === 400, ok.text);
+    // and the flow is still not found in a project that does not hold it
+    const miss = await req(port, 'POST', '/run' + q('正式'), { flowPath: 'flows/only-in-test.yaml', params: {} });
+    // 正式 is 跑 ✗ here, so it is refused before the file is looked at — not a 404/400 "exists" surprise
+    assert.ok(miss.status === 403 || miss.status === 400, miss.text);
+    assert.ok(miss.status !== 200);
+  } finally { await close(server); }
+});
+
 test('#82 the records page offers a project switcher and a 项目 column only when there is more than one; links carry the project', async () => {
   const { prod, testDir } = dirs();
   projectTree(prod, 'main');

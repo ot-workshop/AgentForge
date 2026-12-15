@@ -395,7 +395,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     }
     // Canvas "run this flow" (#32 step 3): additive, and off unless enabled.
     if (url.pathname === '/run') {
-      return canvasRun(req, res, { rootDir, allowRun, strictStart: strict, env });
+      return canvasRun(req, res, { rootDir: activeProject.root, allowRun, strictStart: strict, env });
     }
     // Canvas prototype routes (M2-A). They are additive and last: /healthz,
     // /snapshot and /events above are evaluated exactly as before.
