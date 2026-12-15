@@ -243,6 +243,22 @@ test('#98 /snapshot, /healthz and /events follow the project the request names',
   } finally { await close(server); }
 });
 
+// #101 (shangxinha: 「运行 20261215045937-bc59 找不到这次运行（E_UNKNOWN_RUN）」): the canvas
+// built /records#<id> without the project it was looking at, so a run started in 测试
+// opened the first project's records and said it did not exist. Every records link
+// the canvas makes names the current project; the records page's own links keep it too.
+test('#101 the canvas and the records page link to runs with the project they are looking at', () => {
+  const canvas = fs.readFileSync(new URL('../ui/canvas.js', import.meta.url), 'utf8');
+  assert.match(canvas, /const recordsUrl = \(runId = null, hash = false\) => \{/);
+  assert.match(canvas, /'\/records' \+ \(projectName \? '\?project=' \+ encodeURIComponent\(projectName\) : ''\)/);
+  assert.doesNotMatch(canvas, /link\('\/records#'/, 'no bare /records# link without the project');
+  assert.match(canvas, /link\(recordsUrl\(j\.run_id, true\)/);
+  const records = fs.readFileSync(new URL('../ui/records.js', import.meta.url), 'utf8');
+  assert.match(records, /const recordsHref = \(hash = ''\) => '\/records' \+ \(project \? '\?project='/);
+  assert.doesNotMatch(records, /href="\/records#/, 'the run links in the records table carry the project');
+  assert.match(fs.readFileSync(new URL('../ui/records.html', import.meta.url), 'utf8'), /id="back-to-list"/);
+});
+
 test('#82 the records page offers a project switcher and a 项目 column only when there is more than one; links carry the project', async () => {
   const { prod, testDir } = dirs();
   projectTree(prod, 'main');

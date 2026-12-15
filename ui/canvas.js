@@ -101,6 +101,14 @@ function banner(text) {
 // read or write the project's files. One project (no table): nothing changes.
 const projectName = (() => { try { return new URLSearchParams(location.search).get('project'); } catch { return null; } })();
 const withProject = (url) => (projectName ? url + (url.includes('?') ? '&' : '?') + 'project=' + encodeURIComponent(projectName) : url);
+// #101 (shangxinha: 「运行 … 找不到这次运行（E_UNKNOWN_RUN）」): the records page reads runs of
+// ONE project (the first one when no `?project=` is given). The canvas is looking at
+// `projectName`; its links and hints to /records must name it, or a run started in 测试
+// opens the 正式 project's records and says the run does not exist.
+const recordsUrl = (runId = null, hash = false) => {
+  const base = '/records' + (projectName ? '?project=' + encodeURIComponent(projectName) : '') + (hash && runId ? '#' + encodeURIComponent(runId) : '');
+  return base;
+};
 
 async function renderProjectPick() {
   const row = document.getElementById('project-row');
@@ -1437,7 +1445,7 @@ async function pipelineRun() {
     const r = await fetch(withProject('/run'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ flowPath: st.saved }) });
     const j = await r.json().catch(() => null);
     if (r.ok && j?.run_id) {
-      st.saveMsg = { kind: 'ran', text: `已开始运行 ${j.run_id}；可以在下方运行条里选它，或去 /records#${j.run_id} 看。`, run: j.run_id };
+      st.saveMsg = { kind: 'ran', text: `已开始运行 ${j.run_id}；可以在下方运行条里选它，或去 ${recordsUrl(j.run_id, true)} 看。`, run: j.run_id };
       refreshRuns();
     } else {
       const e = j?.errors?.[0];
@@ -1468,7 +1476,7 @@ function renderHomer() {
         const d = document.createElement('details');
         d.append(homerEl('summary', null, `来源（${e.sources.length}）`));
         for (const s of e.sources) {
-          const row = s.run ? `运行 ${s.run}（见 /records#${s.run}）` : `${s.file}${s.heading ? ` · ${s.heading}` : ''}`;
+          const row = s.run ? `运行 ${s.run}（见 ${recordsUrl(s.run, true)}）` : `${s.file}${s.heading ? ` · ${s.heading}` : ''}`;
           d.append(homerEl('div', 'src', row));
         }
         li.append(d);
@@ -2758,7 +2766,7 @@ async function runFlow() {
     say('');
     output.append(
       document.createTextNode(`已开跑 ${j.run_id}（${executor === 'real' ? '真执行器：用各节点配置的模型' : '演示：不调真模型'}）。`),
-      link('/records#' + encodeURIComponent(j.run_id), '在「运行记录」里看结果与过程'),
+      link(recordsUrl(j.run_id, true), '在「运行记录」里看结果与过程'),
       document.createTextNode(executor === 'real' ? '真执行器按各节点的配置跑；节点没在流程里勾「全放开」就按默认权限跑，写不了文件的那步会报错。' : '（页面上的演示执行器不调真模型，agent 节点只写占位产物；真结果要切到「真执行器」或用命令行跑。）'),
     );
     state.runPicked = j.run_id;
