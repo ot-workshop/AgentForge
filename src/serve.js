@@ -300,12 +300,15 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
         return sendJson(res, 403, { errors: [projectRefusal(activeProject, 'write', `writing (${req.method} ${url.pathname}) in 「${activeProject.name}」`)] });
       }
     }
+    // #98: /healthz, /snapshot and /events are per project like every other route —
+    // the canvas's own run list (`/snapshot?project=`) showed the deployed project's
+    // runs after a run started in 测试, so the new run never appeared there.
     if (url.pathname === '/healthz') {
-      const runs = loadAllRuns(rootDir).map((r) => r.id);
+      const runs = loadAllRuns(activeProject.root).map((r) => r.id);
       return sendJson(res, 200, { ok: true, runs });
     }
     if (url.pathname === '/snapshot') {
-      return sendJson(res, 200, snapshot(merged(loadAllRuns(rootDir))));
+      return sendJson(res, 200, snapshot(merged(loadAllRuns(activeProject.root))));
     }
     if (url.pathname === '/events') {
       const raw = url.searchParams.get('since');
@@ -320,7 +323,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
         }
         since = Number(raw);
       }
-      const allRuns = loadAllRuns(rootDir);
+      const allRuns = loadAllRuns(activeProject.root);
       const wanted = url.searchParams.get('run');
       let run = null;
       if (wanted) {
@@ -353,7 +356,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
       let sent = since;
       const push = () => {
         if (!run) return;
-        const fresh = loadAllRuns(rootDir).find((r) => r.id === run.id);
+        const fresh = loadAllRuns(activeProject.root).find((r) => r.id === run.id);
         if (!fresh) return;
         for (const item of project(fresh.events, sent)) {
           sent = item.seq;
@@ -365,7 +368,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
         // #36: a parent whose pending async sub-pipeline is still running ends its
         // own events, but the view is not closed: the stream stays open for the
         // child, and closes once nothing it covers is still open.
-        const now = loadAllRuns(rootDir);
+        const now = loadAllRuns(activeProject.root);
         if (pipelineAsyncOpen(snapshot(merged(now)), now.flatMap((r) => r.events))) return;
         push();
       }, pollMs);

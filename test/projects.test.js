@@ -221,6 +221,28 @@ test('#97 /run resolves flowPath inside the project the request names', async ()
   } finally { await close(server); }
 });
 
+// #98 (shangxinha: 「改成 full_permissions 后启动流水线却没有 records 记录」): the canvas's
+// own run list reads /snapshot?project= — it was the server root's runs, so a run just
+// started in 测试 never showed up in the canvas's run bar / run list.
+test('#98 /snapshot, /healthz and /events follow the project the request names', async () => {
+  const { prod, testDir } = dirs();
+  projectTree(prod, 'main');
+  projectTree(testDir, 'zz-78-draw');
+  fs.writeFileSync(path.join(prod, PROJECTS_FILE), JSON.stringify({ projects: [{ name: '正式', root: '.', writable: false }, { name: '测试', root: testDir, writable: true }] }));
+  const server = createServer({ rootDir: prod, scheduler: false, allowRun: true });
+  const port = await listen(server);
+  try {
+    const q = (name) => '?project=' + encodeURIComponent(name);
+    const snapTest = await req(port, 'GET', '/snapshot' + q('测试'));
+    assert.deepEqual(snapTest.body.runs.map((r) => r.run_id), ['zz-78-draw-run']);
+    const snapProd = await req(port, 'GET', '/snapshot' + q('正式'));
+    assert.deepEqual(snapProd.body.runs.map((r) => r.run_id), ['main-run']);
+    const hzTest = await req(port, 'GET', '/healthz' + q('测试'));
+    assert.ok(hzTest.body.runs.includes('zz-78-draw-run'));
+    assert.ok(!hzTest.body.runs.includes('main-run'));
+  } finally { await close(server); }
+});
+
 test('#82 the records page offers a project switcher and a 项目 column only when there is more than one; links carry the project', async () => {
   const { prod, testDir } = dirs();
   projectTree(prod, 'main');
