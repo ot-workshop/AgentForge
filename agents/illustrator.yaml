@@ -6,7 +6,9 @@ identity:
   role: 插画
 # #83 (shangxinha「肯定要真实 provider」): the drawing agent is a real-provider agent —
 # a real executor (#79 makes the node a real step without `--runtime`).
-model: { provider: claude-code, model: 'free-model[1m]' }
+# #99: the gateway answers `free-model`; `free-model[1m]` was judged unrecognized_model
+# (员工一号, 2026-12-15: every real run of the animal sample failed there).
+model: { provider: claude-code, model: 'free-model' }
 runtime:
   runner: claude-code
 responsibility: illustrator

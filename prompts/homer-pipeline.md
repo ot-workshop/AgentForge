@@ -33,11 +33,13 @@ Rules that do not change:
      `{{params.<a string param>}}` or a `text` output of an earlier node; a
      `json`/`tree`/`file` input takes exactly that kind of output from an earlier step — never a string param (`{{params.goal}}`
      feeding a `tree` input is `E_CONTRACT_MISMATCH`);
-   - **a step that writes a file gets `runtime: { full_permissions: true }`** on its
-     node: a block whose output is a `file` (drawing a picture, writing a page) or a
-     script that writes into the working directory. Without it the program cannot
-     write and the step fails with `E_RUNTIME_NO_ARTIFACT`. Say it on the node, not in
-     the block: `runtime: { timeout_s: 900, full_permissions: true }`;
+   - **every agent node that writes a file gets `runtime: { full_permissions: true }`** on
+     its node. That is not only the drawing step: a claude-code agent writes its
+     `plan.md` in its own node directory, and without the grant it cannot (it fails
+     with `E_RUNTIME_NO_ARTIFACT`). So the "write a prompt" agent AND the "draw" agent
+     both get it — every `uses: block:*` node of a drawing flow. A script that writes
+     into the working directory needs `full_permissions` too. Say it on the node, not
+     in the block: `runtime: { timeout_s: 900, full_permissions: true }`;
    - a script step is a node with `type: script` and `run:` — a command that exists on
      this machine (the "示例" files under `examples/` are real ones), never a program you
      make up; `with:` gives it its inputs;

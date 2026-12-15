@@ -61,6 +61,10 @@ test('#77 the two blocks: a prompt (text out) and a drawing (a file out), one ag
   const spec = parseYaml(fs.readFileSync(path.join(REPO, 'agents', 'illustrator.yaml'), 'utf8'), 'agents/illustrator.yaml');
   assert.equal(spec.name, 'illustrator');
   assert.equal(spec.responsibility, 'illustrator');
+  // #99: the drawing agent runs the model the gateway answers; `free-model[1m]` was
+  // judged unrecognized_model on every real run of the animal sample (员工一号)
+  assert.equal(spec.model?.model, 'free-model', 'the illustrator model is the gateway name, not free-model[1m]');
+  assert.equal(spec.model?.provider, 'claude-code');
   const role = parseYaml(fs.readFileSync(path.join(REPO, 'roles', 'illustrator.yaml'), 'utf8'), 'roles/illustrator.yaml');
   assert.equal(role.id, 'illustrator');
   assert.ok(typeof role.mission === 'string' && role.mission.length > 0);
