@@ -19,6 +19,10 @@ export function createPage(doc) {
   // #82: which project this page is looking at (?project=<name>; none = the first)
   const project = (() => { try { return new URLSearchParams(location.search).get('project'); } catch { return null; } })();
   const withProject = (url) => (project ? url + (url.includes('?') ? '&' : '?') + 'project=' + encodeURIComponent(project) : url);
+  // #101: every link on this page that goes back to a run (or to the list) keeps the
+  // project it is looking at — a link without `?project=` opens the first project and
+  // says "找不到这次运行" for a run of another one.
+  const recordsHref = (hash = '') => '/records' + (project ? '?project=' + encodeURIComponent(project) : '') + hash;
   const state = { version: null, runId: null, events: new Map(), source: null, lastSeq: 0 };
 
   async function getJson(url) {
@@ -119,7 +123,7 @@ export function createPage(doc) {
         `<td class="status-${esc(t.cls)}">${esc(t.label)}</td>` +
         `<td>${esc(t.code ?? run.code ?? '')}</td>` +
         `<td>${esc(run.cells)}</td>` +
-        `<td><a href="/records#${encodeURIComponent(run.run_id)}">${esc(run.run_id)}</a>${resumed}</td>`;
+        `<td><a href="${esc(recordsHref('#' + encodeURIComponent(run.run_id)))}">${esc(run.run_id)}</a>${resumed}</td>`;
       tbody.appendChild(tr);
     }
     $('list-empty').hidden = rows.length > 0;
@@ -764,6 +768,8 @@ export function createPage(doc) {
     const { status, body } = await getJson(`/records/run/${encodeURIComponent(runId)}`);
     $('detail-pane').hidden = false;
     $('list-pane').hidden = true;
+    const back = $('back-to-list');
+    if (back) back.href = recordsHref('');
     // #82: which flow the run started from, in the title (shangxinha could not tell)
     $('detail-title').textContent = status === 200 && body.flow ? `运行 ${runId} · 流水线 ${body.flow}` : `运行 ${runId}`;
     if (status !== 200) {
