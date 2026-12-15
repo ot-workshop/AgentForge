@@ -17,8 +17,9 @@ const PROMPT = fs.readFileSync(new URL('../prompts/homer-pipeline.md', import.me
 test('#86 the generation rules: a with key is the block\'s own input name, and a file-writing step gets full permissions', () => {
   assert.match(PROMPT, /spelled EXACTLY as the list spells it/);
   assert.match(PROMPT, /writing `prompt:` to a block whose input is `request:`/, 'the exact mistake is named');
-  assert.match(PROMPT, /a step that writes a file gets `runtime: \{ full_permissions: true \}`/);
-  assert.match(PROMPT, /Say it on the node, not in\s+the block/);
+  assert.match(PROMPT, /every agent node that writes a file gets `runtime: \{ full_permissions: true \}`/);
+  assert.match(PROMPT, /the "write a prompt" agent AND the "draw" agent\s+both get it/);
+  assert.match(PROMPT, /Say it on the node, not\s+in the block/);
 });
 
 test('#86 the context a generation call carries names every block this server offers, even added after it was generated', () => {
