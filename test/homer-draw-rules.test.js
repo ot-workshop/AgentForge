@@ -22,6 +22,17 @@ test('#86 the generation rules: a with key is the block\'s own input name, and a
   assert.match(PROMPT, /Say it on the node, not\s+in the block/);
 });
 
+test('#102 the generation rules: read the whole request, keep what the person asked for in with:', () => {
+  assert.match(PROMPT, /Read the whole request first — do not drop what the person asked for/);
+  assert.match(PROMPT, /in the person's\s+own words/);
+  assert.match(PROMPT, /`request: "一只\{\{params\.animal\}\}骑脚踏车"`/);
+  assert.match(PROMPT, /never\s+reduce it to `request: "\{\{params\.animal\}\}"`/);
+  assert.match(PROMPT, /a scene or style\s+you leave out of `with:` is gone from every run/);
+  // and the rule reaches both prompts (the box and the chat's flow path)
+  const homer = fs.readFileSync(new URL('../src/homer.js', import.meta.url), 'utf8');
+  assert.match(homer, /maker\.split\(['"]\$VERSION['"]\)/, 'the chat flow prompt reuses the maker rules');
+});
+
 test('#86 the context a generation call carries names every block this server offers, even added after it was generated', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-86-'));
   for (const d of ['blocks', 'agents', 'roles', 'prompts']) fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
