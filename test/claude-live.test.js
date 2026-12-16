@@ -149,3 +149,37 @@ test('#48 opencode and codex keep their own argv and model flags', () => {
   const parsed = parseExecutorEvents('{"type":"result","is_error":false,"result":"wrote plan.md"}\n', 'claude-code');
   assert.deepEqual([parsed.events, parsed.text], [1, 'wrote plan.md']);
 });
+
+// #115 (shangxinha's 12-zodiac load test, run 20261216105001-a14b): the model already
+// answered — its LAST line carried the product — and claude then printed a SECOND,
+// error document for the same node (is_error: true, "unrecognized_model"). The
+// answer is the earlier document; the product checks must read it, not the error
+// text. (Before: the node failed E_RUNTIME_NO_ARTIFACT even though plan.md and the
+// output line were both there.)
+function fakeClaudeAnswerThenError(root) {
+  const file = path.join(root, 'claude');
+  const NL = String.fromCharCode(10);
+  const answer = JSON.stringify({ type: 'result', is_error: false, result: 'wrote plan.md' + NL + NL + '{"outputs":{}}' });
+  const err = JSON.stringify({ type: 'result', is_error: true, result: '[claude-code:unrecognized_model] {"model":"free-model[1m]"}' });
+  const lines = [
+    '#!/bin/sh',
+    'case "$1" in --version) echo "2.1.335 (Claude Code)"; exit 0;; esac',
+    'cat > /dev/null',
+    "printf '# plan\\n' > plan.md",
+    `printf '%s\\n' '${answer}'`,
+    `printf '%s\\n' '${err}'`,
+    'exit 1',
+    '',
+  ];
+  fs.writeFileSync(file, lines.join(NL), { mode: 0o755 });
+  return file;
+}
+
+test('#115 claude is_error document after the answer keeps the earlier answer document as the reply', () => {
+  const root = workspace();
+  setRunner(root, 'claude-code');
+  const r = runOne(root, fakeClaudeAnswerThenError(root), 'cl115');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const end = designEnd(root, 'cl115');
+  assert.equal(end.payload.status, 'ok', 'the answer document on stdout carries the product; a later error document must not hide it');
+});

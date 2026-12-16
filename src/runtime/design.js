@@ -772,10 +772,12 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       // below have run: a complete product is a pass, and an incomplete one fails
       // with the gateway's text (the classification an auth refusal keeps).
       let claudeErrorDoc = null;
+      let claudeAnswerDoc = null;
       if (dialect === 'claude-code') {
         try {
           const doc = JSON.parse(stdout.trim().split('\n').at(-1));
           if (doc && doc.is_error) claudeErrorDoc = doc;
+          else if (doc && typeof doc.result === 'string') claudeAnswerDoc = doc;
         } catch { /* not a single JSON document: the generic checks below decide */ }
       }
       // #113: while a claude error document is held, a product that turns out
@@ -787,7 +789,14 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       const failHeld = (fix) => (claudeErrorDoc
         ? fail(/401|unauthori[sz]ed|api key|invalid x-api-key/i.test(String(claudeErrorDoc.result)) ? 'E_RUNTIME_AUTH' : 'E_RUNTIME_UNAVAILABLE', { ...fix, action: 'none: rerun to retry', runtime: dialect, detail: errorDetail(String(claudeErrorDoc.result ?? ''), stdout, vals()) })
         : fail('E_RUNTIME_NO_ARTIFACT', fix));
-      const reply = scrub(parsed.text, vals());
+      // #115 (shangxinha's 12-zodiac load test, 2026-12-16): the error document is
+      // not the answer. When the gateway refused a LATER request after the model
+      // had already answered (is_error: true, result = the gateway text), the
+      // answer — plan.md was written and the reply's LAST line carries the outputs —
+      // is the earlier success document on the same stdout, not the error text.
+      // Without this a finished product failed as "no artifact" only because the
+      // model's own output line was looked for inside the error message.
+      const reply = scrub(claudeErrorDoc && claudeAnswerDoc ? claudeAnswerDoc.result : parsed.text, vals());
       const detail = errorDetail(stderr, stdout, vals());
       if (timedOut || signal) {
         // #78: say whether the step ran on the agent's own limit (`node.runtime.timeout_s`)
