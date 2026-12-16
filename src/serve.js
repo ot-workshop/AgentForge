@@ -1281,8 +1281,8 @@ function queueNewRun({ rootDir, flowId, flowPath, params, executorChosen }) {
   return { error: structuredError({ code: 'E_QUEUE_BUSY', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'retry the request (the run id collided)' } }) };
 }
 
-// The limit a flow declares now (start node `concurrency`, default 1); a flow
-// that cannot be read while dispatching only allows one.
+// The limit a flow declares now (start node `concurrency`, default DEFAULT_CONCURRENCY
+// = 10); a flow that cannot be read while dispatching only allows one.
 function flowLimitOf(rootDir, flowPath) {
   try {
     const doc = parseYaml(fs.readFileSync(path.resolve(rootDir, flowPath), 'utf8'), flowPath);
@@ -1402,7 +1402,7 @@ function canvasRun(req, res, { rootDir, allowRun, strictStart = false, env = pro
     // instead of being refused; the slot count is RUN_LOCK.busy.
     const runsLimit = canvasRunsLimit(env);
     // #97 (shangxinha 2026-12-16): the flow's own limit (start node `concurrency`,
-    // default 1) no longer answers 409 — a run that cannot start yet takes a place
+    // default 10) no longer answers 409 — a run that cannot start yet takes a place
     // in its flow's line. Another flow is unaffected; a run already waiting is not
     // started twice.
     let doc = null;

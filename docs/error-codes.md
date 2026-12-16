@@ -209,7 +209,7 @@ that error for a flow without a start node, `/validate` reports it as a block (t
 route's status stays 200), and the schedule tick skips the flow without recording
 the minute. Without the switch nothing changes.
 
-The flow's concurrency limit (#43 ②, the start node's `concurrency`, default 1):
+The flow's concurrency limit (#43 ②, the start node's `concurrency`, default 10 — shangxinha 2026-12-16: 一个 flow 同时跑 10 个，超过的排队):
 
 - `POST /run` no longer refuses with `E_FLOW_CONCURRENCY`: when this many runs of the
   same flow are already going, the new run takes a place in the flow's queue and the

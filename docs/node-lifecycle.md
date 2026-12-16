@@ -192,7 +192,7 @@ shangxinha bc3af050：「根据 yaml … 确定 flow 流程图，保证一致性
 ## 附：开始节点与同流程并发上限（#流水线:#43 ②）
 
 - flow 的第一个节点是 `type: start`，只承载 `params`/`triggers`/`concurrency`，**不可执行、不是一步**（没有 `stage.start`/`stage.end`，不计 iteration）；run 从它的唯一出边进入，`run.start.payload.start` 记配置摘要。目标与验收永远由人的 `--by/--goal/--acceptance` 给。
-- `concurrency`（1..32，默认 1）是**服务器**的闸：`POST /run` 对同 flow 的第 N+1 个请求不再拒绝，而是**排队**（`202 {queued: true, queue_position}`，记录页显示「排队中（第 N 位）」并可「中止排队」`DELETE /records/queue/<run_id>`，#97）；等前一个 run 释放占位就自动开跑；调度器仍在这一分钟跳过、且**不记为已触发**。CLI `forge run` 不受限（人的明确意图），但会登记到 `.forge/flow-locks/<flow>/`，越限时 `run.start.payload.flowConcurrency.bypassedBy = "cli"`。死进程留下的登记按 pid 判为过时并清掉。**成功、失败、中止、崩溃的 run 退出时都释放占位**（和 run 自己的锁一起，在同一个 `finally` 里）。
+- `concurrency`（1..32，默认 10）是**服务器**的闸：`POST /run` 对同 flow 的第 N+1 个请求不再拒绝，而是**排队**（`202 {queued: true, queue_position}`，记录页显示「排队中（第 N 位）」并可「中止排队」`DELETE /records/queue/<run_id>`，#97）；等前一个 run 释放占位就自动开跑；调度器仍在这一分钟跳过、且**不记为已触发**。CLI `forge run` 不受限（人的明确意图），但会登记到 `.forge/flow-locks/<flow>/`，越限时 `run.start.payload.flowConcurrency.bypassedBy = "cli"`。死进程留下的登记按 pid 判为过时并清掉。**成功、失败、中止、崩溃的 run 退出时都释放占位**（和 run 自己的锁一起，在同一个 `finally` 里）。
 - 过渡期：没有 start 的旧 flow 仍可运行，`validate` 与 `forge run` 都给 `E_START_REQUIRED` 警告（`--strict-start` 之后改硬拒）。
 
 ## 附：agent 节点的结构化输出（#流水线:#46）
