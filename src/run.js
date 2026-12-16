@@ -20,7 +20,7 @@ import { toolList, submitForEvent } from './tools.js';
 import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 import { resolveParams, expandParams } from './params.js';
 import { buildRuntimePrompt, dialectOf } from './runtime/prefix.js';
-import { programName } from './runtime/design.js';
+import { programName, claudeModelName } from './runtime/design.js';
 import { writeMemories, recall, readableBy, groupOf, loadNotes, markSuperseded } from './memory.js';
 import { memoryHit, hitSubmit, PLAN_OUTPUT, targetHosts } from './memory-hit.js';
 import { isStartNode, startNodeOf, flowConfigOf, startSummary } from './flow-start.js';
@@ -1842,6 +1842,13 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
   // A model the provider names is used only when nothing else pins one (the node's
   // own `runtime.model` — exec.model — still wins).
   if (provider?.model && !exec.model) { exec.model = provider.model; task.model = provider.model; }
+  // #111: claude-code's model name is the one the gateway answers — an old spec's
+  // `free-model[1m]` becomes `free-model` here, so the adapter, argv and the recorded
+  // submit.runtime.model all name the same model that actually ran.
+  if (exec.executor === 'claude-code' && exec.model) {
+    exec.model = claudeModelName(exec.model);
+    task.model = exec.model;
+  }
   const started = Date.now();
   return new Promise((resolve) => {
     // Run the adapter IN this pid instead of as its child: a Node child spawned
