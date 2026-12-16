@@ -8,7 +8,7 @@
 //     type: start            # fixed: one start per flow, its id is `start`
 //     params: {...}          # the flow's parameter declarations (was: top-level params)
 //     triggers: [...]        # the flow's own triggers (was: top-level triggers)
-//     concurrency: 1         # 1..32, default 1: how many runs of THIS flow the
+//     concurrency: 10        # 1..32, default 10: how many runs of THIS flow the
 //                            # server starts at once (a person's `forge run` is
 //                            # never held back by it)
 //
@@ -20,6 +20,9 @@
 export const START_TYPE = 'start';
 export const START_ID = 'start';
 export const MAX_CONCURRENCY = 32;
+// #97 (shangxinha 2026-12-16): a flow may run 10 at once; the 11th waits in line.
+// A flow that says nothing gets this; an explicit start-node `concurrency` wins.
+export const DEFAULT_CONCURRENCY = 10;
 // Fields a start node may carry. Anything executable (`uses`, `run`, `test`,
 // `runtime`, `connector`, `outputs`, `checks`, `retry`, `finally`, `this…`) is
 // refused: the start node is configuration, not a step.
@@ -43,7 +46,7 @@ export function flowConfigOf(doc) {
   const src = start ? start : doc;
   const params = src?.params !== undefined ? src.params : undefined;
   const triggers = src?.triggers !== undefined ? src.triggers : undefined;
-  const concurrency = Number.isInteger(start?.concurrency) && start.concurrency > 0 ? Math.min(start.concurrency, MAX_CONCURRENCY) : 1;
+  const concurrency = Number.isInteger(start?.concurrency) && start.concurrency > 0 ? Math.min(start.concurrency, MAX_CONCURRENCY) : DEFAULT_CONCURRENCY;
   return { start, params, triggers, concurrency, moved: !!start, legacy: !start };
 }
 

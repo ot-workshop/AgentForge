@@ -49,10 +49,11 @@ edges:
     to: a
 `;
 
-test('#43 ② the limit is the start node\'s concurrency, 1 when absent', () => {
-  assert.equal(flowConcurrency(parseYaml(CONC(undefined))), 1);
+test('#97 the limit is the start node\'s concurrency, 10 when absent (shangxinha: a flow runs 10 at once, the 11th queues)', () => {
+  assert.equal(flowConcurrency(parseYaml(CONC(undefined))), 10);
   assert.equal(flowConcurrency(parseYaml(CONC(3))), 3);
-  assert.equal(flowConcurrency(parseYaml('id: x\nversion: 1\nnodes:\n  - id: a\n    type: script\n    run: node -e 1\n')), 1, 'a flow from before the start node: 1');
+  assert.equal(flowConcurrency(parseYaml(CONC(10))), 10);
+  assert.equal(flowConcurrency(parseYaml('id: x\nversion: 1\nnodes:\n  - id: a\n    type: script\n    run: node -e 1\n')), 10, 'a flow from before the start node: 10 too');
 });
 
 test('#43 ② holders: one per run, a stale holder (dead pid) is cleared, a live one counts', () => {
@@ -80,8 +81,8 @@ test('#97 POST /run: a second run of one flow over its limit QUEUES (202, 排队
   const repo = tmp();
   for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) fs.cpSync(path.join(ROOT, d), path.join(repo, d), { recursive: true });
   fs.mkdirSync(path.join(repo, 'flows'));
-  fs.writeFileSync(path.join(repo, 'flows', 'p.yaml'), CONC(undefined));
-  fs.writeFileSync(path.join(repo, 'flows', 'q.yaml'), CONC(undefined).replace('id: conc', 'id: other'));
+  fs.writeFileSync(path.join(repo, 'flows', 'p.yaml'), CONC(1));
+  fs.writeFileSync(path.join(repo, 'flows', 'q.yaml'), CONC(1).replace('id: conc', 'id: other'));
   const server = createServer({ rootDir: repo, allowRun: true });
   const old = process.env.FORGE_TEST_SLEEP_MS;
   process.env.FORGE_TEST_SLEEP_MS = '3000';
@@ -133,7 +134,7 @@ test('#97 two waiting runs of one flow keep their order in the line (FIFO) and t
   const repo = tmp();
   for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) fs.cpSync(path.join(ROOT, d), path.join(repo, d), { recursive: true });
   fs.mkdirSync(path.join(repo, 'flows'));
-  fs.writeFileSync(path.join(repo, 'flows', 'p.yaml'), CONC(undefined));
+  fs.writeFileSync(path.join(repo, 'flows', 'p.yaml'), CONC(1));
   const server = createServer({ rootDir: repo, allowRun: true, queue: false });
   const port = await listen(server);
   const get = (p) => new Promise((resolve, reject) => {
@@ -165,7 +166,7 @@ test('#97 a run waiting in line can be cancelled from the records page: dropped 
   const repo = tmp();
   for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) fs.cpSync(path.join(ROOT, d), path.join(repo, d), { recursive: true });
   fs.mkdirSync(path.join(repo, 'flows'));
-  fs.writeFileSync(path.join(repo, 'flows', 'p.yaml'), CONC(undefined));
+  fs.writeFileSync(path.join(repo, 'flows', 'p.yaml'), CONC(1));
   const server = createServer({ rootDir: repo, allowRun: true, queue: false });
   const old = process.env.FORGE_TEST_SLEEP_MS;
   process.env.FORGE_TEST_SLEEP_MS = '3000';
@@ -239,6 +240,7 @@ entry: start
 nodes:
   - id: start
     type: start
+    concurrency: 1
     triggers:
       - { type: schedule, cron: "0 8 * * *", params: {} }
   - id: a
@@ -304,4 +306,30 @@ test('#43 ② every way out gives the hold back: a failed run, an aborted run, a
   const code = await new Promise((r) => child.on('close', (c) => r(c)));
   assert.equal(code, 1);
   assert.deepEqual(flowLockHolders(repo, 'slowflow'), [], 'an aborted run gives its hold back');
+});
+
+test('#97 default: a flow that says no concurrency runs 10 at once, and the 11th waits in the queue', async () => {
+  const repo = tmp();
+  for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) fs.cpSync(path.join(ROOT, d), path.join(repo, d), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'flows'));
+  fs.writeFileSync(path.join(repo, 'flows', 'p.yaml'), CONC(undefined));
+  const server = createServer({ rootDir: repo, allowRun: true, queue: false });
+  const old = process.env.FORGE_TEST_SLEEP_MS;
+  process.env.FORGE_TEST_SLEEP_MS = '1200';
+  const port = await listen(server);
+  try {
+    // ten start at once (the canvas-wide slot is 10 too), the eleventh waits
+    const many = await Promise.all(Array.from({ length: 11 }, () => post(port, { flowPath: 'flows/p.yaml' })));
+    const started = many.filter((r) => r.status === 200);
+    const waited = many.filter((r) => r.status === 202);
+    assert.equal(started.length, 10, JSON.stringify(many.map((r) => r.status)));
+    assert.equal(waited.length, 1, JSON.stringify(many.map((r) => r.status)));
+    assert.equal(waited[0].body.queued, true);
+    assert.equal(waited[0].body.queue_position, 1);
+  } finally {
+    if (old === undefined) delete process.env.FORGE_TEST_SLEEP_MS;
+    else process.env.FORGE_TEST_SLEEP_MS = old;
+    server.closeAllConnections?.();
+    server.close();
+  }
 });

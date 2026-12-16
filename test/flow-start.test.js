@@ -135,7 +135,7 @@ test('#43 ② a flow from before the start node still runs: a warning on validat
   assert.match(r.stderr, /warn: E_START_REQUIRED/, 'the person who runs it sees the warning');
   const evs = events(root, 'legacy1');
   assert.deepEqual(evs.filter((e) => e.type === 'stage.start').map((e) => e.stage), ['design', 'build', 'verify']);
-  assert.deepEqual(evs.find((e) => e.type === 'run.start').payload.start, { node: null, legacy: true, params: ['feed', 'topic'], triggers: { count: 0, cron: [] }, concurrency: 1 });
+  assert.deepEqual(evs.find((e) => e.type === 'run.start').payload.start, { node: null, legacy: true, params: ['feed', 'topic'], triggers: { count: 0, cron: [] }, concurrency: 10 });
 });
 
 test('#43 ② a run starts at the start node\'s edge: no stage of its own, its configuration on run.start', () => {
@@ -170,7 +170,7 @@ test('#43 ② the four samples are on the start node and read their params there
   forge(root, ['run', '--run', 'wd', '--flow', 'examples/web-digest/flows/web-digest.yaml', '--param', 'out_dir=site-wd']);
   const start = events(root, 'wd').find((e) => e.type === 'run.start');
   assert.deepEqual(start.payload.params, { goal: '采这个站每天的新闻标题与链接', feed_url: '', list_url: '', out_dir: 'site-wd' });
-  assert.deepEqual(start.payload.start, { node: 'start', params: ['feed_url', 'goal', 'list_url', 'out_dir'], triggers: { count: 0, cron: [] }, concurrency: 1 });
+  assert.deepEqual(start.payload.start, { node: 'start', params: ['feed_url', 'goal', 'list_url', 'out_dir'], triggers: { count: 0, cron: [] }, concurrency: 10 });
   // a required param is still judged (daily-news: source is required)
   const missing = forge(root, ['run', '--run', 'dn', '--flow', 'examples/daily-news/flows/daily.yaml']);
   assert.equal(missing.status, 1);
