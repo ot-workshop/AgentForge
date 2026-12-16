@@ -760,15 +760,33 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       const elapsed = Date.now() - startedAt;
       const endsAt = new Date(startedAt + elapsed).toISOString();
       const parsed = parseExecutorEvents(stdout, dialect);
-      if (executor === 'claude-code') {
-        // A claude `--print` run reported a failure inside its JSON document.
+      // #113 (shangxinha's 12-zodiac load test, 2026-12-16): under 10 parallel
+      // runs the gateway now and then answered a LATER request of a node with an
+      // error (`unrecognized_model` for a model this run never sent, or "Request too
+      // large" for a 160 KB conversation) while the node's own product was already
+      // complete — the model had answered with the output line and the file was on
+      // disk. Claude Code reports that as one document with `is_error: true` and the
+      // gateway's text as `result`. Refusing the whole node on `is_error` alone threw
+      // that finished product away (7 of 12 runs failed, 5 of them with the product
+      // written). A document with `is_error` is now held until the product checks
+      // below have run: a complete product is a pass, and an incomplete one fails
+      // with the gateway's text (the classification an auth refusal keeps).
+      let claudeErrorDoc = null;
+      if (dialect === 'claude-code') {
         try {
           const doc = JSON.parse(stdout.trim().split('\n').at(-1));
-          if (doc && doc.is_error) {
-            return reject(fail(/401|unauthori[sz]ed|api key|invalid x-api-key/i.test(String(doc.result)) ? 'E_RUNTIME_AUTH' : 'E_RUNTIME_UNAVAILABLE', { action: 'none: rerun to retry', runtime: executor, detail: errorDetail(String(doc.result ?? ''), stdout, vals()) }));
-          }
+          if (doc && doc.is_error) claudeErrorDoc = doc;
         } catch { /* not a single JSON document: the generic checks below decide */ }
       }
+      // #113: while a claude error document is held, a product that turns out
+      // incomplete is reported as the gateway's failure (the old classification: an
+      // auth refusal stays E_RUNTIME_AUTH, anything else E_RUNTIME_UNAVAILABLE), not
+      // as a missing output line the model did in fact print.
+      // The product facts (artifact, events, exit) stay on the error; its code, action
+      // and detail are the gateway's.
+      const failHeld = (fix) => (claudeErrorDoc
+        ? fail(/401|unauthori[sz]ed|api key|invalid x-api-key/i.test(String(claudeErrorDoc.result)) ? 'E_RUNTIME_AUTH' : 'E_RUNTIME_UNAVAILABLE', { ...fix, action: 'none: rerun to retry', runtime: dialect, detail: errorDetail(String(claudeErrorDoc.result ?? ''), stdout, vals()) })
+        : fail('E_RUNTIME_NO_ARTIFACT', fix));
       const reply = scrub(parsed.text, vals());
       const detail = errorDetail(stderr, stdout, vals());
       if (timedOut || signal) {
@@ -784,7 +802,10 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       if (/quota|rate.?limit|429|insufficient/i.test(stderr)) {
         return reject(fail('E_RUNTIME_QUOTA', { action: 'stop; do not auto-resume', detail }));
       }
-      if (code !== 0) {
+      // #113: a claude document with `is_error` is not refused on its exit code
+      // either — the product checks below decide (see claudeErrorDoc above). Every
+      // other non-zero exit is.
+      if (code !== 0 && !claudeErrorDoc) {
         return reject(fail('E_RUNTIME_UNAVAILABLE', { action: 'none: rerun to retry', exit: code, detail }));
       }
       // Exit 0 is not success: the runtime must have said something in its JSON
@@ -819,10 +840,10 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
         // #88: a step whose declared file product IS on disk passes instead — and when
         // it says a file output but the file is not a usable product, that is the error.
         if (fileOutput.hasFile && fileOutput.why) {
-          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: fileOutput.why, artifact: planPath, exit: code, events: parsed.events, bad_lines: parsed.bad, outputs: contract0.schema, detail }));
+          return reject(failHeld({ action: fileOutput.why, artifact: planPath, exit: code, events: parsed.events, bad_lines: parsed.bad, outputs: contract0.schema, detail }));
         }
         const refused = refusalIn(tail(reply || '', 300)) || refusalIn(tail(detail, 300));
-        return reject(fail('E_RUNTIME_NO_ARTIFACT', {
+        return reject(failHeld({
           action: refused
             ? 'the runtime answered that it could not write plan.md (a non-interactive program refuses file writes unless the node grants them: this node needs runtime.full_permissions: true on this machine, which a person decides)'
             : 'make the runtime write plan.md in its own directory, or fix the prompt/runtime',
@@ -838,7 +859,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
         }));
       }
       if (parsed.events === 0) {
-        return reject(fail('E_RUNTIME_NO_ARTIFACT', {
+        return reject(failHeld({
           action: 'the runtime printed no JSON events: check that it got the prompt on stdin (an empty one is no task) and that --format json reaches it',
           artifact: planPath,
           exit: code,
@@ -867,7 +888,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
           // #78: name the keys the node declares — a missing `prompt` is what stopped the
           // next node (E_UNBOUND_INPUT), so the refusal says it here.
           const need = contract.required.length ? ` (this node declares: ${contract.required.join(', ')})` : '';
-          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the LAST line of your answer must be one JSON line {"outputs": {...}} carrying this node\'s declared outputs${need}; a file that holds them does not count`, outputs: contract.schema, required: contract.required, detail }));
+          return reject(failHeld({ action: `the LAST line of your answer must be one JSON line {"outputs": {...}} carrying this node\'s declared outputs${need}; a file that holds them does not count`, outputs: contract.schema, required: contract.required, detail }));
         }
         const problems = [...missingRequired(contract, extras.outputs), ...validate(contract.schema, extras.outputs, 'outputs')];
         // #81: a page that must show its picture on its own (the block's x-contract asks
@@ -875,10 +896,10 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
         // not on the records page later (78-real-9 showed an empty frame)
         const pageOut = selfContainedOutput(contract);
         if (pageOut && !problems.length && typeof extras.outputs[pageOut] === 'string' && !selfContainedPage(runDir, extras.outputs[pageOut])) {
-          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the page you wrote shows no picture of its own: inline the drawing in it (an <svg> element, or an <img src="data:...">) — a page that points at another file beside it opens empty (the output is "${pageOut}")`, outputs: contract.schema, output: pageOut, page: extras.outputs[pageOut], detail }));
+          return reject(failHeld({ action: `the page you wrote shows no picture of its own: inline the drawing in it (an <svg> element, or an <img src="data:...">) — a page that points at another file beside it opens empty (the output is "${pageOut}")`, outputs: contract.schema, output: pageOut, page: extras.outputs[pageOut], detail }));
         }
         if (problems.length) {
-          return reject(fail('E_RUNTIME_NO_ARTIFACT', { action: `the output line does not fit this node\'s schema — ${problemsText(problems)}`, problems, outputs: contract.schema, required: contract.required, detail }));
+          return reject(failHeld({ action: `the output line does not fit this node\'s schema — ${problemsText(problems)}`, problems, outputs: contract.schema, required: contract.required, detail }));
         }
       }
       // #48: the program that ran (`claude`, from its basename), not a fixed label;
