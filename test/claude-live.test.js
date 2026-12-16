@@ -86,6 +86,49 @@ test('#111 a claude node whose spec still says free-model[1m] runs the gateway n
   assert.doesNotMatch(argvOf(root, 'cm111'), /free-model\[1m\]/);
 });
 
+// #113 (shangxinha's 12-zodiac load test): a claude document with `is_error: true`
+// whose product is nevertheless complete (the gateway refused a LATER request of the
+// node after the model had answered) passes on its product; one with no product fails
+// with the gateway's text, classified as before (never as a missing output line).
+function fakeClaudeHeld(root, { product, plan = true }) {
+  const file = path.join(root, 'claude');
+  const NL = String.fromCharCode(10);
+  const ok = JSON.stringify({ type: 'result', is_error: false, result: 'wrote plan.md' });
+  const err = JSON.stringify({ type: 'result', is_error: true, result: '[claude-code:unrecognized_model] {"model":"free-model[1m]"}' });
+  const lines = [
+    '#!/bin/sh',
+    'case "$1" in --version) echo "2.1.335 (Claude Code)"; exit 0;; esac',
+    'cat > /dev/null',
+    ...(plan ? ["printf '# plan\\n' > plan.md"] : []),
+    ...(product ? [`printf '%s\\n' '${ok}'`] : []),
+    `printf '%s\\n' '${err}'`,
+    'exit 1',
+    '',
+  ];
+  fs.writeFileSync(file, lines.join(NL), { mode: 0o755 });
+  return file;
+}
+
+test('#113 a claude is_error document after a complete product does not throw the product away', () => {
+  const root = workspace();
+  setRunner(root, 'claude-code');
+  const r = runOne(root, fakeClaudeHeld(root, { product: true }), 'cl113');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const end = designEnd(root, 'cl113');
+  assert.equal(end.payload.status, 'ok', 'plan.md was written before the gateway error: the node passes on its product');
+});
+
+test('#113 a claude is_error document with no product is the gateway\'s failure, not a missing output line', () => {
+  const root = workspace();
+  setRunner(root, 'claude-code');
+  const r = runOne(root, fakeClaudeHeld(root, { product: false, plan: false }), 'cl113b');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const end = designEnd(root, 'cl113b');
+  assert.equal(end.payload.status, 'failed');
+  assert.equal(end.payload.error.code, 'E_RUNTIME_UNAVAILABLE');
+  assert.match(end.payload.error.fix.detail, /unrecognized_model/);
+});
+
 test('#48 programName: the basename of the program, never a harness or a followed link', () => {
   assert.equal(programName('/home/raft/.local/bin/claude'), 'claude');
   assert.equal(programName('opencode'), 'opencode');
