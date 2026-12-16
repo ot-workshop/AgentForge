@@ -211,9 +211,14 @@ the minute. Without the switch nothing changes.
 
 The flow's concurrency limit (#43 ②, the start node's `concurrency`, default 1):
 
-- `POST /run` answers `409` with `E_FLOW_CONCURRENCY` when this many runs of the same
-  flow are already going (`fix.running` names them); another flow is unaffected, and
-  a malformed request is still the `400` above.
+- `POST /run` no longer refuses with `E_FLOW_CONCURRENCY`: when this many runs of the
+  same flow are already going, the new run takes a place in the flow's queue and the
+  answer is `202` `{run_id, queued: true, queue_position}` (#97, shangxinha 2026-12-16).
+  The queued run is a row in `GET /records/runs` (`status: "queued"`, `queue_position`)
+  and in `GET /queue`; `DELETE /records/queue/<run_id>` (or `DELETE /queue/<run_id>`)
+  cancels the wait (`E_NOT_QUEUED` when it is not waiting). Another flow is unaffected,
+  and a malformed request is still the `400` above. The canvas-wide slot
+  (`FORGE_RUN_CONCURRENCY`, default 10) queues the same way instead of answering 409.
 - The schedule tick skips a minute whose flow is at its limit and does not record it
   as fired (`tick().held` names them) — the next minute is tried afresh.
 - `forge run` is never held back (a person's run is an explicit act); it registers

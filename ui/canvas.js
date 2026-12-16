@@ -2764,6 +2764,16 @@ async function runFlow() {
     }
     // #89: next steps are links, not a run id the reader has to retype
     say('');
+    if (j.queued === true) {
+      // #97 (shangxinha): the flow is at its limit — the run waits its turn in the
+      // line instead of being refused; the records page shows it (排队中) and can
+      // stop the wait.
+      output.append(
+        document.createTextNode(`已排队 ${j.run_id}（第 ${j.queue_position ?? '?'} 位）：这条流程同时在跑的上限是满的，前面的跑完就自动开始。`),
+        link(recordsUrl(j.run_id, true), '在「运行记录」里看排队'),
+      );
+      return;
+    }
     output.append(
       document.createTextNode(`已开跑 ${j.run_id}（${executor === 'real' ? '真执行器：用各节点配置的模型' : '演示：不调真模型'}）。`),
       link(recordsUrl(j.run_id, true), '在「运行记录」里看结果与过程'),

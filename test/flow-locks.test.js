@@ -76,7 +76,7 @@ test('#43 ② holders: one per run, a stale holder (dead pid) is cleared, a live
   assert.deepEqual(flowLockHolders(root, 'f').filter((h) => !h.stale).map((h) => h.run_id), ['r5']);
 });
 
-test('#43 ② POST /run: two runs of one flow, limit 1 → the second is 409 E_FLOW_CONCURRENCY; another flow still starts', async () => {
+test('#97 POST /run: a second run of one flow over its limit QUEUES (202, 排队) and runs after; another flow starts at once', async () => {
   const repo = tmp();
   for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) fs.cpSync(path.join(ROOT, d), path.join(repo, d), { recursive: true });
   fs.mkdirSync(path.join(repo, 'flows'));
@@ -84,25 +84,43 @@ test('#43 ② POST /run: two runs of one flow, limit 1 → the second is 409 E_F
   fs.writeFileSync(path.join(repo, 'flows', 'q.yaml'), CONC(undefined).replace('id: conc', 'id: other'));
   const server = createServer({ rootDir: repo, allowRun: true });
   const old = process.env.FORGE_TEST_SLEEP_MS;
-  process.env.FORGE_TEST_SLEEP_MS = '1200';
+  process.env.FORGE_TEST_SLEEP_MS = '3000';
   const port = await listen(server);
+  const get = (p) => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: p }, (res) => {
+      let text = '';
+      res.on('data', (c) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+    }).on('error', reject);
+  });
   try {
+    // two requests for the same flow at the same time: one starts, the other waits
     const [a, b] = await Promise.all([post(port, { flowPath: 'flows/p.yaml' }), post(port, { flowPath: 'flows/p.yaml' })]);
-    const statuses = [a.status, b.status].sort();
-    assert.deepEqual(statuses, [200, 409]);
-    const refused = a.status === 409 ? a : b;
-    assert.notEqual(refused.body.errors[0].code, undefined);
-    assert.ok(['E_FLOW_CONCURRENCY', 'E_RUN_IN_PROGRESS'].includes(refused.body.errors[0].code), refused.body.errors[0].code);
-    // a second flow has its own limit
+    assert.deepEqual([a.status, b.status].sort(), [200, 202], `${JSON.stringify(a.body)} ${JSON.stringify(b.body)}`);
+    assert.equal(b.status, 202, JSON.stringify(b.body));
+    assert.equal(b.body.queued, true);
+    assert.equal(b.body.queue_position, 1);
+    // the waiting run is a row in the records list (status queued) with its place in line
+    const listed = (await get('/records/runs')).body.runs;
+    const row = listed.find((r) => r.run_id === b.body.run_id);
+    assert.equal(row?.status, 'queued');
+    assert.equal(row?.queue_position, 1);
+    // nothing was written for a waiting run yet: no run dir with its id
+    assert.ok(!fs.existsSync(path.join(repo, '.forge', 'runs', b.body.run_id)));
+    // a second flow has its own limit — it starts at once, not in a line
     const other = await post(port, { flowPath: 'flows/q.yaml' });
     assert.equal(other.status, 200, JSON.stringify(other.body));
-    // both runners get their turn; afterwards the flow accepts again
-    let again = await post(port, { flowPath: 'flows/p.yaml' });
-    for (let i = 0; i < 40 && again.status === 409; i++) {
+    // the waiting run gets its turn: it is in the records with a real outcome
+    let row2 = null;
+    for (let i = 0; i < 200; i++) {
+      const rows = (await get('/records/runs')).body.runs;
+      row2 = rows.find((r) => r.run_id === b.body.run_id);
+      if (row2 && row2.status !== 'queued' && row2.status !== 'running') break;
       await new Promise((r) => setTimeout(r, 150));
-      again = await post(port, { flowPath: 'flows/p.yaml' });
     }
-    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(row2?.status, 'ok', JSON.stringify(row2));
+    assert.ok(fs.existsSync(path.join(repo, '.forge', 'runs', b.body.run_id, 'events.jsonl')), 'the queued run started and wrote its own events');
+    assert.ok(!fs.existsSync(path.join(repo, '.forge', 'queue', 'conc', `${b.body.run_id}.json`)), 'its place was taken when it started');
   } finally {
     if (old === undefined) delete process.env.FORGE_TEST_SLEEP_MS;
     else process.env.FORGE_TEST_SLEEP_MS = old;
@@ -111,24 +129,85 @@ test('#43 ② POST /run: two runs of one flow, limit 1 → the second is 409 E_F
   }
 });
 
-test('#43 ② a second run is refused with E_FLOW_CONCURRENCY once another run of the flow holds it (by hand)', async () => {
+test('#97 two waiting runs of one flow keep their order in the line (FIFO) and the run id is the same when it starts', async () => {
   const repo = tmp();
   for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) fs.cpSync(path.join(ROOT, d), path.join(repo, d), { recursive: true });
   fs.mkdirSync(path.join(repo, 'flows'));
   fs.writeFileSync(path.join(repo, 'flows', 'p.yaml'), CONC(undefined));
-  // a live holder that is not this server's own lock
-  const held = acquireFlowLock({ rootDir: repo, flowId: 'conc', runId: 'cli-held', limit: 99, pid: livePid });
-  const server = createServer({ rootDir: repo, allowRun: true });
+  const server = createServer({ rootDir: repo, allowRun: true, queue: false });
   const port = await listen(server);
+  const get = (p) => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: p }, (res) => {
+      let text = '';
+      res.on('data', (c) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+    }).on('error', reject);
+  });
+  const held = acquireFlowLock({ rootDir: repo, flowId: 'conc', runId: 'cli-held', limit: 99, pid: livePid });
   try {
-    const r = await post(port, { flowPath: 'flows/p.yaml' });
-    assert.equal(r.status, 409);
-    assert.equal(r.body.errors[0].code, 'E_FLOW_CONCURRENCY');
-    assert.deepEqual(r.body.errors[0].fix.running, ['cli-held']);
-    const runs = fs.existsSync(path.join(repo, '.forge', 'runs')) ? fs.readdirSync(path.join(repo, '.forge', 'runs')) : [];
-    assert.deepEqual(runs, [], 'nothing was started for the refused request');
+    const b = await post(port, { flowPath: 'flows/p.yaml' });
+    const c = await post(port, { flowPath: 'flows/p.yaml' });
+    assert.equal(b.status, 202, JSON.stringify(b.body));
+    assert.equal(c.status, 202, JSON.stringify(c.body));
+    assert.deepEqual([b.body.queue_position, c.body.queue_position], [1, 2], 'first in, first out');
+    const list = (await get('/records/runs')).body.runs.filter((r) => r.status === 'queued');
+    assert.deepEqual(list.map((r) => r.run_id), [b.body.run_id, c.body.run_id], 'both waiting runs are rows, in line order');
+    // the queue id is the file name: a third request gets a distinct id
+    assert.notEqual(b.body.run_id, c.body.run_id);
   } finally {
     held.release();
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test('#97 a run waiting in line can be cancelled from the records page: dropped from the queue, never started', async () => {
+  const repo = tmp();
+  for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) fs.cpSync(path.join(ROOT, d), path.join(repo, d), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'flows'));
+  fs.writeFileSync(path.join(repo, 'flows', 'p.yaml'), CONC(undefined));
+  const server = createServer({ rootDir: repo, allowRun: true, queue: false });
+  const old = process.env.FORGE_TEST_SLEEP_MS;
+  process.env.FORGE_TEST_SLEEP_MS = '3000';
+  const port = await listen(server);
+  const get = (p) => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: p }, (res) => {
+      let text = '';
+      res.on('data', (c) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+    }).on('error', reject);
+  });
+  const del = (p) => new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port, path: p, method: 'DELETE' }, (res) => {
+      let text = '';
+      res.on('data', (c) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+    });
+    r.on('error', reject);
+    r.end();
+  });
+  try {
+    // a live holder that is not this server's own run (a CLI run)
+    const held = acquireFlowLock({ rootDir: repo, flowId: 'conc', runId: 'cli-held', limit: 99, pid: livePid });
+    const r = await post(port, { flowPath: 'flows/p.yaml' });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    assert.equal(r.body.queued, true);
+    assert.equal((await get('/queue')).body.queue.length, 1);
+    const row = (await get('/records/runs')).body.runs.find((x) => x.run_id === r.body.run_id);
+    assert.equal(row?.status, 'queued');
+    const c = await del('/records/queue/' + r.body.run_id);
+    assert.equal(c.status, 200, JSON.stringify(c.body));
+    assert.equal(c.body.cancelled, true);
+    const after = await del('/records/queue/' + r.body.run_id);
+    assert.equal(after.status, 404);
+    assert.equal(after.body.errors[0].code, 'E_NOT_QUEUED');
+    assert.equal((await get('/queue')).body.queue.length, 0, 'the line is empty again');
+    assert.ok(!(await get('/records/runs')).body.runs.some((x) => x.run_id === r.body.run_id), 'the cancelled row is gone from the records list');
+    assert.ok(!fs.existsSync(path.join(repo, '.forge', 'runs', r.body.run_id)), 'a cancelled waiting run never wrote anything');
+    held.release();
+  } finally {
+    if (old === undefined) delete process.env.FORGE_TEST_SLEEP_MS;
+    else process.env.FORGE_TEST_SLEEP_MS = old;
     server.closeAllConnections?.();
     server.close();
   }
