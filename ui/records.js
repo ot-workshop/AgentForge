@@ -104,9 +104,14 @@ export function createPage(doc) {
     const tbody = $('runs').querySelector('tbody');
     tbody.innerHTML = '';
     for (const run of rows) {
-      const t = endText(run.status === 'running' ? null : { payload: { status: run.status, code: run.code, reason: run.reason, loopId: run.loopId, iterations: run.iterations, fix: run.fix } });
+      // #97 (shangxinha): a run waiting its turn has no events yet — its own row
+      // says so (排队中, 第 N 位) and can be stopped from here.
+      const queued = run.status === 'queued';
+      const t = queued
+        ? { label: `排队中${run.queue_position ? `（第 ${run.queue_position} 位）` : ''}`, cls: 'queued', code: null }
+        : endText(run.status === 'running' ? null : { payload: { status: run.status, code: run.code, reason: run.reason, loopId: run.loopId, iterations: run.iterations, fix: run.fix } });
       const tr = doc.createElement('tr');
-      tr.className = run.status === 'running' ? 'running' : ['failed', 'timeout', 'aborted', 'crashed'].includes(t.cls) ? t.cls : '';
+      tr.className = queued ? 'queued' : run.status === 'running' ? 'running' : ['failed', 'timeout', 'aborted', 'crashed'].includes(t.cls) ? t.cls : '';
       // A rerun row says what it continues, from its own run.start.payload (#流水线:#18);
       // a run without that value shows nothing extra.
       const res = run.resumedFrom;
@@ -123,12 +128,34 @@ export function createPage(doc) {
         `<td class="status-${esc(t.cls)}">${esc(t.label)}</td>` +
         `<td>${esc(t.code ?? run.code ?? '')}</td>` +
         `<td>${esc(run.cells)}</td>` +
-        `<td><a href="${esc(recordsHref('#' + encodeURIComponent(run.run_id)))}">${esc(run.run_id)}</a>${resumed}</td>`;
+        `<td><a href="${esc(recordsHref('#' + encodeURIComponent(run.run_id)))}">${esc(run.run_id)}</a>${resumed}` +
+        (queued ? ` <button class="queue-cancel" data-run="${esc(run.run_id)}" title="中止排队（不会运行）">中止排队</button>` : '') +
+        `</td>`;
       tbody.appendChild(tr);
     }
     $('list-empty').hidden = rows.length > 0;
     $('list-pane').hidden = false;
     $('detail-pane').hidden = true;
+    // #97: one click stops a run that is still waiting its turn (nothing has run
+    // yet; the row leaves the list and the line moves up). A started run is not
+    // queued and its cancel button is not drawn.
+    const tbodyEl = $('runs').querySelector('tbody');
+    const onCancel = async (ev) => {
+      const btn = ev?.target?.closest?.('.queue-cancel');
+      if (!btn) return;
+      ev.preventDefault?.();
+      const id = btn.getAttribute?.('data-run');
+      if (!id) return;
+      btn.disabled = true;
+      const r = await fetch(withProject('/records/queue/' + encodeURIComponent(id)), { method: 'DELETE' });
+      if (r.ok) return showList();
+      btn.disabled = false;
+      btn.textContent = '取消失败（重试）';
+    };
+    if (tbodyEl && tbodyEl._queueBound !== true && typeof tbodyEl.addEventListener === 'function') {
+      tbodyEl.addEventListener('click', onCancel);
+      tbodyEl._queueBound = true;
+    }
     const wanted = decodeURIComponent(location.hash.slice(1));
     if (wanted) showDetail(wanted);
   }
@@ -811,6 +838,8 @@ export function createPage(doc) {
 
   return {
     renderCells, renderGraph, flashRow, renderNodeDetail, selectNode, closeNodeDetail, renderRunFacts,
+    // #97: the records list (the same one the page shows on open; a test calls it directly)
+    renderList: showList,
     // 0b7923cc: 重跑命令要写清是哪次运行；测试用它设置页面自己的 state（与 loadRun 同一处）
     __setRunId: (id) => { state.runId = id; },
     // #73: a test's window on the page's own state (the live tick calls the same pair)

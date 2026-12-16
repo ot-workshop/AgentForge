@@ -17,6 +17,7 @@ import { detectRuntimes } from './runtime/detect.js';
 import { PROVIDER_EXECUTORS, writeProvider, clearProvider, providerStatus } from './runtime/providers.mjs';
 import { scheduledFlows, readLastFired, writeLastFired, dueStarts } from './triggers.js';
 import { acquireFlowLock, flowLockHolders, flowConcurrency } from './flow-locks.js';
+import { enqueueRun, takeNextQueued, cancelQueued, queueList, readQueueEntryById } from './run-queue.js';
 import { startNodeOf } from './flow-start.js';
 import { loadNotesUncached } from './memory.js';
 import { memoryView, rolesView } from './memory-view.js';
@@ -277,7 +278,10 @@ export function startScheduler({ rootDir, now = () => Date.now(), startRun = run
 // (Starting a run (`/run`) is not: the deployed project is for looking AND running.)
 const WRITE_ROUTES = new Set(['/save-flow', '/node-provider', '/schedule', '/homer/pipeline', '/homer/chat']);
 
-export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined, homer = undefined, env = process.env, detect = detectRuntimes }) {
+export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DIR, allowRun = undefined, scheduler = undefined, strictStart = undefined, homer = undefined, env = process.env, detect = detectRuntimes, queue = undefined }) {
+  // #97: waiting runs are started in the background as their flow's room frees up.
+  // createServer({ queue: false }) turns the dispatcher off (a test may drive it).
+  const queueCtl = queue && typeof queue === 'object' ? queue : queueDispatcher({ rootDir, env });
   // #43 ②: strict-start is its own switch (independent of allowRun): a missing
   // start node is a block in `/validate`, `POST /run` and the schedule tick.
   const strict = strictStart === undefined ? strictStartFrom(false) : strictStart === true;
@@ -406,7 +410,19 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     }
     // Canvas "run this flow" (#32 step 3): additive, and off unless enabled.
     if (url.pathname === '/run') {
-      return canvasRun(req, res, { rootDir: activeProject.root, allowRun, strictStart: strict, env });
+      return canvasRun(req, res, { rootDir: activeProject.root, allowRun, strictStart: strict, env, queue: queueCtl });
+    }
+    // #97: /queue — the waiting runs of this project (read-only) and cancelling one.
+    if (url.pathname === '/queue') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed(res, ['GET', 'HEAD']);
+      return sendJson(res, 200, { queue: queueList(activeProject.root) });
+    }
+    if (/^\/queue\/[^/]+$/.test(url.pathname)) {
+      if (req.method !== 'DELETE' && req.method !== 'POST') return methodNotAllowed(res, ['DELETE', 'POST']);
+      const runId = decodeURIComponent(url.pathname.slice('/queue/'.length));
+      const got = cancelQueued({ rootDir: activeProject.root, runId });
+      if (!got) return sendJson(res, 404, { errors: [structuredError({ code: 'E_NOT_QUEUED', severity: 'block', locatable: false, path: 'DELETE /queue/<run_id>', ids: [`run:${runId}`], fix: { action: 'pass a run id that is waiting in the queue (GET /queue)' } })] });
+      return sendJson(res, 200, { cancelled: true, run_id: runId, flow: got.flow_id });
     }
     // Canvas prototype routes (M2-A). They are additive and last: /healthz,
     // /snapshot and /events above are evaluated exactly as before.
@@ -414,6 +430,21 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     // not the server's own root
     if (!canvasRoute(req, res, url, { rootDir: activeProject.root, uiDir, strictStart: strict, allowRun })) sendJson(res, 404, { error: 'not found' });
   });
+  // #97: the queue dispatcher, on a short tick, for this project's root and every
+  // project the table names (each has its own `.forge/queue`). It also fires once
+  // right away so a restart picks up whoever was waiting. A closed server stops it.
+  if (queue !== false && queueCtl && typeof queueCtl.pass === 'function') {
+    const timer = setInterval(() => { queueCtl.pass().catch(() => {}); }, 700);
+    timer.unref?.();
+    server.on('close', () => clearInterval(timer));
+    server.queuePass = () => queueCtl.pass();
+    queueCtl.pass().catch(() => {});
+  } else if (queue !== false && queueCtl) {
+    const timer = setInterval(() => { queueCtl.pass?.().catch?.(() => {}); }, 700);
+    timer.unref?.();
+    server.on('close', () => clearInterval(timer));
+    server.queuePass = () => queueCtl.pass?.();
+  }
   // #39: a `schedule` trigger is served by the same process, on a one-minute tick
   // (the tick itself is injectable, so a test advances a clock instead of waiting).
   if (scheduler !== false) {
@@ -496,7 +527,30 @@ export function recordList(rootDir, limit = RECORDS_LIMIT) {
     };
   });
   runs.sort((a, b) => String(b.run_started_at ?? '').localeCompare(String(a.run_started_at ?? '')));
-  return { runs: runs.slice(0, limit) };
+  // #97 (shangxinha): a run waiting its turn is a row too, at the top — it has no
+  // event file yet, so its status is `queued` (never inferred from a run.end) and
+  // its queue_position says how many runs of the same flow are ahead of it.
+  const queue = queueList(rootDir).map((q) => ({
+    run_id: q.run_id,
+    run_started_at: q.created_at ?? null,
+    status: 'queued',
+    flow: path.basename(String(q.flow_path ?? '').replace(/\\/g, '/')).replace(/\.ya?ml$/i, '') || null,
+    flow_path: q.flow_path ?? null,
+    code: null,
+    reason: null,
+    stoppedBy: null,
+    loopId: null,
+    iterations: null,
+    fix: null,
+    onExhausted: null,
+    resumedFrom: null,
+    parent: null,
+    lastSeq: 0,
+    cells: 0,
+    queued: true,
+    queue_position: q.queue_position,
+  }));
+  return { runs: [...queue, ...runs].slice(0, limit), queue: queue.length };
 }
 
 // One run in full: the snapshot cells (verbatim) plus the projected events, which
@@ -529,6 +583,23 @@ function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = n
       return true;
     }
     sendJson(res, 200, { version: deployVersion(rootDir), project: project ? { name: project.name, run: project.run, write: project.write } : null, projects: (table ?? [project]).filter(Boolean).map((p) => ({ name: p.name, run: p.run, write: p.write })), ...recordList(rootDir) });
+    return true;
+  }
+  // #97: cancel a waiting run (a queued row on the records page). Nothing was
+  // written for it yet, so this only drops its place in the line; a run that has
+  // already started (or ended) is not in the queue and answers 404.
+  if (/^\/records\/queue\/[^/]+$/.test(url.pathname)) {
+    if (req.method !== 'DELETE' && req.method !== 'POST') {
+      methodNotAllowed(res, ['DELETE', 'POST']);
+      return true;
+    }
+    const runId = decodeURIComponent(url.pathname.slice('/records/queue/'.length));
+    const got = cancelQueued({ rootDir, runId });
+    if (!got) {
+      sendJson(res, 404, { errors: [structuredError({ code: 'E_NOT_QUEUED', severity: 'block', locatable: false, path: 'DELETE /records/queue/<run_id>', ids: [`run:${runId}`], fix: { action: 'the run is not waiting in the queue (it may have started or ended)' } })] });
+      return true;
+    }
+    sendJson(res, 200, { cancelled: true, run_id: runId, flow: got.flow_id });
     return true;
   }
   // #73: ONE file a run left behind, read-only — the records page opens a product with
@@ -1167,7 +1238,112 @@ function isFlowPath(rel) {
 // `flowPath` must be a flow file inside the project; the parameters go through the
 // same resolveParams as `forge run --param`; the run uses the fake executor only —
 // a real model is a CLI decision a person makes (and answers for).
-function canvasRun(req, res, { rootDir, allowRun, strictStart = false, env = process.env }) {
+// #97: the run id a queued canvas run will have when its turn comes. The same shape
+// the run writer uses (timestamp + random suffix), fixed now so /records can list
+// the waiting run and link to the same id the started run will carry.
+function newRunId() {
+  return new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14) + '-' + Math.random().toString(16).slice(2, 6);
+}
+
+// #97: put a canvas run in its flow's line. Returns {run_id, queue_position} or
+// {error}. The line is per flow dir under `.forge/queue/<flow-id>/`; the run id is
+// the file's name, created with O_EXCL so two requests cannot get the same one.
+function queueNewRun({ rootDir, flowId, flowPath, params, executorChosen }) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const runId = newRunId();
+    const entry = { run_id: runId, flow_id: flowId, flow_path: flowPath, params, executor: executorChosen, created_at: new Date().toISOString(), pid: process.pid };
+    const got = enqueueRun({ rootDir, flowId, entry });
+    if (!got.ok) continue;
+    const position = queueList(rootDir).filter((q) => q.flow_id === flowId).findIndex((q) => q.run_id === runId) + 1;
+    return { run_id: runId, queue_position: position };
+  }
+  return { error: structuredError({ code: 'E_QUEUE_BUSY', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'retry the request (the run id collided)' } }) };
+}
+
+// The limit a flow declares now (start node `concurrency`, default 1); a flow
+// that cannot be read while dispatching only allows one.
+function flowLimitOf(rootDir, flowPath) {
+  try {
+    const doc = parseYaml(fs.readFileSync(path.resolve(rootDir, flowPath), 'utf8'), flowPath);
+    return doc && !Array.isArray(doc) ? flowConcurrency(doc) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+// #97: start waiting runs whose flow has room again. One pass takes at most one run
+// per flow (oldest first) and only when the flow is under its own limit. A run that
+// fails before it was written (beforeWrite: drift, a missing block, …) is not retried
+// in a loop; the next waiting run of that flow gets its turn instead. `starting`
+// holds the ids this process took but has not yet written a lock for.
+export function queueDispatcher({ rootDir, env = process.env }) {
+  const starting = new Set();
+  const failed = new Map(); // run_id -> { error, flow, at } — for the records page
+  const skipped = new Map(); // flow key -> Set(run_id) that failed before writing
+  const pass = async () => {
+    // Every project the table names has its own queue; the root itself always does.
+    const { projects } = readProjects(rootDir);
+    const roots = [...new Set([rootDir, ...projects.map((p) => p.root)])];
+    for (const projectRoot of roots) {
+      const queueRootDir = path.join(projectRoot, '.forge', 'queue');
+      let flowDirs;
+      try { flowDirs = fs.readdirSync(queueRootDir).sort(); } catch { continue; }
+      for (const flowDir of flowDirs) {
+        const dir = path.join(queueRootDir, flowDir);
+        let names;
+        try { names = fs.readdirSync(dir); } catch { continue; }
+        names = names.filter((n) => n.endsWith('.json')).sort();
+        if (!names.length) continue;
+        const first = readQueueEntryById(projectRoot, names[0].replace(/\.json$/, ''));
+        if (!first) continue;
+        const limit = flowLimitOf(projectRoot, first.flow_path);
+        // A run waiting in the line counts against its flow's limit even before it
+        // has a lock; only the ones actually going are counted here, and the
+        // dispatcher takes the head as soon as the lock count is under the limit.
+        const running = flowLockHolders(projectRoot, first.flow_id).filter((h) => !h.stale).length;
+        const key = `${projectRoot}\u0000${first.flow_id}`;
+        const skip = skipped.get(key) ?? new Set();
+        const entry = takeNextQueued({ rootDir: projectRoot, flowId: first.flow_id, limit, running, starting, skip });
+        if (entry) {
+          // #97: a waiting run holds a canvas-wide slot too while it runs.
+          RUN_LOCK.busy += 1;
+          skipped.delete(key);
+          void startQueued({ rootDir: projectRoot, entry, env, failed, starting, onBeforeWrite: () => {
+            const st = skipped.get(key) ?? new Set();
+            st.add(entry.run_id);
+            skipped.set(key, st);
+          } });
+        }
+      }
+    }
+  };
+  return { pass, starting, failed };
+}
+
+async function startQueued({ rootDir, entry, env, failed, starting, onBeforeWrite = null }) {
+  try {
+    const flowAbs = path.resolve(rootDir, entry.flow_path);
+    const agentBins = entry.executor === 'real' ? agentBinsFromEnv(env) : {};
+    const executorChosen = entry.executor === 'real' ? 'real' : 'demo';
+    let result;
+    try {
+      result = await runLinear({ rootDir, flowPath: flowAbs, runId: entry.run_id, params: entry.params ?? {}, fake: entry.executor === 'real' ? null : 'ok', agentBins, trigger: { type: 'canvas', at: entry.created_at, executor: executorChosen, queued: true }, forceFake: executorChosen === 'demo' });
+    } finally {
+      RUN_LOCK.busy -= 1;
+    }
+    if (result?.beforeWrite) {
+      failed.set(entry.run_id, { error: result.error ?? null, flow: entry.flow_id, at: new Date().toISOString() });
+      if (onBeforeWrite) onBeforeWrite();
+    }
+  } catch (e) {
+    failed.set(entry.run_id, { error: { message: String(e?.message ?? e) }, flow: entry.flow_id, at: new Date().toISOString() });
+    if (onBeforeWrite) onBeforeWrite();
+  } finally {
+    starting.delete(entry.run_id);
+  }
+}
+
+function canvasRun(req, res, { rootDir, allowRun, strictStart = false, env = process.env, queue = null }) {
   if (!runsAllowed(allowRun)) {
     return sendJson(res, 404, { errors: [structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: 'POST /run is disabled on this server; start it with allowRun: true or FORGE_ALLOW_RUN=1 (local development only)' } })] });
   }
@@ -1200,23 +1376,25 @@ function canvasRun(req, res, { rootDir, allowRun, strictStart = false, env = pro
       if (startErrs.length) return sendJson(res, 400, { errors: startErrs });
     }
     // #42: the concurrency guard is asked only once the request itself is sound, so
-    // a malformed path/params is always the 400 that says so, never a 409.
+    // a malformed path/params is always the 400 that says so.
+    // #97: when the canvas-wide slots are busy the run waits in its flow's queue
+    // instead of being refused; the slot count is RUN_LOCK.busy.
     const runsLimit = canvasRunsLimit(env);
-    if (RUN_LOCK.busy >= runsLimit) {
-      return sendJson(res, 409, { errors: [structuredError({ code: 'E_RUN_IN_PROGRESS', severity: 'block', locatable: false, path: 'POST /run', ids: [], fix: { action: `${runsLimit} canvas runs are already in progress; wait for one to finish (set FORGE_RUN_CONCURRENCY to allow more)`, running: runsLimit } })] });
-    }
-    // #43 ②: the flow's own concurrency limit (start node, default 1): a second run
-    // of the SAME flow answers 409 with the runs that hold it, never waits. Another
-    // flow is unaffected.
-    {
-      let doc = null;
-      try { doc = parseYaml(fs.readFileSync(flowAbs, 'utf8'), flowAbs); } catch { doc = null; }
-      const limit = doc && !Array.isArray(doc) ? flowConcurrency(doc) : 1;
-      const flowId = doc && !Array.isArray(doc) ? (doc.id ?? rel) : rel;
-      const holders = flowLockHolders(rootDir, flowId).filter((h) => !h.stale);
-      if (holders.length >= limit) {
-        return sendJson(res, 409, { errors: [structuredError({ code: 'E_FLOW_CONCURRENCY', severity: 'block', locatable: false, path: 'POST /run', ids: holders.map((h) => `run:${h.run_id}`), fix: { action: `this flow runs at most ${limit} at once (the start node's concurrency); wait for it to finish`, flow: flowId, concurrency: limit, running: holders.map((h) => h.run_id) } })] });
-      }
+    // #97 (shangxinha 2026-12-16): the flow's own limit (start node `concurrency`,
+    // default 1) no longer answers 409 — a run that cannot start yet takes a place
+    // in its flow's line. Another flow is unaffected; a run already waiting is not
+    // started twice.
+    let doc = null;
+    try { doc = parseYaml(fs.readFileSync(flowAbs, 'utf8'), flowAbs); } catch { doc = null; }
+    const limit = doc && !Array.isArray(doc) ? flowConcurrency(doc) : 1;
+    const flowId = doc && !Array.isArray(doc) ? (doc.id ?? rel) : rel;
+    const liveHolders = flowLockHolders(rootDir, flowId).filter((h) => !h.stale);
+    if (RUN_LOCK.busy >= runsLimit || liveHolders.length >= limit) {
+      const queued = queueNewRun({ rootDir, flowId, flowPath: rel.split(path.sep).join('/'), params, executorChosen: input.executor === 'real' ? 'real' : 'demo' });
+      if (queued.error) return sendJson(res, queued.error.code === 'E_QUEUE_FULL' ? 429 : 500, { errors: [queued.error] });
+      // Same shape as a direct start, so the page links to the same run id: the
+      // waiting run is the row in /records (status queued) until its turn comes.
+      return sendJson(res, 202, { run_id: queued.run_id, queued: true, queue_position: queued.queue_position, flow: flowId });
     }
     RUN_LOCK.busy += 1;
     try {
