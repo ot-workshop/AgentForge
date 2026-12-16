@@ -84,3 +84,28 @@ test('#117 validate: runtime.idle_timeout_s must be a positive integer (like tim
     assert.ok(errs.some((e) => /idle_timeout_s/.test(String(e.path || e.fix?.path || JSON.stringify(e)))), `idle_timeout_s ${JSON.stringify(bad)} must be refused`);
   }
 });
+
+// #117c: the runtime spawns the real work in a CHILD process (claude/opencode do).
+// A child that burns CPU while the parent is silent (no stdout, no file write yet —
+// a model thinking for 300 s) is activity: before, only processes with
+// pgid == child.pid were counted (the sleeping adapter), so it was killed as idle.
+test('#117c a silent parent with a busy child process counts as active (no E_RUNTIME_IDLE)', async () => {
+  const dir = tmp();
+  const bin = path.join(dir, 'busy-child.cjs');
+  fs.writeFileSync(bin, [
+    '#!/usr/bin/env node',
+    'process.argv[2] === "--version" && (console.log("busy 1.0"), process.exit(0));',
+    "const { spawn } = require('child_process');",
+    "const fs = require('fs');",
+    "const kid = spawn(process.execPath, ['-e', 'let x=0; setInterval(()=>{for(let i=0;i<3e6;i++)x+=i}, 10)'], { stdio: 'ignore' });",
+    'setTimeout(() => {',
+    "  fs.writeFileSync('plan.md', '# plan\\n');",
+    '  process.stdout.write(JSON.stringify({ type: "text", part: { type: "text", text: "ok" } }) + "\\n");',
+    "  kid.kill('SIGKILL');",
+    '  process.exit(0);',
+    '}, 4000);',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const r = await runDesign({ binary: bin, task: task({ idle_timeout_s: 1.5 }), runDir: dir, timeoutS: null });
+  assert.equal(r.status, 'ok', 'the busy child resets the idle clock');
+});

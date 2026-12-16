@@ -778,19 +778,42 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     // dir and the project) and the runtime process's CPU time — the adapter's own
     // CPU (this process) is excluded: it ticks while waiting, which hid a hung
     // runtime. `/proc/<pid>/stat` utime+stime of the child and its group.
-    const groupCpuTicks = (pid) => {
+    // #117c: the runtime runs in the adapter's process GROUP (design.js spawns it
+    // non-detached under the leader marker), so its processes are NOT a group with
+    // pgid == child.pid — they are DONE processes of the whole process tree rooted
+    // at the adapter (ppid chain). Counting only pgid == child.pid found just the
+    // adapter (which sleeps), so a model thinking for 300 s (no output, no file
+    // write) looked "idle" and was killed. Now the CPU of every descendant counts.
+    const groupCpuTicks = (rootPid) => {
       let total = 0;
+      const kids = new Map();
+      const own = new Map();
+      const statOf = (e) => {
+        const st = fs.readFileSync(`/proc/${e}/stat`, 'utf8');
+        const parts = st.slice(st.lastIndexOf(')') + 2).split(' ');
+        // fields: state(0) ppid(1) pgrp(2) ... utime(11) stime(12)
+        return { ppid: Number(parts[1]), ticks: Number(parts[11]) + Number(parts[12]) };
+      };
       try {
         for (const e of fs.readdirSync('/proc')) {
           if (!/^\d+$/.test(e)) continue;
           try {
-            const st = fs.readFileSync(`/proc/${e}/stat`, 'utf8');
-            const parts = st.slice(st.lastIndexOf(')') + 2).split(' ');
-            // fields: state(0) ppid(1) pgrp(2) ... utime(11) stime(12)
-            if (Number(parts[2]) === pid) total += Number(parts[11]) + Number(parts[12]);
+            const s = statOf(e);
+            own.set(Number(e), s.ticks);
+            if (!kids.has(s.ppid)) kids.set(s.ppid, []);
+            kids.get(s.ppid).push(Number(e));
           } catch { /* process went away */ }
         }
       } catch { /* no /proc */ }
+      const stack = [rootPid];
+      const seen = new Set();
+      while (stack.length) {
+        const p = stack.pop();
+        if (seen.has(p)) continue;
+        seen.add(p);
+        total += own.get(p) ?? 0;
+        for (const k of kids.get(p) ?? []) stack.push(k);
+      }
       return total;
     };
     const activityKey = () => `${stdout.length}:${stderr.length}:${newestMtimeMs(runDir)}:${newestMtimeMs(process.cwd())}:${groupCpuTicks(child.pid)}`;
