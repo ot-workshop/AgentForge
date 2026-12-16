@@ -306,7 +306,14 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     // Same project root the CLI's `validate` uses: FORGE_ROOT (what `run` was
     // given) when set, else the nearest directory with `blocks/`.
     if (!all.length) {
-      const projectDir = process.env.FORGE_ROOT ? path.resolve(process.env.FORGE_ROOT) : findProjectDir(path.dirname(flowPath), rootDir);
+      // #116: the blocks a run is judged against are the ones beside the flow it
+      // runs. A serve started for one project also runs flows of another project
+      // named in projects.json, but its FORGE_ROOT is still the first one — reading
+      // that made a new project's own blocks look unknown (E_UNKNOWN_REF) while the
+      // records page / blocks list showed them. The flow's own project first; the
+      // env root only when the flow has no blocks/ above it (the CLI's old rule).
+      const nearDir = findProjectDir(path.dirname(flowPath), null);
+      const projectDir = nearDir ?? (process.env.FORGE_ROOT ? path.resolve(process.env.FORGE_ROOT) : path.resolve(rootDir));
       all.push(...validateFlow(doc, { file: flowRecord ?? flowPath, p0: false, projectDir, strictStart: strictStart === undefined ? strictStartFrom(false) : strictStart === true }));
     }
     // `--accept-flow-change` means "I accept that this flow no longer passes the
@@ -2022,7 +2029,7 @@ function findProjectDir(start, fallback) {
   for (;;) {
     if (fs.existsSync(path.join(dir, 'blocks'))) return dir;
     const up = path.dirname(dir);
-    if (up === dir) return path.resolve(fallback);
+    if (up === dir) return fallback == null ? null : path.resolve(fallback);
     dir = up;
   }
 }
