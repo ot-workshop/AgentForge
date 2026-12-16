@@ -638,6 +638,11 @@ export function validateFlow(flow, opts = {}) {
     if (t !== undefined && (!Number.isInteger(t) || t <= 0)) {
       errors.push(code('E_INVALID_ARGS', { locatable: false, path: `${file}#${n.id}.runtime.timeout_s`, ids: [n.id], fix: { action: 'node.runtime.timeout_s is a positive integer number of seconds', got: t } }));
     }
+    // #117: idle_timeout_s — how long a node may show no activity before it is killed.
+    const it = n.runtime && n.runtime.idle_timeout_s;
+    if (it !== undefined && (!Number.isInteger(it) || it <= 0)) {
+      errors.push(code('E_INVALID_ARGS', { locatable: false, path: `${file}#${n.id}.runtime.idle_timeout_s`, ids: [n.id], fix: { action: 'node.runtime.idle_timeout_s is a positive integer number of seconds', got: it } }));
+    }
     // Templates: `{{params.x}}` in `with` must name a declared param (flow-level
     // templates are checked below through the same rule).
     for (const leaf of stringLeaves(n.with)) {

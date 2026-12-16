@@ -59,6 +59,8 @@ export const FLOW_SCHEMA = {
       { name: 'executor', kind: 'enum', options: ['opencode', 'claude-code', 'codex'] },
       { name: 'model', kind: 'text' },
       { name: 'timeout_s', kind: 'integer', min: 1 },
+      // #117: no activity for this many seconds → E_RUNTIME_IDLE (default 300); no wall-clock cap unless timeout_s is named.
+      { name: 'idle_timeout_s', kind: 'integer', min: 1 },
       { name: 'sandbox', kind: 'text' },
       // #51: opt-in, claude-code only. Off unless written true; the canvas shows
       // the consequence next to it, never as a generic switch.

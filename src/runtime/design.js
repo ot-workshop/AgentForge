@@ -19,6 +19,37 @@ import { parseYaml } from '../yamlish.js';
 import { validate, missingRequired, problemsText } from './schema.js';
 
 export const DEFAULT_TIMEOUT_S = 120;
+// #117 (shangxinha: "时间可以不限制，但是必须监听agent节点确实在活动"): a node
+// has no wall-clock deadline by default. It is watched for ACTIVITY instead — the
+// runtime's own output, the files it writes (its node dir and the project), and
+// the processes in its group — and only a runtime that shows NO activity for this
+// many seconds is treated as hung and killed (E_RUNTIME_IDLE). An explicit
+// timeout_s still works as a hard ceiling when a node names one.
+export const DEFAULT_IDLE_TIMEOUT_S = 300;
+
+// Last-activity probe: the newest mtime under `dir` (bounded walk) and the sum of
+// the process groups' CPU time (-1 when unreadable). The watchdog stamps this on
+// every tick; if output, files and CPU all stay put for idleS, the runtime is hung.
+function newestMtimeMs(dir, budget = 400) {
+  let newest = 0;
+  const stack = [[dir, 0]];
+  let seen = 0;
+  while (stack.length && seen < budget) {
+    const [d, depth] = stack.pop();
+    let names;
+    try { names = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
+    for (const ent of names) {
+      if (++seen > budget) break;
+      const p = path.join(d, ent.name);
+      try {
+        const st = fs.statSync(p);
+        if (st.mtimeMs > newest) newest = st.mtimeMs;
+        if (ent.isDirectory() && depth < 2 && ent.name !== 'node_modules' && ent.name !== '.git') stack.push([p, depth + 1]);
+      } catch { /* a file that vanished this tick */ }
+    }
+  }
+  return newest;
+}
 
 // The FORGE_* variables that name the run's live files, plus the adapter's private
 // "I am the group leader" marker. The fake runner reads the former (its
@@ -614,8 +645,11 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
   // #78: the book's `timeout_s` is the limit the step runs on — the agent's own
   // `runtime.timeout_s` (src/run.js wrote the rule's default `120` over it) — and the
   // caller's `timeoutS` (the adapter's, minus its margin) is only the backstop.
-  if (Number.isInteger(task?.timeout_s) && task.timeout_s > 0) timeoutS = task.timeout_s;
-  timeoutS = Number.isInteger(timeoutS) && timeoutS > 0 ? timeoutS : DEFAULT_TIMEOUT_S;
+  // #117: the explicit wall-clock deadline (`timeout_s`) is optional now — when
+  // nothing names one, there is no cap on how long a node may keep working, only
+  // the idle watchdog (DEFAULT_IDLE_TIMEOUT_S) that kills a runtime with no activity.
+  const hardS = Number.isInteger(task?.timeout_s) && task.timeout_s > 0 ? task.timeout_s : (Number.isInteger(timeoutS) && timeoutS > 0 ? timeoutS : null);
+  const idleS = Number.isInteger(task?.idle_timeout_s) && task.idle_timeout_s > 0 ? task.idle_timeout_s : DEFAULT_IDLE_TIMEOUT_S;
   const startedAt = Date.now();
   // The program that runs is resolved here, once, from what names THIS node; the
   // version probe, the argv/dialect and the event parsing all follow it (a codex node
@@ -728,25 +762,60 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     let stderr = '';
     let timedOut = false;
     let timedOutNote = null;
+    let idleKilled = false;
     const vals = () => [process.env.FORGE_INJECTED_VALUES];
     const killTree = () => {
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
     };
-    // Ref'ed (not .unref()): a caller that passes no timer of its own must still see
-    // a hung runtime reaped by this one.
-    // Measured 2026-12-01 on this machine: `process.stderr.write` through a pipe is
-    // ASYNC, so messages queued by the runtime's own --print-logs can stay unsent in
-    // the pipe when the deadline kills the runtime: the stage then LOOKS like it
-    // returned nothing while stdout had no plan. Say why before the kill.
-    const timer = setTimeout(() => {
+    // #117: the activity watchdog. A tick every second looks at (a) stdout/stderr
+    // bytes, (b) the newest mtime in the node dir and the project dir, (c) the
+    // process group's CPU time; any change resets the idle clock. A runtime with no
+    // activity for idleS is killed (idleKilled) — a hard timeout_s is an extra
+    // ceiling only when one was named.
+    let lastActivity = Date.now();
+    let lastActivityKey = '';
+    // #117: "activity" is the runtime's own output, the files it writes (its node
+    // dir and the project) and the runtime process's CPU time — the adapter's own
+    // CPU (this process) is excluded: it ticks while waiting, which hid a hung
+    // runtime. `/proc/<pid>/stat` utime+stime of the child and its group.
+    const groupCpuTicks = (pid) => {
+      let total = 0;
+      try {
+        for (const e of fs.readdirSync('/proc')) {
+          if (!/^\d+$/.test(e)) continue;
+          try {
+            const st = fs.readFileSync(`/proc/${e}/stat`, 'utf8');
+            const parts = st.slice(st.lastIndexOf(')') + 2).split(' ');
+            // fields: state(0) ppid(1) pgrp(2) ... utime(11) stime(12)
+            if (Number(parts[2]) === pid) total += Number(parts[11]) + Number(parts[12]);
+          } catch { /* process went away */ }
+        }
+      } catch { /* no /proc */ }
+      return total;
+    };
+    const activityKey = () => `${stdout.length}:${stderr.length}:${newestMtimeMs(runDir)}:${newestMtimeMs(process.cwd())}:${groupCpuTicks(child.pid)}`;
+    lastActivityKey = activityKey();
+    const idleTimer = setInterval(() => {
+      const key = activityKey();
+      if (key !== lastActivityKey) { lastActivityKey = key; lastActivity = Date.now(); return; }
+      if (Date.now() - lastActivity >= idleS * 1000) {
+        idleKilled = true;
+        timedOut = true;
+        timedOutNote = `no activity for ${idleS}s (idle watchdog; #117) — output, files and CPU all unchanged`;
+        killTree();
+      }
+    }, Math.max(200, Math.min(1000, idleS * 250)));
+    idleTimer.unref?.();
+    const hardTimer = hardS ? setTimeout(() => {
       timedOut = true;
-      timedOutNote = `the runtime was killed by the stage timer (${timeoutS}s)`;
+      timedOutNote = `the runtime was killed by the stage timer (${hardS}s)`;
       killTree();
-    }, timeoutS * 1000);
+    }, hardS * 1000) : null;
+    const clearTimers = () => { clearInterval(idleTimer); if (hardTimer) clearTimeout(hardTimer); };
     child.stdout.on('data', (c) => (stdout += c));
     child.stderr.on('data', (c) => (stderr += c));
     child.on('error', (e) => {
-      clearTimeout(timer);
+      clearTimers();
       // The runtime binary itself could not be started: this is a crash of the
       // environment, not a classified runtime failure (A5.8: exit 2, one line).
       const err = new Error(`runtime ${binary} could not start: ${e.code ?? e.message}`);
@@ -756,7 +825,7 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       reject(err);
     });
     child.on('close', (code, signal) => {
-      clearTimeout(timer);
+      clearTimers();
       const elapsed = Date.now() - startedAt;
       const endsAt = new Date(startedAt + elapsed).toISOString();
       const parsed = parseExecutorEvents(stdout, dialect);
@@ -807,7 +876,11 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       if (timedOut || signal) {
         // #78: say whether the step ran on the agent's own limit (`node.runtime.timeout_s`)
         // or on the platform's default — the agent's answer is "give this step more".
-        return reject(Object.assign(structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'none: rerun to retry', stage: 'design', timeout_s: timeoutS, timeout_from: task.timeout_from ?? null, signal: signal ?? null, detail: timedOutNote ? `${timedOutNote}; ${detail}` : detail } }), { exitCode: 1 }));
+        // #117: a runtime that went silent (idle watchdog) is E_RUNTIME_IDLE — "it
+        // stopped being active", not "the clock ran out"; an explicit timeout_s is
+        // still E_RUNTIME_TIMEOUT.
+        const code = idleKilled ? 'E_RUNTIME_IDLE' : 'E_RUNTIME_TIMEOUT';
+        return reject(Object.assign(structuredError({ code, severity: 'block', locatable: false, path: 'runtime', ids: ['stage:design'], fix: { action: 'none: rerun to retry', stage: 'design', timeout_s: hardS ?? null, idle_timeout_s: idleS, timeout_from: task.timeout_from ?? null, signal: signal ?? null, detail: timedOutNote ? `${timedOutNote}; ${detail}` : detail } }), { exitCode: 1 }));
       }
       // #70: this can be the endpoint this node's provider named refusing the
       // credential it holds — what the canvas's 「更换」 is for (key never in it).
@@ -839,10 +912,11 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       const contract0 = structuredOutputContract(task);
       const fileOutput = fileOutputProblem(task, contract0, reply);
       if (timedOut && !planText.trim()) {
-        return reject(fail('E_RUNTIME_TIMEOUT', {
+        return reject(fail(idleKilled ? 'E_RUNTIME_IDLE' : 'E_RUNTIME_TIMEOUT', {
           action: 'none: rerun to retry',
           stage: 'design',
-          timeout_s: timeoutS,
+          timeout_s: hardS ?? null,
+          idle_timeout_s: idleS,
           signal: signal ?? null,
           detail: `${timedOutNote}; ${detail}`,
           evidence: [{ check: 'plan-written', cmd: `test -s ${planPath}`, exit: 1, log: detail }],

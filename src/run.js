@@ -20,7 +20,7 @@ import { toolList, submitForEvent } from './tools.js';
 import { flowEnvRefs, resolveNodeEnv, redactValues } from './credentials.js';
 import { resolveParams, expandParams } from './params.js';
 import { buildRuntimePrompt, dialectOf } from './runtime/prefix.js';
-import { programName, claudeModelName } from './runtime/design.js';
+import { programName, claudeModelName, DEFAULT_IDLE_TIMEOUT_S } from './runtime/design.js';
 import { writeMemories, recall, readableBy, groupOf, loadNotes, markSuperseded } from './memory.js';
 import { memoryHit, hitSubmit, PLAN_OUTPUT, targetHosts } from './memory-hit.js';
 import { isStartNode, startNodeOf, flowConfigOf, startSummary } from './flow-start.js';
@@ -1303,7 +1303,7 @@ async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime,
           ? (runtimePinned ? { ...runtime, bin: runtimePinnedWasFlag ? runtimeBin : (runtime?.bin && runtime.bin !== 'opencode' ? runtime.bin : null), pinned: true } : runtime)
           : agentBin ? { stage, bin: agentBin, pinned: true }
           : { stage, bin: process.env.FORGE_RUNTIME_BIN || null, pinned: Boolean(process.env.FORGE_RUNTIME_BIN) };
-        res = await invokeRuntime({ runtime: rt, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, abortWatch, credentialEnv: creds.env, nodeWith, recalled });
+        res = await invokeRuntime({ runtime: rt, params: runParams, rootDir, doc, runDir, stage, iteration, prevSeqs: writer.nextSeq - 1, runId, abortWatch, credentialEnv: creds.env, nodeWith, recalled, stageTimeoutS });
       } else if (runtime?.stage === stage) {
         abortWatch.now();
         await abortSeen;
@@ -1750,7 +1750,7 @@ export function agentTaskText(withValues, params = {}) {
   return parts.join('\n');
 }
 
-async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {}, nodeWith = null, recalled = [] }) {
+async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, runDir, stage, iteration, prevSeqs, runId, abortWatch = null, credentialEnv = {}, nodeWith = null, recalled = [], stageTimeoutS = null }) {
   const unavailable = (detail, action = 'retry-stage') =>
     structuredError({ code: 'E_RUNTIME_UNAVAILABLE', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action, detail: String(detail).slice(-800) } });
   const adapter = path.join(rootDir, 'fixtures', 'design-runtime.js');
@@ -1759,9 +1759,20 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
   let spec = null;
   try { spec = parseYaml(fs.readFileSync(specPath, 'utf8'), specPath); } catch { spec = null; }
   // #28: the node's own runtime.timeout_s wins over the AgentSpec's limits.timeout_s.
+  // #117 (shangxinha: "时间可以不限制，但是必须监听agent节点确实在活动"): an agent
+  // node has NO wall-clock deadline by default — the adapter's own idle watchdog kills
+  // only a runtime with no activity for `idle_timeout_s` seconds (E_RUNTIME_IDLE).
+  // An explicit runtime.timeout_s, the AgentSpec's limits.timeout_s or an explicit
+  // run-level --stage-timeout (stageTimeoutS) still act as hard ceilings when named.
   const t = spec?.limits?.timeout_s;
   const nodeTimeout = doc?.nodes?.find((n) => n.id === stage)?.runtime?.timeout_s;
-  const timeoutS = Number.isInteger(nodeTimeout) && nodeTimeout > 0 ? nodeTimeout : (Number.isInteger(t) && t > 0 ? t : DEFAULT_RUNTIME_TIMEOUT_S);
+  const hardCeiling = Number.isInteger(nodeTimeout) && nodeTimeout > 0 ? nodeTimeout
+    : (Number.isInteger(stageTimeoutS) && stageTimeoutS > 0 ? stageTimeoutS
+      : (Number.isInteger(t) && t > 0 ? t : null));
+  const idleS = (() => {
+    const nodeIdle = doc?.nodes?.find((x) => x.id === stage)?.runtime?.idle_timeout_s;
+    return Number.isInteger(nodeIdle) && nodeIdle > 0 ? nodeIdle : DEFAULT_IDLE_TIMEOUT_S;
+  })();
   // The run id is also the run directory name and names the artifact path.
   if (path.basename(runId) !== runId) return { submitError: unavailable('run id must be a plain directory name', 'pass a run id without path separators'), submit: null };
   // #37: the walk's binding of this node's `with:` (an upstream output by value)
@@ -1823,8 +1834,9 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     // #78: the value the ADAPTER runs with (its stage timer) and names in a timeout — it
     // was written TWICE here, and the second time carried the rule's default `120`, so
     // a draw node with its own 10-minute limit was told 120 and killed at 120 s.
-    timeout_s: timeoutS,
-    timeout_from: Number.isInteger(node.runtime?.timeout_s) && node.runtime.timeout_s > 0 ? 'node.runtime.timeout_s' : 'platform default',
+    timeout_s: hardCeiling,
+    idle_timeout_s: idleS,
+    timeout_from: Number.isInteger(node.runtime?.timeout_s) && node.runtime.timeout_s > 0 ? 'node.runtime.timeout_s' : (hardCeiling != null ? 'platform default' : 'none (idle watchdog)'),
     prev_seq: prevSeqs,
   };
   // The prompt itself: one fixed prefix per executor, then this node's part. #72: the
@@ -1889,10 +1901,12 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
     const killTree = () => {
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
     };
-    const timer = setTimeout(() => {
+    // #117: only an explicit hard ceiling (timeout_s) arms this timer; otherwise the
+    // adapter's idle watchdog is the only thing that kills a silent runtime.
+    const timer = hardCeiling ? setTimeout(() => {
       timedOut = true;
       killTree();
-    }, timeoutS * 1000);
+    }, hardCeiling * 1000) : null;
     let interrupted = false;
     const onSignal = () => {
       interrupted = true;
@@ -1917,7 +1931,7 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
       return x;
     };
     const finish = (result) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       process.removeListener('SIGINT', onSignal);
       process.removeListener('SIGTERM', onSignal);
       if (interrupted) result.interrupted = true;
@@ -1939,7 +1953,7 @@ async function invokeRuntime({ runtime, params: flowParams = {}, rootDir, doc, r
       const procLeft = group.clean ? null : { pids: group.pids, waitedMs: group.waitedMs };
       if (timedOut) {
         // #78: the adapter's own backstop fired; say which limit this step ran on.
-        return finish({ submitError: structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise limits.timeout_s', stage, timeout_s: timeoutS, timeout_from: task.timeout_from ?? null } }), submit: null, procLeft });
+        return finish({ submitError: structuredError({ code: 'E_RUNTIME_TIMEOUT', severity: 'block', locatable: false, path: 'runtime', ids: [`stage:${stage}`], fix: { action: 'retry-stage or raise limits.timeout_s', stage, timeout_s: hardCeiling, timeout_from: task.timeout_from ?? null } }), submit: null, procLeft });
       }
       if (signal) return finish({ submitError: unavailable(`adapter killed by ${signal}`), submit: null, procLeft });
       const start = stdout.indexOf('{');
