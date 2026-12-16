@@ -74,6 +74,18 @@ test('#48 a node runtime.model goes to claude as --model (opencode\'s -m is a mo
   assert.equal(designEnd(root, 'cm1').payload.submit.runtime.name, 'claude');
 });
 
+test('#111 a claude node whose spec still says free-model[1m] runs the gateway name free-model', () => {
+  const root = workspace();
+  const flow = fs.readFileSync(path.join(root, 'flows', 'main.yaml'), 'utf8')
+    .replace(/(\n  - id: design[^\n]*\n)/, '$1    runtime: { runner: claude-code, model: "free-model[1m]" }\n');
+  fs.writeFileSync(path.join(root, 'flows', 'model111.yaml'), flow);
+  setRunner(root, 'opencode');
+  const r = runOne(root, fakeClaude(root), 'cm111', 'flows/model111.yaml');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(argvOf(root, 'cm111'), /^--model free-model /, 'the bracket suffix is a context hint, not the model id');
+  assert.doesNotMatch(argvOf(root, 'cm111'), /free-model\[1m\]/);
+});
+
 test('#48 programName: the basename of the program, never a harness or a followed link', () => {
   assert.equal(programName('/home/raft/.local/bin/claude'), 'claude');
   assert.equal(programName('opencode'), 'opencode');

@@ -536,6 +536,15 @@ export function executorArgs(executor, task = {}) {
 
 // One executor's environment: the live-run names never reach any of them, and
 // each gets only the switches it needs to read its prompt from stdin.
+// #111: the claude model name the gateway answers. `free-model[1m]` was the old
+// spec value (the `[1m]` suffix is a context-window hint, not a model id); the
+// gateway's model list has `free-model` only. Anything else passes through as-is.
+export function claudeModelName(model) {
+  if (typeof model !== 'string') return model;
+  const m = /^free-model\[[^\]]*\]$/.exec(model.trim());
+  return m ? 'free-model' : model;
+}
+
 export function runtimeEnv(executor, env) {
   if (executor === 'opencode' || executor === 'fake') return { ...opencodeEnv(env), OPENCODE: '' };
   if (executor === 'claude-code') return cleanEnv(env);
@@ -675,10 +684,16 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
     if (dialect === 'claude-code' && task.full_permissions === true) argv.push('--dangerously-skip-permissions');
     // A model pin, when the node names one (#26): same position for both CLIs that
     // take it as a flag (`-m` before the message/stdin marker).
-    if (task.model) {
+    //
+    // #111 (2026-12-16): a claude-code node whose spec still says `free-model[1m]`
+    // (the old #83 value in every copied project — the gateway answers only
+    // `free-model`) gets `--model free-model`. Passing the bracket name through
+    // made claude answer `unrecognized_model`, which surfaced as E_RUNTIME_NO_ARTIFACT.
+    const modelPin = dialect === 'claude-code' ? claudeModelName(task.model) : task.model;
+    if (modelPin) {
       const at = dialect === 'codex' ? argv.length - 1 : 0;
       const flag = { codex: '-m', opencode: '-m', 'claude-code': '--model' }[dialect] ?? '-m';
-      argv.splice(at, 0, flag, String(task.model));
+      argv.splice(at, 0, flag, String(modelPin));
     }
     // #70: this node's own provider (stored on this machine for THIS executor) is
     // handed to the program that actually runs — set after the clean env, so a mapped
