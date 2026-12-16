@@ -144,6 +144,9 @@ test('#82 the two projects see their own runs and flows only, and the records pa
     assert.deepEqual(prodRuns.body.runs.map((r) => r.run_id), ['main-run']);
     assert.deepEqual(testRuns.body.runs.map((r) => r.run_id), ['zz-78-draw-run']);
     assert.equal(testRuns.body.runs[0].flow, 'zz-78-draw');
+    // #97: the version is the server's deployment in every project — not 'unknown'
+    // just because the 测试 project's root is a scratch dir without a sha name
+    assert.equal(testRuns.body.version, prodRuns.body.version);
     // no parameter: the first project (the deployed one)
     const first = await req(port, 'GET', '/records/runs');
     assert.deepEqual(first.body.runs.map((r) => r.run_id), ['main-run']);
