@@ -390,7 +390,7 @@ export function createServer({ rootDir, port = 8787, pollMs = 200, uiDir = UI_DI
     // Run records page (#流水线:#16): a read-only view over the same projection.
     // `/healthz`, `/snapshot` and `/events` above keep their exact behaviour.
     // #82: the records routes read the project this request named, not the server's own
-    if (recordsRoute(req, res, url, { rootDir: activeProject.root, uiDir, table: projects, project: activeProject })) return;
+    if (recordsRoute(req, res, url, { rootDir: activeProject.root, uiDir, table: projects, project: activeProject, versionRoot: rootDir })) return;
     // The butler (#58, AG-1): answer questions about this checkout from what it
     // holds. Additive and read-only; nothing here writes a flow or starts a run.
     if (url.pathname.startsWith('/homer/')) return homerRoute(req, res, url, { rootDir, homer, env });
@@ -564,7 +564,7 @@ export function recordRun(rootDir, id) {
   return { run_id: id, cells: cell?.stages ?? [], events };
 }
 
-function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = null }) {
+function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = null, versionRoot = null }) {
   if (url.pathname === '/records' || RECORDS_UI[url.pathname]) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       methodNotAllowed(res, ['GET', 'HEAD']);
@@ -582,7 +582,11 @@ function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = n
       methodNotAllowed(res, ['GET']);
       return true;
     }
-    sendJson(res, 200, { version: deployVersion(rootDir), project: project ? { name: project.name, run: project.run, write: project.write } : null, projects: (table ?? [project]).filter(Boolean).map((p) => ({ name: p.name, run: p.run, write: p.write })), ...recordList(rootDir) });
+    // #97: the version is the SERVER's deployment (the sha directory the process was
+    // started from) — not `project.root`, which for the 测试 project is a scratch
+    // checkout with no sha name and so reported `unknown` on every project other
+    // than the first.
+    sendJson(res, 200, { version: deployVersion(versionRoot ?? rootDir), project: project ? { name: project.name, run: project.run, write: project.write } : null, projects: (table ?? [project]).filter(Boolean).map((p) => ({ name: p.name, run: p.run, write: p.write })), ...recordList(rootDir) });
     return true;
   }
   // #97: cancel a waiting run (a queued row on the records page). Nothing was
@@ -693,7 +697,7 @@ function recordsRoute(req, res, url, { rootDir, uiDir, project = null, table = n
     const startEv = body.events.find((e) => e.type === 'run.start');
     const flowPath = typeof startEv?.payload?.flow === 'string' && startEv.payload.flow ? startEv.payload.flow : null;
     const flow = flowPath ? path.basename(flowPath.replace(/\\/g, '/')).replace(/\.ya?ml$/i, '') : null;
-    sendJson(res, 200, { version: deployVersion(rootDir), project: project ? { name: project.name, run: project.run, write: project.write } : null, flow, flow_path: flowPath, ...body });
+    sendJson(res, 200, { version: deployVersion(versionRoot ?? rootDir), project: project ? { name: project.name, run: project.run, write: project.write } : null, flow, flow_path: flowPath, ...body });
     return true;
   }
   return false;
