@@ -43,7 +43,9 @@ async function main() {
   // killed runtime's last (async) stderr write would never arrive — the orchestrator
   // would then only see "timeout" and no reason. Leave a margin for the group kill.
   // #117: no wall-clock default — runDesign's idle watchdog stops a silent runtime;
-  // `timeoutS` only carries a hard ceiling when the task names one.
+  // `timeoutS` only carries a hard ceiling when the task names one. #117b: NEVER
+  // invent a `task.timeout_s - 1` adapter timer when no timeout_s was named (the
+  // 120 s default leaked in here as a 118 s hard kill on a node with no timeout).
   const submit = await runDesign({
     // #72: the program to run — what the caller passed, else the task book's
     // `runtime_bin` (src/run.js names it: a pin's path, or the node's executor resolved
@@ -52,7 +54,7 @@ async function main() {
     binary: undefined,
     task,
     runDir: process.cwd(),
-    timeoutS: Number.isInteger(task.timeout_s) && task.timeout_s > 1 ? task.timeout_s - 1 : null,
+    timeoutS: null,
   });
   process.stdout.write(JSON.stringify(submit) + '\n');
   return 0;
