@@ -149,3 +149,26 @@ test('#48 opencode and codex keep their own argv and model flags', () => {
   const parsed = parseExecutorEvents('{"type":"result","is_error":false,"result":"wrote plan.md"}\n', 'claude-code');
   assert.deepEqual([parsed.events, parsed.text], [1, 'wrote plan.md']);
 });
+
+test('#115 the answer document is the reply even when the outputs line is its last line (the real monkey run)', () => {
+  const root = workspace();
+  setRunner(root, 'claude-code');
+  const f = path.join(root, 'flows', 'cl115b.yaml');
+  fs.writeFileSync(f, [
+    'id: cl115b', 'version: 1', 'entry: start', 'nodes:',
+    '  - id: start', '    type: start',
+    '  - id: design', '    uses: block:image-prompt@1', '    with:', '      request: "a dog on a bike"',
+    'edges:', '  - { from: start, to: design }', '',
+  ].join('\n'));
+  const file = path.join(root, 'claude');
+  const NL = String.fromCharCode(10);
+  const answer = JSON.stringify({ type: 'result', is_error: false, result: 'I wrote the prompt.' + NL + NL + '{"outputs":{"prompt":"a dog on a bike"}}' });
+  const err = JSON.stringify({ type: 'result', is_error: true, result: '[claude-code:unrecognized_model] {"model":"free-model[1m]"}' });
+  fs.writeFileSync(file, ['#!/bin/sh', 'case "$1" in --version) echo "2.1.335 (Claude Code)"; exit 0;; esac', 'cat > /dev/null', "printf '# plan\\n' > plan.md", `printf '%s\\n' '${answer}'`, `printf '%s\\n' '${err}'`, 'exit 1', ''].join('\n'), { mode: 0o755 });
+  const r = runOne(root, file, 'cl115b', 'flows/cl115b.yaml');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const end = designEnd(root, 'cl115b');
+  assert.ok(!String(end.payload.submit?.summary ?? '').includes('unrecognized_model'), 'reply must be the answer document: '+JSON.stringify(end.payload.submit?.summary));
+  assert.equal(end.payload.status, 'ok');
+  assert.deepEqual(end.payload.submit.outputs, { prompt: 'a dog on a bike' });
+});
