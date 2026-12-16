@@ -26,7 +26,7 @@ if [ -z "${FORGE_CREDENTIALS:-}" ]; then
 fi
 FORGE_ROOT="$ROOT" nohup node bin/forge.js serve --port "$PORT" >"$LOG" 2>&1 &
 echo $! > "$PIDF"
-sleep 1
+sleep 2
 if ! kill -0 "$(cat "$PIDF")" 2>/dev/null; then echo "process exited immediately"; tail -n 20 "$LOG" || true; exit 1; fi
 for i in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 \

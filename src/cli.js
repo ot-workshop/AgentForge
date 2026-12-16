@@ -547,6 +547,14 @@ export async function main(argv = process.argv.slice(2)) {
         server.listen(port, '127.0.0.1', () => {
           process.stderr.write(`forge serve: http://127.0.0.1:${port}\n`);
         });
+        // #99: a port that is already taken is a startup failure, not something to
+        // idle on. Without this the process stayed alive (open handles, no exit)
+        // while nothing listened, and `start.sh`'s liveness check passed because the
+        // pid was alive — the deployed 58654 served nothing for 80 minutes.
+        server.on('error', (err) => {
+          process.stderr.write(`forge serve: cannot listen on 127.0.0.1:${port}: ${err && err.code ? err.code : err}\n`);
+          process.exit(1);
+        });
         const stop = () => server.close(() => process.exit(0));
         process.on('SIGINT', stop);
         process.on('SIGTERM', stop);

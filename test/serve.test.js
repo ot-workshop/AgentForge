@@ -149,3 +149,26 @@ test('A2.4f: ?run= serves exactly that run; omitted → newest; unknown → 404'
     server.close();
   }
 });
+
+// #99: a serve told to use a port that is already taken must exit with a non-zero
+// code instead of staying alive with nothing listening (the deployed 58654 was
+// left in exactly that state: pid alive, /healthz refused).
+test('#99 serve exits non-zero when its port is already in use', async () => {
+  const { spawn } = await import('node:child_process');
+  const held = http.createServer(() => {});
+  const port = await new Promise((resolve) => held.listen(0, '127.0.0.1', () => resolve(held.address().port)));
+  try {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-serve-port-'));
+    const child = spawn(process.execPath, [new URL('../bin/forge.js', import.meta.url).pathname, 'serve', '--port', String(port)], { env: { ...process.env, FORGE_ROOT: root }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (c) => (err += c));
+    const code = await new Promise((resolve) => {
+      const t = setTimeout(() => { child.kill('SIGKILL'); resolve('timeout'); }, 5000);
+      child.on('exit', (c) => { clearTimeout(t); resolve(c); });
+    });
+    assert.equal(code, 1, `serve must exit 1 on a taken port, got ${code}; stderr: ${err}`);
+    assert.match(err, /EADDRINUSE/);
+  } finally {
+    held.close();
+  }
+});
