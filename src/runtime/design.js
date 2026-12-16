@@ -774,11 +774,17 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
       let claudeErrorDoc = null;
       let claudeAnswerDoc = null;
       if (dialect === 'claude-code') {
-        try {
-          const doc = JSON.parse(stdout.trim().split('\n').at(-1));
-          if (doc && doc.is_error) claudeErrorDoc = doc;
-          else if (doc && typeof doc.result === 'string') claudeAnswerDoc = doc;
-        } catch { /* not a single JSON document: the generic checks below decide */ }
+        // #115: the error is the last document; the answer (when there was one) is the
+        // last earlier document with `is_error` false — not the earlier text
+        // concatenated with the gateway's error text.
+        const docs = [];
+        for (const line of stdout.split('\n')) {
+          try { const d = JSON.parse(line); if (d && typeof d === 'object') docs.push(d); } catch { /* not a document */ }
+        }
+        for (const doc of docs) {
+          if (doc.is_error) claudeErrorDoc = doc;
+          else if (typeof doc.result === 'string') claudeAnswerDoc = doc;
+        }
       }
       // #113: while a claude error document is held, a product that turns out
       // incomplete is reported as the gateway's failure (the old classification: an
