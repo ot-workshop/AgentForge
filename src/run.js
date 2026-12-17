@@ -1380,6 +1380,15 @@ function edgeMatches(e, status, submitStatus) {
   if (e.on.status === 'pass') return status === 'ok' && submitStatus === 'ok';
   if (e.on.status === 'fail') return status === 'failed' && submitStatus === 'failed';
   if (e.on.status === 'error') return status === 'failed' && submitStatus !== 'failed';
+  // #121 (shangxinha: 「有没有更通用的解决办法」的第三层): an optional `on: {after: <status>}`
+  // edge continues the flow regardless of how the node ended — e.g. a failed
+  // `review` must not block `test`: `{from: review, to: test, on: {after: fail}}`.
+  if (typeof e.on.after === 'string' && e.on.after) {
+    if (e.on.after === 'fail') return status === 'failed';
+    if (e.on.after === 'error') return status === 'failed';
+    if (e.on.after === 'pass') return status === 'ok';
+    return false;
+  }
   return false;
 }
 
