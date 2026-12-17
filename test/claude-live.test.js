@@ -172,3 +172,12 @@ test('#115 the answer document is the reply even when the outputs line is its la
   assert.equal(end.payload.status, 'ok');
   assert.deepEqual(end.payload.submit.outputs, { prompt: 'a dog on a bike' });
 });
+
+// #118: the output-schema prompt tells the model how to leave a note in project
+// memory (memory_writes) — the write path existed (#35/#41) but nothing said so.
+test('#118 schemaPrompt mentions optional memory_writes (L2) for durable notes', async () => {
+  const { schemaPrompt } = await import('../src/runtime/design.js');
+  const text = schemaPrompt({ outputs: { plan: 'text' }, schema: { type: 'object' }, required: ['plan'], contract: [] });
+  assert.match(text, /memory_writes/);
+  assert.match(text, /"layer":"L2"/);
+});

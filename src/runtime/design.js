@@ -249,6 +249,11 @@ export function schemaPrompt(contract) {
         `example: {"outputs":{"${name}":"<relative/path/to/the/file>"}}`);
     }
   }
+  // #118: how a node leaves a note for later runs (project memory, L2). #35/#40/#41
+  // already write `memory_writes` from the Submit; nothing told the model it could.
+  lines.push(
+    'optional, same JSON line: "memory_writes":[{"layer":"L2","content":"<one sentence: a decision or pitfall worth remembering in later runs>"}] — use only when there is something durable (a design decision, a pitfall, a convention); omit when there is none.',
+  );
   if (Array.isArray(contract.required) && contract.required.length) lines.push(`required: ${contract.required.join(', ')} — an empty string does not count as a value`);
   if (contract.discriminator) {
     const d = contract.discriminator;
