@@ -113,3 +113,14 @@ test('#119 a timeout is NOT retried even with retry: {count: 2}', () => {
   assert.equal(ends.length, 1, 'a timeout is not retried');
   assert.equal(ends[0].payload.error.code, 'E_RUNTIME_TIMEOUT');
 });
+
+// #121: `on: {after: fail}` — a failed node can continue to a next stage (e.g. a failed
+// review must not block test): the edge is taken when the node ended failed, not on ok.
+test('#121 on: {after: fail} continues after a failed node; a normal edge still needs ok', async () => {
+  const { pickEdge } = await import('../src/run.js');
+  const cont = { from: 'review', to: 'test', on: { after: 'fail' } };
+  const okEdge = { from: 'review', to: 'test' };
+  assert.equal(pickEdge([okEdge, cont], 'failed', 'failed')?.edge, cont, 'failed review takes the after-fail edge');
+  assert.equal(pickEdge([okEdge, cont], 'ok', 'ok')?.edge, okEdge, 'an ok review takes the normal edge');
+  assert.equal(pickEdge([cont], 'ok', 'ok'), null, 'after: fail alone is not taken on ok');
+});
