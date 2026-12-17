@@ -262,10 +262,11 @@ test('#46 a real-runtime reply whose product line does not fit fails E_RUNTIME_N
   assert.deepEqual(okEnd.payload.submit.outputs.plan.kind, 'ok:feed');
 });
 
-// #48: 员工一号's real-model digest (3a7bfd89) wrote a fine Markdown report to its file
-// and never attached the {"outputs": …} line — the prompt must say the line belongs to
-// the answer, and a reply without it must fail saying so (not leave a puzzle).
-test('#48 a reply that only writes a file and drops the product line fails naming the missing line; the prompt says the line is in the answer', () => {
+// #48 → #120 (shangxinha: 「有没有更通用的解决办法来规避类似的问题」): a node that wrote
+// its product ON DISK (plan.md / a declared file) is NOT thrown away because the
+// answer line is missing — the product is the product. A node that wrote NOTHING
+// still fails with the #48 message. The prompt still says the line belongs to the answer.
+test('#120 a reply that writes its product on disk but drops the product line PASSES (product-first); prompt still asks for the line', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-schema-file-'));
   for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) {
     fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
@@ -279,12 +280,29 @@ test('#48 a reply that only writes a file and drops the product line fails namin
   fs.writeFileSync(bin, `#!/usr/bin/env node\nprocess.argv[2] === '--version' && (console.log('fake 1.0'), process.exit(0));\nconst fs = require('fs');\nlet input = '';\nprocess.stdin.on('data', (c) => (input += c));\nprocess.stdin.on('end', () => {\n  fs.writeFileSync(process.env.FAKE_PROMPT_COPY, input); // the prompt the orchestrator sent\n  fs.writeFileSync('plan.md', '# 今日日报\\n- alpha\\n- beta\\n');\n  fs.writeFileSync('report.md', 'digest written to plan.md\\n');\n  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: '写好了，见 plan.md。' } }) + String.fromCharCode(10));\n});\n`, { mode: 0o755 });
   const promptCopy = path.join(root, 'prompt-sent.txt');
   const r = spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--run', 'onlyfile', '--flow', 'flows/analyze.yaml', '--runtime', 'analyze', '--runtime-bin', bin], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FAKE_PROMPT_COPY: promptCopy }, encoding: 'utf8' });
-  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
   const end = readEvents(path.join(root, '.forge', 'runs', 'onlyfile', 'events.jsonl')).events.find((e) => e.type === 'stage.end');
-  assert.equal(end.payload.error.code, 'E_RUNTIME_NO_ARTIFACT');
-  assert.match(end.payload.error.fix.action, /one JSON line \{"outputs"/, 'the refusal says which line is missing');
-  assert.match(end.payload.error.fix.action, /LAST line of your answer|answer/, 'and that it belongs to the answer');
-  // and the prompt the executor got says the same thing
+  assert.equal(end.payload.status, 'ok', 'plan.md was written: the node passes on its product even without the outputs line');
+  assert.equal(end.payload.submit.outputs, undefined, 'nothing was stated on an answer line');
+  // and the prompt the executor got still asks for the line
   const prompt = fs.readFileSync(promptCopy, 'utf8');
   assert.match(prompt, /putting it only in a file does not count/);
+});
+
+test('#120 a reply that writes NOTHING and drops the product line still fails naming the missing line (#48 kept)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-schema-none-'));
+  for (const d of ['bin', 'src', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) {
+    fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
+  }
+  const flow = fs.readFileSync(path.join(ROOT, 'examples/web-digest/flows/web-digest.yaml'), 'utf8');
+  fs.mkdirSync(path.join(root, 'flows'), { recursive: true });
+  const head = flow.slice(0, flow.indexOf('\n  - id: check'));
+  fs.writeFileSync(path.join(root, 'flows', 'analyze.yaml'), `${head.trimEnd()}\nedges:\n  - from: start\n    to: analyze\n`);
+  const bin = path.join(root, 'empty.cjs');
+  fs.writeFileSync(bin, `#!/usr/bin/env node\nprocess.argv[2] === '--version' && (console.log('fake 1.0'), process.exit(0));\nprocess.stdin.resume();\nprocess.stdin.on('end', () => { process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text: 'done' } }) + String.fromCharCode(10)); });\n`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, [path.join(root, 'bin', 'forge.js'), 'run', '--run', 'nothing', '--flow', 'flows/analyze.yaml', '--runtime', 'analyze', '--runtime-bin', bin], { cwd: root, env: { ...process.env, FORGE_ROOT: root }, encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const end = readEvents(path.join(root, '.forge', 'runs', 'nothing', 'events.jsonl')).events.find((e) => e.type === 'stage.end');
+  assert.equal(end.payload.status, 'failed', 'nothing written and no outputs line: the node did not deliver');
+  assert.ok(end.payload.error, 'with an error');
 });

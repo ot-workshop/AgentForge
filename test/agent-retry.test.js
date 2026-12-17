@@ -33,7 +33,9 @@ function flakyClaude(root) {
   const file = path.join(root, 'claude');
   const NL = String.fromCharCode(10);
   const ok = JSON.stringify({ type: 'result', is_error: false, result: 'done' + NL + NL + '{"outputs":{"prompt":"a dog"}}' });
-  const bad = JSON.stringify({ type: 'result', is_error: false, result: 'I wrote plan.md.' });
+  // #120: the first attempt fails like the gateway outage did — a WRONG outputs line
+  // (missing the declared key), so the schema check refuses it and the retry fires.
+  const bad = JSON.stringify({ type: 'result', is_error: false, result: 'I wrote plan.md.' + NL + NL + '{"outputs":{"nope":"x"}}' });
   const err = JSON.stringify({ type: 'result', is_error: true, result: '[claude-code:unrecognized_model] {"model":"free-model[1m]"}' });
   fs.writeFileSync(file, [
     '#!/bin/sh',

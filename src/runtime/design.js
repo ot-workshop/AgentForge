@@ -360,7 +360,9 @@ export function checkSubmit(submit, { stage, contract = null }) {
   }
   // #46: a Submit's `outputs` must fit the node's declared schema too — the same
   // check the product line gets, so a hand-assembled Submit cannot skip it.
-  if (contract) {
+  // #120: a Submit with NO outputs key is a product-on-disk node that stated no
+  // values (its plan.md is the product); only a stated outputs map is checked.
+  if (contract && submit.outputs !== undefined) {
     const outputs = submit.outputs ?? {};
     const problems = [...missingRequired(contract, outputs), ...validate(contract.schema, outputs, 'outputs')];
     if (problems.length) return bad({ action: `outputs do not fit this node's schema — ${problemsText(problems)}`, problems, outputs: contract.schema }, 'submit.outputs');
@@ -1001,12 +1003,27 @@ export async function runDesign({ binary, task, runDir, timeoutS, resolveOnTimeo
         // line, or with one that does not fit the schema, is not a deliverable —
         // however good plan.md is — and the refusal names every wrong field.
         if (!extras.outputs) {
-          // #48: say where the line goes and that a file does not stand in for it.
-          // #78: name the keys the node declares — a missing `prompt` is what stopped the
-          // next node (E_UNBOUND_INPUT), so the refusal says it here.
-          const need = contract.required.length ? ` (this node declares: ${contract.required.join(', ')})` : '';
-          return reject(failHeld({ action: `the LAST line of your answer must be one JSON line {"outputs": {...}} carrying this node\'s declared outputs${need}; a file that holds them does not count`, outputs: contract.schema, required: contract.required, detail }));
+          // #120 (shangxinha: 「有没有更通用的解决办法来规避类似的问题」): a node that
+          // does its real work ON DISK (it wrote plan.md, or a declared file output)
+          // is not thrown away because the answer line is missing — the product is
+          // the product; the outputs line only matters when a downstream node reads
+          // a value from it (`{{stage.output}}`). A node that wrote NOTHING still
+          // fails with the same message as before (#48): say where the line goes.
+          const productOnDisk = Boolean(planText.trim() || fileOutput.ok);
+          if (productOnDisk) {
+            // the node passes on its product; `outputs` stays absent (no value was
+            // stated). Its reply may have been garbled or a gateway error document.
+            extras.outputs = undefined;
+          } else {
+            // #48: say where the line goes and that a file does not stand in for it.
+            // #78: name the keys the node declares — a missing `prompt` is what stopped the
+            // next node (E_UNBOUND_INPUT), so the refusal says it here.
+            const need = contract.required.length ? ` (this node declares: ${contract.required.join(', ')})` : '';
+            return reject(failHeld({ action: `the LAST line of your answer must be one JSON line {"outputs": {...}} carrying this node\'s declared outputs${need}; a file that holds them does not count`, outputs: contract.schema, required: contract.required, detail }));
+          }
         }
+      }
+      if (contract && extras.outputs) {
         const problems = [...missingRequired(contract, extras.outputs), ...validate(contract.schema, extras.outputs, 'outputs')];
         // #81: a page that must show its picture on its own (the block's x-contract asks
         // for it) and only points at a file beside it is not a picture — refuse it here,
