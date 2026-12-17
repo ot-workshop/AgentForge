@@ -961,19 +961,50 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         }
       }
       const fromMemory = memHit ? { res: { submit: hitSubmit(memHit, { goal: String(nodeWith?.request ?? ''), outDir: String(runParams.out_dir ?? '') }), submitError: null }, checksWritten: false, credentialValues: Object.values(creds.env), procLeft: null, aborted: null, memoryHit: memHit } : null;
+      // #119 (shangxinha: 「有没有更通用的解决办法来规避类似的问题」): an AGENT node
+      // honours `retry: {count, backoff_s}` the same way a script node does (#39) —
+      // a failed attempt (E_RUNTIME_NO_ARTIFACT after a gateway `unrecognized_model`,
+      // a missing outputs line, a transient runtime error) is tried again, each
+      // attempt its own stage.start/stage.end marked `retry`, and only the last
+      // attempt decides the turn. No retry on timeouts (E_RUNTIME_TIMEOUT /
+      // E_RUNTIME_IDLE — a silent or over-limit runtime is not retried) and never
+      // on a human's abort.
+      const agentRetries = retryCountOf(nodeDef);
+      const agentBackoffS = retryBackoffOf(nodeDef);
       let agentTurn = fromMemory;
-      try {
-        if (!agentTurn) agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin: agentBins && Object.hasOwn(agentBins, stage) ? String(agentBins[stage]) : null, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith, forceFake });
-      } catch (e) {
-        // #72: a runtime that reached its own deadline without a plan is the step's
-        // E_RUNTIME_NO_ARTIFACT (what it reports itself then), not a crash of the
-        // orchestrator; judgeSubmit records it below. An interrupt and a crash rethrow.
-        if (e && e.code === 'E_RUNTIME_NO_ARTIFACT' && !e.interrupted) {
-          agentTurn = { res: { status: 'failed', submit: null, submitError: e, procLeft: null, aborted: null }, checksWritten: false, credentialValues: Object.values(creds.env), procLeft: null, aborted: null };
-        } else {
-          if (e && e.interrupted) { lock.release(); process.exit(130); }
-          throw e;
+      for (let agentAttempt = 0; ; agentAttempt++) {
+        agentTurn = fromMemory;
+        try {
+          if (!agentTurn) agentTurn = await runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime, runtimeBin, runtimePinned, runtimePinnedWasFlag, agentBin: agentBins && Object.hasOwn(agentBins, stage) ? String(agentBins[stage]) : null, quota, runtimeCalls, runParams, runId: id, runDir, stage, iteration, writer, creds, nodeDef, stageTimeoutS, prevArtifacts: prevArtifacts, recalled, nodeWith, forceFake });
+        } catch (e) {
+          // #72: a runtime that reached its own deadline without a plan is the step's
+          // E_RUNTIME_NO_ARTIFACT (what it reports itself then), not a crash of the
+          // orchestrator; judgeSubmit records it below. An interrupt and a crash rethrow.
+          if (e && e.code === 'E_RUNTIME_NO_ARTIFACT' && !e.interrupted) {
+            agentTurn = { res: { status: 'failed', submit: null, submitError: e, procLeft: null, aborted: null }, checksWritten: false, credentialValues: Object.values(creds.env), procLeft: null, aborted: null };
+          } else if (e && ['E_RUNTIME_UNAVAILABLE', 'E_RUNTIME_AUTH', 'E_RUNTIME_QUOTA'].includes(e.code) && !e.interrupted) {
+            // a gateway/runtime error that arrived as a thrown structured error is
+            // the attempt's failure too — retry it like a missing-product failure.
+            agentTurn = { res: { status: 'failed', submit: null, submitError: e, procLeft: null, aborted: null }, checksWritten: false, credentialValues: Object.values(creds.env), procLeft: null, aborted: null };
+          } else {
+            if (e && e.interrupted) { lock.release(); process.exit(130); }
+            throw e;
+          }
         }
+        // What this attempt produced decides (same rule judgeSubmit applies): an
+        // attempt that failed gets its own stage.end (with its error, marked
+        // `retry` like a script node's #39) and the loop runs the node again; the
+        // attempt that finally succeeds (or the last one) falls through to the
+        // normal path below, which writes its stage.end once.
+        const attemptRes = agentTurn.res;
+        const attemptJudged = judgeSubmit({ res: attemptRes, checksWritten: agentTurn.checksWritten, id, stage, flowRecord });
+        const attemptCode = attemptJudged.error?.code;
+        const notRetried = ['E_RUNTIME_TIMEOUT', 'E_RUNTIME_IDLE', 'E_STAGE_ABORTED', 'E_STAGE_CRASHED'].includes(attemptCode);
+        const willRetry = attemptJudged.status !== 'ok' && !agentTurn.aborted && !attemptRes?.crash && !notRetried && agentAttempt < agentRetries;
+        if (!willRetry) break;
+        writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end', payload: { status: 'failed', submit: submitForEvent(attemptRes?.submit ?? null), tools: [], error: attemptJudged.error ?? null, retry: { attempt: agentAttempt + 1, of: agentRetries, next: agentAttempt + 2 } } });
+        if (agentBackoffS > 0) await new Promise((r) => setTimeout(r, agentBackoffS * 1000));
+        writer.append({ run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.start', payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), retry: agentAttempt + 2 } });
       }
       const res = agentTurn.res;
       // #37: an agent node's structured outputs (`{"outputs":{"plan":…}}`) are
