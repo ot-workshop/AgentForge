@@ -2040,8 +2040,11 @@ function checkRuntimeSubmit(submit, stage, exec = null, contractOverride = undef
     if (RUNTIME_EVIDENCE_URL.test(e.cmd) || RUNTIME_EVIDENCE_URL.test(e.check)) return bad({ action: 'evidence must name a command or a file path, not a URL', field: `evidence[${i}].cmd` }, `submit.evidence[${i}]`);
   }
   // #46: the same schema the prompt carried, checked again on the assembled Submit.
+  // #120: a Submit that states NO outputs (a product-on-disk node whose answer line
+  // was missing/garbled) is not checked against the output schema — it passes on
+  // its file; only a stated outputs map must fit.
   const contract = contractOverride !== undefined ? contractOverride : exec?.contract ?? null;
-  if (contract) {
+  if (contract && submit.outputs !== undefined) {
     const outputs = submit.outputs ?? {};
     const problems = [...missingRequired(contract, outputs), ...validateSchema(contract.schema, outputs, 'outputs')];
     if (problems.length) return bad({ action: `outputs do not fit this node's schema — ${schemaProblemsText(problems)}`, problems, outputs: contract.schema }, 'submit.outputs');
