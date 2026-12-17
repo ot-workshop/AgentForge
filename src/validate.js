@@ -181,6 +181,18 @@ function onError(file, e) {
   if (typeof on !== 'object' || Array.isArray(on)) {
     return code('E_CONTRACT_MISMATCH', { path: where, ids, fix: { edge: e.id ?? null, on: on ?? null, expected: '{from, status[, check]}' } });
   }
+  // #121 (shangxinha: 「有没有更通用的解决办法」的第三层): `on: {after: fail}` — an
+  // edge taken when the node ended in that state (a failed review may continue to
+  // test). Only `after` is allowed; the old `{status: ...}` / `{always: true}` stay.
+  if (typeof on.after === 'string' && on.after) {
+    if (!['pass', 'fail', 'error'].includes(on.after) || Object.keys(on).some((k) => k !== 'after')) {
+      return code('E_CONTRACT_MISMATCH', { path: where, ids, fix: { edge: e.id ?? null, field: 'after', expected: '{after: pass | fail | error}', actual: on } });
+    }
+    if (on.from !== undefined && !/^(check\.(result|status)|input\.|\{\{)/.test(String(on.from))) {
+      return code('E_CONTRACT_MISMATCH', { path: where, ids, fix: { edge: e.id ?? null, field: 'from', expected: 'check.result | check.status | input.*', actual: String(on.from) } });
+    }
+    return null;
+  }
   // #39: `on: {always: true}` (or `on: always`) is a fall-through edge: the walk
   // takes it only when no pass/fail/error edge matched.
   const always = on.always === true || on.status === 'always';

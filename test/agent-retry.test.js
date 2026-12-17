@@ -124,3 +124,11 @@ test('#121 on: {after: fail} continues after a failed node; a normal edge still 
   assert.equal(pickEdge([okEdge, cont], 'ok', 'ok')?.edge, okEdge, 'an ok review takes the normal edge');
   assert.equal(pickEdge([cont], 'ok', 'ok'), null, 'after: fail alone is not taken on ok');
 });
+
+test('#121 validate: on: {after: fail} is accepted; an unknown after is refused', async () => {
+  const { validateFlow } = await import('../src/validate.js');
+  const mk = (on) => ({ id: 'f', version: 1, entry: 'start', nodes: [{ id: 'start', type: 'start' }, { id: 'a', type: 'script', run: 'node -e 1', outputs: { x: { type: 'json' } } }, { id: 'b', type: 'script', run: 'node -e 1' }], edges: [{ from: 'start', to: 'a' }, { from: 'a', to: 'b', on }] });
+  const onErrs = (on) => validateFlow(mk(on), { file: 'flows/f.yaml', projectDir: '/none', p0: false }).filter((e) => e.path.includes('.on'));
+  assert.equal(onErrs({ after: 'fail' }).length, 0);
+  assert.ok(onErrs({ after: 'nope' }).some((e) => e.code === 'E_CONTRACT_MISMATCH'));
+});
