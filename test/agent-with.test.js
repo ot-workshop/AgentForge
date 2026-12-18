@@ -19,6 +19,15 @@ function project() {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
   fs.mkdirSync(path.join(root, 'flows'));
+  // #123: the fake runner must be named now
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+
   return root;
 }
 const write = (f, s) => fs.writeFileSync(f, s);

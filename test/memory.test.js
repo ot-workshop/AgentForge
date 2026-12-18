@@ -111,6 +111,14 @@ test('#35 a run: the stage reads what it may read, writes its notes, and the eve
   for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles', 'prompts', 'connectors']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
+  // #123: these agents run the fake runner (FORGE_FAKE) — the specs must say runner: fake
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
   // a project-level note the first stage should read
   writeMemories({ rootDir: root, doc: null, stage: 'seed', runId: 'seed', iteration: 1, writes: [{ layer: 'L2', content: 'the deploy window is Tuesday morning' }] });
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), [

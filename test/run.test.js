@@ -16,6 +16,15 @@ function workspace(runnerBody) {
   // Same module mode as the delivered repository: the runner is ESM there too.
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'module' }) + '\n');
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), runnerBody);
+  // #123: fake-runner tests: the agents say runner: fake (provider: fake alone no longer fakes)
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+
   return root;
 }
 
@@ -145,6 +154,15 @@ test('A7.2 a new run id also refuses when a block changed since the last manifes
   fs.cpSync(new URL('../flows', import.meta.url), path.join(root, 'flows'), { recursive: true });
   fs.cpSync(new URL('../blocks', import.meta.url), path.join(root, 'blocks'), { recursive: true });
   fs.cpSync(new URL('../checks', import.meta.url), path.join(root, 'checks'), { recursive: true });
+  // #123: fake-runner agents must say runner: fake in this real-rooted workspace
+  for (const d of ['agents', 'roles']) fs.cpSync(new URL('../' + d, import.meta.url), path.join(root, d), { recursive: true });
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
   fs.mkdirSync(path.join(root, 'fixtures'), { recursive: true });
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), REAL_RUNNER);
   const flow = path.join(root, 'flows', 'main.yaml');
@@ -192,6 +210,14 @@ test('A5.5 --allow-drift records exactly one ref.drift before the first stage.st
   fs.cpSync(new URL('../flows', import.meta.url), path.join(root, 'flows'), { recursive: true });
   fs.cpSync(new URL('../blocks', import.meta.url), path.join(root, 'blocks'), { recursive: true });
   fs.cpSync(new URL('../checks', import.meta.url), path.join(root, 'checks'), { recursive: true });
+  for (const d of ['agents', 'roles']) fs.cpSync(new URL('../' + d, import.meta.url), path.join(root, d), { recursive: true });
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
   fs.mkdirSync(path.join(root, 'fixtures'), { recursive: true });
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), REAL_RUNNER);
   const flow = path.join(root, 'flows', 'main.yaml');

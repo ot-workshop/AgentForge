@@ -97,7 +97,15 @@ setTimeout(() => { console.log(JSON.stringify({ type: 'result', result: 'thought
 `, { mode: 0o755 });
   const fakeBin = path.join(root, 'fake-runtime-bin');
   fs.mkdirSync(fakeBin);
-  for (const name of ['opencode', 'claude', 'codex']) fs.symlinkSync(bin, path.join(fakeBin, name));
+  for (const name of ['opencode', 'claude', 'codex']) fs.symlinkSync(bin, path.join(fakeBin, name));  // #123: these tests run the fake runner (FORGE_FAKE): agents must say runner: fake
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+
   return { PATH: `${fakeBin}${path.delimiter}/usr/local/bin:/usr/bin:/bin`, HOME: root, FORGE_ROOT: root, FORGE_ALLOW_RUN: '1', FORGE_CACHE_DIR: path.join(root, '.forge-cache') };
 }
 

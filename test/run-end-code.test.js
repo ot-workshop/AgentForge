@@ -18,7 +18,14 @@ function project() {
   for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'roles', 'prompts', 'fixtures', 'tools', 'package.json']) {
     fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
   }
-  return root;
+    for (const f of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', f + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+return root;
 }
 const forge = (root, args) => spawnSync(process.execPath, [FORGE, ...args], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_FAKE: '1' }, encoding: 'utf8' });
 const ends = (root, id) => readEvents(path.join(root, '.forge', 'runs', id, 'events.jsonl')).events;

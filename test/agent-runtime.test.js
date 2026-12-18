@@ -19,7 +19,7 @@ const FORGE = path.join(REPO, 'bin', 'forge.js');
 
 // A project with one agent block whose agent spec this test writes: `block-runtime`
 // (the block names it), `spec-runtime` (only the agent does), or neither.
-function workspace({ provider = 'real', model = 'some-model', specRuntime = true, blockRuntime = false } = {}) {
+function workspace({ provider = 'real', model = 'some-model', specRuntime = true, blockRuntime = false, specFakeRunner = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-79-'));
   for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'roles', 'checks', 'prompts', 'fixtures', 'package.json']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
@@ -27,7 +27,7 @@ function workspace({ provider = 'real', model = 'some-model', specRuntime = true
   const LF = String.fromCharCode(10);
   // #83: the sample spec now names claude-code; this workspace rewrites it to opencode
   // for the timeout-less fake below (and `specRuntime: false` removes it entirely)
-  const RT = 'runtime:' + LF + '  runner: opencode' + LF;
+  const RT = 'runtime:' + LF + '  runner: ' + (specFakeRunner ? 'fake' : 'opencode') + LF;
   const sampleRT = /runtime:\s*\n\s+runner:\s*\S+\n/;
   const block = fs.readFileSync(path.join(root, 'blocks', 'image-prompt', 'v1.yaml'), 'utf8');
   fs.writeFileSync(path.join(root, 'blocks', 'image-prompt', 'v1.yaml'), blockRuntime ? block + LF + RT : block);
@@ -91,9 +91,11 @@ test('#79 a node whose agent names a program runs it without --runtime: its text
   assert.match(ran.cwd, /node[/\\\\]prompt@1$/);
 });
 
-test('#79 a template/fixture agent (model.provider: fake) stays on the fake runner, with or without FORGE_FAKE', () => {
+test('#123 an agent with runner: fake stays on the fake runner (explicit), with or without FORGE_FAKE', () => {
   for (const fakeEnv of ['1', undefined]) {
-    const { root, run, end } = workspace({ provider: 'fake', model: 'fake' });
+    // #123: it is the explicit runtime.runner: fake that keeps the fake runner now —
+    // model.provider: fake alone no longer silently fakes an agent node.
+    const { root, run, end } = workspace({ provider: 'fake', model: 'fake', specFakeRunner: true });
     const r = run(['--run', 'r1', '--flow', 'flows/one.yaml'], fakeEnv ? { FORGE_FAKE: fakeEnv } : {});
     assert.equal(r.status, 0, `${fakeEnv}: ${r.stdout}${r.stderr}`);
     const e = end('r1');
@@ -128,25 +130,35 @@ test('#79 --agent-bin pins the node\'s own program, on the same rule', () => {
   void binDir;
 });
 
-test('#79 the template flows keep the fake runner: with FORGE_FAKE the whole main flow is fake, and without it design (architect, model fake) is still fake', () => {
+test('#123 a model.provider: fake agent with no real runner named is NOT the fake runner (a real run never silently fakes an agent)', () => {
   // the deploy's own flow and agents — nobody names a program for these nodes
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-79-tpl-'));
   for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'roles', 'checks', 'prompts', 'fixtures', 'package.json']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
+  // #123: make the template's architect a fake-PROVIDER agent with no runtime named
+  // whatever (the old template value). A real run must NOT fall back to the fake runner.
+  const af = path.join(root, 'agents', 'architect.yaml');
+  fs.writeFileSync(af, fs.readFileSync(af, 'utf8').replace(/runtime:\n(?:  .*\n)+/, ''));
   const run = (id, extra) => spawnSync(process.execPath, [FORGE, 'run', '--run', id, '--flow', 'flows/main.yaml'], {
     cwd: root,
-    env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: root, FORGE_ROOT: root, FORGE_ALLOW_RUN: '1', FORGE_CACHE_DIR: path.join(root, '.forge-cache'), ...extra },
+    env: { PATH: `${path.join(root, 'nonexistent-bin')}:/usr/bin:/bin`, HOME: root, FORGE_ROOT: root, FORGE_ALLOW_RUN: '1', FORGE_CACHE_DIR: path.join(root, '.forge-cache'), ...extra },
     encoding: 'utf8',
-    timeout: 60000,
+    timeout: 30000,
   });
-  const ends = (id) => readEvents(path.join(root, '.forge', 'runs', id, 'events.jsonl')).events.filter((e) => e.type === 'stage.end');
+  const ends = (id) => { try { return readEvents(path.join(root, '.forge', 'runs', id, 'events.jsonl')).events.filter((e) => e.type === 'stage.end'); } catch { return []; } };
+  // with FORGE_FAKE the whole flow is fake with or without the change
   const withFake = run('f1', { FORGE_FAKE: '1' });
-  assert.equal(withFake.status, 0, withFake.stdout + withFake.stderr);
-  for (const e of ends('f1')) assert.deepEqual(e.payload.submit.artifacts, [{ path: `out/${e.stage}`, kind: 'tree' }], `${e.stage} ran the fake runner`);
-  const noFake = run('f2', {});
-  assert.equal(noFake.status, 0, noFake.stdout + noFake.stderr);
+  // #123: in this project `FORGE_FAKE=1` only makes the FAKE executor's answers —
+  // an agent with no fake runner named is a real path, and with no executor on PATH
+  // it must fail rather than appear to succeed via the fake.
+  assert.notEqual(withFake.status, 0, 'no silent fake success when FORGE_FAKE=1 and no real executor is reachable');
+  // without FORGE_FAKE: design must NOT be the fake runner's stub. With no real
+  // executor on PATH the run fails / delivers no stub artifact.
+  run('f2', {});
   const design = ends('f2').find((e) => e.stage === 'design');
-  assert.deepEqual(design.payload.submit.artifacts, [{ path: 'out/design', kind: 'tree' }], 'architect is a fake-model agent: still the fake runner');
-  assert.equal(design.payload.submit.runtime, undefined, 'no program ran for it');
+  if (design) {
+    assert.notDeepEqual(design.payload.submit?.artifacts, [{ path: 'out/design', kind: 'tree' }], 'a fake-model agent is not silently the fake runner');
+    assert.notEqual(design.payload.submit?.summary, 'design done', 'no fake stub answer');
+  }
 });

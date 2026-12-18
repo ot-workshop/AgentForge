@@ -29,6 +29,22 @@ function workspace({ runtimeBody = '', agents = null } = {}) {
 }
 
 function run(root, bin, extra = [], runId = 'rt1') {
+  // #123: build/verify must stay on the fake runner (this test names --runtime design
+  // for the design stage and expects the fake runner for the rest) — their agents say
+  // runner: fake in this workspace.
+  // (#123) the design node gets --runtime design (real path via -bin); only the
+  // build/verify agents must be the fake runner here.
+  // #123: this workspace's only agent is architect (all of design/build/verify use it):
+  // add an explicit fake runner for the non-design stages by giving build/verify a
+  // fake spec — here the simpler thing: the file-backed run gets `--runtime design`
+  // only, so for build/verify the architect spec must stay fake. We write a second
+  // spec and point the build/verify blocks at it.
+  for (const id of ['build', 'verify']) {
+    const bp = path.join(root, 'blocks', id, 'v1.yaml');
+    if (!fs.existsSync(bp)) continue;
+    fs.writeFileSync(path.join(root, 'agents', 'architect-fake.yaml'), 'name: architect-fake\nversion: 1\nmodel: { provider: fake, model: fake }\nruntime:\n  runner: fake\n');
+    fs.writeFileSync(bp, fs.readFileSync(bp, 'utf8').replace('agent: architect@1', 'agent: architect-fake@1'));
+  }
   return spawnSync(process.execPath, [FORGE, 'run', '--run', runId, '--flow', 'flows/main.yaml', '--runtime', 'design', ...extra], {
     cwd: root,
     env: { ...process.env, FORGE_ROOT: root, FORGE_RUNTIME_BIN: bin },

@@ -1270,36 +1270,37 @@ function structuredDeclaredOutputs(rootDir, doc, stage) {
   }
 }
 
+// #123 (shangxinha: 「不要考虑 fake 调用，应该保证全链路的 agent 节点真实执行」):
+// an AGENT node is a real-executor node unless the run itself is a demo run
+// (`forceFake`) or the node / block / spec explicitly names the `fake` executor.
 // #79 (员工一号's live run): a node whose AGENT names a program is a real-executor
 // node even when nobody passed `--runtime` — image-prompt's block has no `runtime`, its
 // agent spec says `runtime.runner: opencode`, and the node fell to the fake runner: its
 // `prompt: text` never existed and the next node stopped (E_UNBOUND_INPUT: draw#with).
-// Two rules, in this order:
-//   1. the agent spec's `model.provider: fake` is a template/fixture agent (every
-//      agents/*.yaml here starts that way): it stays on the fake runner whatever
-//      FORGE_FAKE says — `FORGE_FAKE` only tells the fake runner HOW to answer, never
-//      whether the real one runs;
-//   2. otherwise the agent spec's `runtime` (executor/runner, not `fake`) makes the
-//      node a real-executor node; `--agent-bin <stage>=<path>` pins it, as before (and
-//      pins it even for a fake-model agent: the person named the program).
+// What changed (#123): an agent spec's `model.provider: fake` (a template/fixture
+// value — every agents/*.yaml started that way) NO LONGER sends a node to the fake
+// runner. A real deployment must not silently fake an agent node: only an explicit
+// `runtime.runner: fake` / `runtime.executor: fake` (or a demo run) keeps the fake
+// runner. A real executor name (claude-code / opencode / codex) in node, block or
+// spec — or no executor at all (platform default) — runs the real path.
 function nodeRunsRuntime(nodeDef, doc, rootDir, stage) {
   if (!nodeDef || isPlainNode(nodeDef) || nodeDef.type) return false;
   const fromNode = nodeDef.runtime && (nodeDef.runtime.executor !== undefined || typeof nodeDef.runtime.runner === 'string');
-  if (fromNode) return true;
+  if (fromNode) return (nodeDef.runtime.executor ?? nodeDef.runtime.runner) !== 'fake';
   const m = /^block:([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(nodeDef.uses ?? ''));
-  if (!m) return false;
+  if (!m) return true; // an agent node with no block ref: platform default executor, still real
   try {
     const block = parseYaml(fs.readFileSync(path.join(rootDir, 'blocks', m[1], `v${m[2]}.yaml`), 'utf8'));
-    if (block?.runtime && (block.runtime.executor !== undefined || typeof block.runtime.runner === 'string')) return true;
+    if (block?.runtime && (block.runtime.executor !== undefined || typeof block.runtime.runner === 'string')) return (block.runtime.executor ?? block.runtime.runner) !== 'fake';
     const am = /^([a-z][a-z0-9-]*)@([0-9]+)$/.exec(String(block?.agent ?? ''));
-    if (!am) return false;
+    if (!am) return true;
     const spec = parseYaml(fs.readFileSync(path.join(rootDir, 'agents', `${am[1]}.yaml`), 'utf8'));
-    if (spec?.model && spec.model.provider === 'fake') return false;
     const rt = spec?.runtime;
     const ex = rt && (rt.executor ?? rt.runner);
-    return typeof ex === 'string' && ex !== 'fake';
+    if (typeof ex === 'string') return ex !== 'fake'; // explicit: only 'fake' is not real
+    return true; // no executor named anywhere: platform default — a real executor
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -1327,7 +1328,13 @@ async function runAgentTurn({ rootDir, flowPath, flowRecord, fake, doc, runtime,
       // says. #79's "an agent that names a program runs it" stays for a real run and
       // for the CLI (`forceFake` is only passed by the canvas demo path).
       const pinnedHere = Boolean(agentBin) && !forceFake;
-      const runsRuntime = !forceFake && (pinnedHere || (runtime?.stage === stage) || (runtime?.stage !== stage && nodeRunsRuntime(nodeDef, doc, rootDir, stage)));
+      // #123b: a node that carries no block/uses (the old bare-stage shape, e.g.
+      // `flows/main.yaml` without --flow or a fixture with no blocks) has no agent
+      // spec to judge; it stays on the fake runner unless a pin/runtime names a
+      // program. Only a REAL agent node (uses: block:…, or a runtime on the node)
+      // is forced onto the real path by #123.
+      const agentNode = Boolean(nodeDef && !isPlainNode(nodeDef) && !nodeDef.type && (nodeDef.uses || nodeDef.runtime));
+      const runsRuntime = !forceFake && (pinnedHere || (runtime?.stage === stage) || (runtime?.stage !== stage && agentNode && nodeRunsRuntime(nodeDef, doc, rootDir, stage)));
       if (runsRuntime && runtimeCalls + 1 <= quota) {
         runtimeCalls += 1;
         const rt = runtime?.stage === stage

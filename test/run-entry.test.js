@@ -13,9 +13,18 @@ const REAL_RUNNER = fs.readFileSync(path.join(ROOT, 'fixtures/fake-runner.js'));
 // temp dir, so an absolute path would carry that temp prefix.
 function externalRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-entry-'));
-  for (const d of ['flows', 'blocks', 'checks']) fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
+  for (const d of ['flows', 'blocks', 'checks', 'agents', 'roles']) fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
   fs.mkdirSync(path.join(root, 'fixtures'), { recursive: true });
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), REAL_RUNNER);
+  // #123: fake-runner tests: the agents say runner: fake (provider: fake alone no longer fakes)
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+
   return root;
 }
 
