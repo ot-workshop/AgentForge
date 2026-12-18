@@ -46,7 +46,15 @@ function workspace(flowBody = PARAM_FLOW) {
   for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
-  fs.writeFileSync(path.join(root, 'flows', 'p.yaml'), flowBody);
+  fs.writeFileSync(path.join(root, 'flows', 'p.yaml'), flowBody);  // #123: these tests run the fake runner (FORGE_FAKE): agents must say runner: fake
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+
   const forge = (args) => spawnSync(process.execPath, [FORGE, ...args], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_FAKE: 'ok' }, encoding: 'utf8', timeout: 120000 });
   return { root, forge };
 }

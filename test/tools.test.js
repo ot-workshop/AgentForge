@@ -83,6 +83,15 @@ function project() {
   for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(new URL('..', import.meta.url).pathname, d), path.join(root, d), { recursive: true });
   }
+  // #123: fake-runner tests: the agents say runner: fake (provider: fake alone no longer fakes)
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+
   return root;
 }
 

@@ -17,7 +17,14 @@ function project_() {
   for (const d of ['bin', 'src', 'flows', 'blocks', 'agents', 'checks', 'package.json', 'fixtures', 'roles']) {
     fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true });
   }
-  return root;
+    for (const f of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', f + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+return root;
 }
 
 function forge(root, args, fake = '1') {

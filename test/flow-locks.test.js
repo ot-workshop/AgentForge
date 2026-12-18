@@ -22,7 +22,14 @@ function viaRoot(body) {
   const root = tmp();
   fs.mkdirSync(path.join(root, 'flows'), { recursive: true });
   fs.writeFileSync(path.join(root, 'flows', 'p.yaml'), body);
-  return root;
+    for (const f of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', f + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+return root;
 }
 const post = (port, body) => new Promise((resolve, reject) => {
   const data = JSON.stringify(body);

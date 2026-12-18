@@ -19,6 +19,15 @@ function workspace(runnerBody) {
     fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
   }
   fs.writeFileSync(path.join(root, 'fixtures', 'fake-runner.js'), runnerBody);
+  // #123: fake-runner tests: the agents say runner: fake (provider: fake alone no longer fakes)
+  for (const fn of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', fn + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+
   return root;
 }
 const forge = (root, args) => spawnSync(process.execPath, [FORGE, ...args], { cwd: root, env: { ...process.env, FORGE_FAKE: '1', FORGE_ROOT: root }, encoding: 'utf8' });

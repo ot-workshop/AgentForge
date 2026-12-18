@@ -43,7 +43,14 @@ nodes:
 ${extraNodes}edges:
   - { from: start, to: design }
 ${extraEdges}`);
-  return root;
+    for (const f of ['architect', 'coder', 'reviewer']) {
+    const ap = path.join(root, 'agents', f + '.yaml');
+    if (!fs.existsSync(ap)) continue;
+    let a = fs.readFileSync(ap, 'utf8');
+    a = /runtime:\s*\n\s+runner:/.test(a) ? a.replace(/runtime:\s*\n\s+runner: \S+/, 'runtime:\n  runner: fake') : a + '\nruntime:\n  runner: fake\n';
+    fs.writeFileSync(ap, a);
+  }
+return root;
 }
 
 // A runtime that writes plan.md, prints opencode's JSON text, and reports (in its
