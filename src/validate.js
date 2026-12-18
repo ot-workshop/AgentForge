@@ -831,6 +831,10 @@ export function validateFlow(flow, opts = {}) {
       if (typeof n.pipeline === 'string' && !fs.existsSync(path.join(projectRoot, n.pipeline))) {
         errors.push(code('E_SUBPIPELINE_NOT_FOUND', { locatable: false, path: `${file}#${n.id}.pipeline`, ids: [n.id], fix: { action: 'the child flow must exist inside this project', pipeline: n.pipeline } }));
       }
+      // #124: every flow in a parallel list must exist too
+      if (Array.isArray(n.parallel)) for (const pf of n.parallel) {
+        if (typeof pf === 'string' && !fs.existsSync(path.join(projectRoot, pf))) errors.push(code('E_SUBPIPELINE_NOT_FOUND', { locatable: false, path: `${file}#${n.id}.parallel`, ids: [n.id], fix: { action: 'the child flow must exist inside this project', pipeline: pf } }));
+      }
       continue;
     }
     if (n?.type === 'call') {

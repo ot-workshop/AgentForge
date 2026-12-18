@@ -784,15 +784,44 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         continue;
       }
       if (isPipeline) {
-        const sub = await runSubPipeline({
-          node: nodeDef, parentRun: id, stage, iteration, rootDir, runDir,
-          childParams: pipelineChildParams(nodeDef, { produced: ctxValues, stage, callValues, flowParams: runParams }),
-          validateParent: true,
-        });
+        // #124 (shangxinha: 「怎么不是多个不同模块的子流水线并行？」): a pipeline
+        // node whose instances live in ONE stage may declare `parallel: [flow1, flow2, ...]`
+        // — it runs several CHILD FLOWS at the same time (each a separate run), waits
+        // for all, and this node ends ok only when every child ended ok. The children
+        // are the per-domain flows (web-frontend / game-logic / art) picked by the
+        // assessment; their stage.end names each child run so the records page shows
+        // them side by side. A single `pipeline:` node behaves exactly as before.
+        const parallel = Array.isArray(nodeDef.parallel) ? nodeDef.parallel : null;
+        let sub;
+        if (parallel && parallel.length) {
+          const kids = parallel.map((p) => String(p));
+          // #124: the children run CONCURRENTLY (Promise.all). Each child gets a
+          // distinct run id (the 2nd..nth through the child-id collision suffix, as
+          // the single-pipeline path does) — the stage name is shared, as for a normal
+          // sub-pipeline node.
+          const results = await Promise.all(kids.map((flow) => {
+            const childNode = { ...nodeDef, pipeline: flow };
+            const cp = pipelineChildParams(childNode, { produced: ctxValues, stage, callValues, flowParams: runParams });
+            return runSubPipeline({ node: childNode, parentRun: id, stage, iteration, rootDir, runDir, childParams: cp });
+          }));
+          const okN = results.filter((r) => r && r.status === 'ok').length;
+          const failed = results.length - okN;
+          sub = {
+            status: failed ? 'failed' : 'ok',
+            error: failed ? structuredError({ code: 'E_SUBPIPELINE_FAILED', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'one or more parallel child flows failed', flows: kids, failed: results.filter((r) => r && r.status !== 'ok').length } }) : null,
+            submit: { v: 1, status: failed ? 'failed' : 'ok', artifacts: [], summary: `parallel ${stage}: ${okN}/${results.length} ok (${kids.join(', ')})`, evidence: [{ check: 'parallel', cmd: kids.join(' '), exit: failed ? 1 : 0 }], outputs: { sub_pipeline: { items: results.map((r) => r?.submit?.outputs?.sub_pipeline ?? null), ok: okN, failed } } },
+          };
+        } else {
+          sub = await runSubPipeline({
+            node: nodeDef, parentRun: id, stage, iteration, rootDir, runDir,
+            childParams: pipelineChildParams(nodeDef, { produced: ctxValues, stage, callValues, flowParams: runParams }),
+            validateParent: true,
+          });
+        }
         writeWarnIfHalf(writer, runDir, id, stage);
         writer.append({
           run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end',
-          payload: { status: sub.status, submit: sub.submit, tools: [], ...(sub.error ? { error: sub.error } : {}) },
+          payload: { status: sub.status, submit: sub.submit, tools: [], ...(parallel ? { parallel } : {}), ...(sub.error ? { error: sub.error } : {}) },
         });
         if (sub.submit?.outputs) ctxValues.set(`${stage}@${iteration}`, new Map([['sub_pipeline', sub.submit.outputs.sub_pipeline]]));
         const takenSub = pickEdge(graph.out.get(stage) ?? [], sub.status, sub.submit.status);
@@ -1566,9 +1595,20 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
   // already ended under that id would refuse the start, so it gets the next free
   // number of the same shape. A run still live under it is not ours to touch.
   let childId = `${parentRun}-${stage}-${iteration}`;
-  for (let n = 2; fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'manifest.json')); n++) {
-    const finished = fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')) && readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events.some((e) => e.type === 'run.end');
-    if (!finished) {
+  // #124: a child run dir may exist before its manifest (a parallel sibling's start is
+  // still in flight) — any existing run dir counts as taken.
+  for (let n = 2; fs.existsSync(path.join(rootDir, '.forge', 'runs', childId)); n++) {
+    // #124: several parallel children of ONE stage start at the same time — a run id
+    // that already exists under this stage (even still live = a sibling child of
+    // this same parent node) simply takes the next number; only a foreign live run
+    // (a different parent's) refuses.
+    const evs = fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')) ? readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events : [];
+    // #124: a sibling child of the SAME parent node (started at the same time by
+    // `parallel:`) takes the next number; only a foreign live run refuses. The
+    // sibling's lock is not read here — its run.start says who it is.
+    const finished = evs.some((e) => e.type === 'run.end');
+    const sameParent = evs.some((e) => e.type === 'run.start' && e.payload?.parent?.run_id === parentRun);
+    if (!finished && !sameParent) {
       return done(structuredError({ code: 'E_SUBPIPELINE_NOT_FOUND', severity: 'block', locatable: false, path: `runs/${childId}`, ids: [childId], fix: { action: 'a run under that id is still live; the child is not started', run_id: childId } }));
     }
     childId = `${parentRun}-${stage}-${iteration}-${n}`;
@@ -1580,7 +1620,8 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
   const wantParams = resolveParams(flowConfigOf(childDoc).params, childParams);
   if (wantParams.error) return done(structuredError({ code: 'E_INVALID_ARGS', severity: 'block', locatable: false, path: `${where}.with`, ids: [stage], fix: { action: 'the child flow judges its own params', pipeline: rec, detail: wantParams.error.fix ?? null } }));
   const wait = node.wait ?? 'blocking';
-  const args = [path.join(rootDir, 'bin', 'forge.js'), 'run', '--run', childId, '--flow', rec, '--parent', `${parentRun}:${stage}:${iteration}`, ...Object.entries(wantParams.params).flatMap(([k, v]) => ['--param', `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`])];
+  const makeArgs = (id) => [path.join(rootDir, 'bin', 'forge.js'), 'run', '--run', id, '--flow', rec, '--parent', `${parentRun}:${stage}:${iteration}`, ...Object.entries(wantParams.params).flatMap(([k, v]) => ['--param', `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`])];
+  let args = makeArgs(childId);
   const env = { ...process.env, FORGE_ROOT: rootDir };
   const exitOf = (code) => (code == null ? 1 : code);
   if (wait === 'async') {
@@ -1632,7 +1673,37 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
     child.on('close', (childCode) => { exited = killed ? null : childCode; });
     child.on('error', (e) => { err += String(e?.message ?? e); exited = null; });
   });
-  const childEvents = fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')) ? readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events : [];
+  let childEvents = fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')) ? readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events : [];
+  // #124: parallel siblings race for the same child id (both saw it free at once): the
+  // loser's child refused to start because the run dir/lock was taken. Advance to the
+  // next free id and start the child again (only for this race, at most a few times).
+  for (let retry = 0; retry < 5; retry++) {
+    const endedHere = childEvents.some((e) => e.type === 'run.end');
+    if (endedHere) break;
+    const refused = exitOf(ok.code) !== 0 && /already exists|is locked|E_INVALID_ARGS|E_RUN_EXISTS|E_RUN_IN_PROGRESS/.test(String(err || ''));
+    if (!refused) break;
+    let id = childId;
+    let n = 2;
+    while (fs.existsSync(path.join(rootDir, '.forge', 'runs', id))) { id = `${parentRun}-${stage}-${iteration}-${n}`; n += 1; }
+    childId = id;
+    args = makeArgs(childId);
+    const second = spawnRuntime(process.execPath, args, { cwd: rootDir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    out = ''; err = '';
+    second.stdout.on('data', (c) => (out += c));
+    second.stderr.on('data', (c) => (err += c));
+    const secondExit = await new Promise((resolve) => {
+      const t2 = setTimeout(() => { try { process.kill(-second.pid, 'SIGKILL'); } catch { /* gone */ } }, PIPELINE_TIMEOUT_4294967);
+      const w2 = setInterval(() => {
+        const f = path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl');
+        if (!fs.existsSync(f)) return;
+        if (readEvents(f).events.some((e) => e.type === 'run.end')) { clearTimeout(t2); clearInterval(w2); resolve(0); }
+      }, 50);
+      second.on('close', (c) => { clearTimeout(t2); clearInterval(w2); resolve(c); });
+    });
+    childEvents = fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')) ? readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events : [];
+    ok.code = secondExit;
+    if (childEvents.some((e) => e.type === 'run.end')) break;
+  }
   const end = [...childEvents].reverse().find((e) => e.type === 'run.end');
   const status = end?.payload?.status ?? (exitOf(ok.code) === 0 ? 'ok' : 'failed');
   // A failed child run names its own failing node: `run.end.payload` may carry a
