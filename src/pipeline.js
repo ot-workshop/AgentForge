@@ -15,7 +15,15 @@ export const PIPELINE_WAITS = ['blocking', 'async'];
 export function checkPipelineNode(node) {
   const problems = [];
   if (node?.uses !== undefined) problems.push({ action: 'a pipeline node has no `uses:`; it names `pipeline:` instead', field: 'uses' });
-  if (typeof node?.pipeline !== 'string' || !node.pipeline.trim()) problems.push({ action: 'a pipeline node names `pipeline: flows/<name>.yaml`', field: 'pipeline' });
+  // #124: a pipeline node may name ONE flow (`pipeline:`) or SEVERAL to run at
+  // the same time (`parallel: [flows/a.yaml, flows/b.yaml]`).
+  const par = node?.parallel;
+  if (par !== undefined && (!Array.isArray(par) || !par.length || par.some((p) => typeof p !== 'string' || !p.trim()))) {
+    problems.push({ action: 'parallel is a non-empty list of flows (flows/<name>.yaml)', field: 'parallel' });
+  }
+  if (!Array.isArray(par) || !par.length) {
+    if (typeof node?.pipeline !== 'string' || !node.pipeline.trim()) problems.push({ action: 'a pipeline node names `pipeline: flows/<name>.yaml` (or parallel: [...])', field: 'pipeline' });
+  }
   if (node?.run !== undefined) problems.push({ action: 'a pipeline node runs no command; use type script', field: 'run' });
   if (node?.test !== undefined) problems.push({ action: 'a pipeline node has no `test:`; use type judge', field: 'test' });
   if (node?.connector !== undefined) problems.push({ action: 'a pipeline node has no `connector:`; use type call', field: 'connector' });
