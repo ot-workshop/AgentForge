@@ -127,3 +127,26 @@ test('task DAG validate: tasks node 没有 pipeline/parallel 也合法；与 pip
   assert.deepEqual(validateFlow(doc({ tasks: '{{params.tasks}}' }), { file: 'flows/p.yaml', projectDir: root, p0: false }), []);
   assert.ok(validateFlow(doc({ tasks: '{{params.tasks}}', pipeline: 'flows/art.yaml' }), { file: 'flows/p.yaml', projectDir: root, p0: false }).length > 0);
 });
+
+// 重跑（rerun --from）时，前序节点的 outputs 要从 resumed_from.prior 还原：tasks: 节点引用
+// `{{planner.tasks}}` 的 rerun 原来会在 runLinear 里抛 "internal error: undefined"。
+test('task DAG rerun: --from the tasks node re-resolves {{planner.tasks}} from the prior run outputs', () => {
+  const root = workspace();
+  fs.writeFileSync(path.join(root, 'tools', 'plan.mjs'), [
+    "import fs from 'node:fs';",
+    "fs.writeFileSync('tasks.json', JSON.stringify([{ id: 'art', domain: 'art', task: 'art' }]));",
+  ].join('\n') + '\n');
+  fs.writeFileSync(path.join(root, 'flows', 'plan2.yaml'), `id: plan2\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n  - id: planner\n    type: script\n    run: node $PROJECT/tools/plan.mjs\n    outputs:\n      tasks: { type: json }\n  - id: do-domains\n    type: pipeline\n    tasks: "{{planner.tasks}}"\n  - id: after\n    type: script\n    run: node $PROJECT/tools/after.mjs\n    outputs:\n      y: { type: json }\nedges:\n  - { from: start, to: planner }\n  - { from: planner, to: do-domains }\n  - { from: do-domains, to: after }\n`);
+  const runIt = (args) => spawnSync(process.execPath, [FORGE, ...args], { cwd: root, env: { ...process.env, FORGE_ROOT: root, FORGE_FAKE: '1' }, encoding: 'utf8', timeout: 60000 });
+  const r1 = runIt(['run', '--run', 'rr1', '--flow', 'flows/plan2.yaml']);
+  assert.equal(r1.status, 0, r1.stdout + r1.stderr);
+  // rerun from do-domains: planner is a prior step whose `tasks` output the tasks node reads
+  const r2 = runIt(['rerun', '--run', 'rr1', '--from', 'do-domains', '--new-run', 'rr2']);
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  const ev2 = readEvents(path.join(root, '.forge', 'runs', 'rr2', 'events.jsonl')).events;
+  assert.equal(ev2.find((e) => e.type === 'run.end').payload.status, 'ok');
+  const end = ev2.find((e) => e.type === 'stage.end' && e.stage === 'do-domains');
+  assert.equal(end.payload.status, 'ok', JSON.stringify(end.payload));
+  assert.deepEqual(end.payload.submit.outputs.sub_pipeline.tasks.map((t) => t.id), ['art']);
+  assert.ok(ev2.some((e) => e.type === 'stage.end' && e.stage === 'after' && e.payload.status === 'ok'));
+});
