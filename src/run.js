@@ -550,6 +550,8 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
     if (resume) {
       for (const p of resume.resumedFrom.prior ?? []) {
         if (p.artifacts) ctxChain.set(p.stage, p.artifacts.map((a) => (typeof a === 'string' ? a : a?.path)).filter((x) => typeof x === 'string'));
+        // a prior plain node's outputs are what `{{node.output}}` reads on a rerun
+        if (p.outputs && typeof p.outputs === 'object') ctxValues.set(`${p.stage}@${p.iteration ?? 1}`, new Map(Object.entries(p.outputs)));
       }
     }
     let cursor = resume ? resume.from.stage : graph.entry;
@@ -2406,6 +2408,12 @@ export function resumePoint(original, fromStage = null) {
       seq: ev.seq,
       artifacts: submit?.artifacts ?? [],
       summary: submit?.summary ?? null,
+      // outputs: a later step's `{{<prior stage>.<output>}}` (a `tasks:` list, a
+      // script node's json) must resolve on a rerun the same way it did in the
+      // original run — without them `bindAgentWith`/`resolveValueTemplate` threw
+      // "internal error: undefined" (a rerun from `do-domains` crashed before
+      // anything was written).
+      ...(submit?.outputs && typeof submit.outputs === 'object' ? { outputs: submit.outputs } : {}),
       checkResultId: null,
     });
   }
