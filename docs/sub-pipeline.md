@@ -60,3 +60,48 @@
 
 `test/fixtures/pipeline/` 下的 9 个小 flow 是测试用的（parent / child / fail / async / abort /
 version / bad-wait / missing）。跑法：`node --test test/pipeline.test.js`（全部假执行器，无网络）。
+
+## 任务 DAG 调度：`tasks:`（#流水线, 2026-12-20 shangxinha「有联系的流水线之间如何规划任务串行调度约束，无关联任务保持并行」）
+
+一个 `type: pipeline` 节点可以不起一条子流水线，而按一份**任务清单**起多条：
+
+```yaml
+  - id: do-domains
+    type: pipeline
+    tasks: "{{planner.tasks}}"    # 必填：解析成 JSON 数组（planner 节点的 json 输出或 --param）
+    tasks_max: 4                  # 可选，默认 4，1..16：同时最多几个任务
+```
+
+清单里每个任务是一个对象，一个任务 = 一个子 run（`<父 run>-<stage>-<任务 id>`）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 可选（小写字母开头，a-z 0-9 `-`，≤32）；缺省用 `<domain>` 或 `task-<n>` |
+| `domain` | 子流水线域：`flows/<domain>.yaml`；没有该文件时匹配 `flows/<domain>-*.yaml`（如 `frontend` → `flows/web-frontend.yaml`） |
+| `flow` | 直接写子 flow 路径（优先于 `domain`） |
+| `task` / `request` / `params` | 交给子 flow 的参数：`params` 整体给出，否则 `{task, request}`（字符串里可写 `{{params.x}}`） |
+| `depends_on` | 依赖的任务 id（或 0 起下标）列表：这些任务都 ok 后本任务才起 |
+| `writes` | 本任务要改的文件列表：**后写的任务自动依赖先写的任务**（同一文件两个写任务永远串行） |
+
+调度规则（`src/task-dag.js` + `run.js` 的 `runTaskDag`）：
+
+- 只有依赖全部 ok 的任务才能起；同时最多 `tasks_max` 个 → 无关联的任务同时跑，有依赖的按序跑。
+- 依赖环、未知依赖 id、非数组 → 节点 `failed`，错误 `E_TASKS_INPUT`，不建任何子 run。
+- 任一任务失败 → 它的下游标 `blocked`（不建子 run、不再等），无关分支照常跑完；
+  节点 `failed`，错误 `E_TASKS_FAILED`（`fix.tasks` 列出失败/被阻塞的任务 id）。
+- 节点 `stage.end`：`payload.tasks: true`，`submit.outputs.sub_pipeline = { tasks: [...], ok, failed, blocked, max }`，
+  `tasks` 按清单顺序，每项 `{id, domain, flow, status, run_id?, code?, deps, ...}`。
+- 每个任务是一个普通子 run（`run.start.payload.parent = {run_id, stage, iteration}`），
+  有自己的事件链和 manifest，可以单独打开 / 校验 / 重跑。
+
+### 校验
+
+- `tasks` 必须是 `"{{…}}"` 模板；与 `pipeline:` / `parallel:` 互斥；`tasks_max` 是 1..16 的整数。
+- flow 的 `validate` 不检查 `tasks` 指向的子 flow 是否存在（它是运行时数据），
+  单个任务的 `flow` 不存在时该任务失败（`E_SUBPIPELINE_NOT_FOUND`），其它任务照常。
+
+### run 锁的 stale 清理
+
+`.events.lock` 的 `owner.json` 里 pid 已不在本机进程表里（编排进程死了、被 kill、并行子 run 的父崩了），
+这个锁算 stale：下一个取得锁的人清掉它并接管（`owner.json` 记 `staleCleared: true`）。owner 还活着时照旧
+`E_EVENTS_LOCKED` 拒绝。没有 pid 的旧锁保守当作活着。

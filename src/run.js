@@ -34,6 +34,7 @@ import { connectionOf, runCallNode } from './connectors.js';
 import { collectArchive } from './archive.js';
 import { providerLaunch, readProvider, providerNodeIds, PROVIDER_EXECUTORS } from './runtime/providers.mjs';
 import { fanoutOf, itemsOf, instanceStage, instanceWith, parseParamArray, resumePlan, aggregate, pool, checkFanoutNode } from './fanout.js';
+import { checkTasksNode, tasksMaxOf, planTasks, flowOfTask, taskParams } from './task-dag.js';
 
 const DEFAULT_STAGES = ['design', 'build', 'verify'];
 const DEFAULT_STAGE_TIMEOUT_S = 120;
@@ -285,6 +286,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
       }
       for (const n of doc?.nodes ?? []) {
         for (const p of checkFanoutNode(n)) out.push(structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `nodes.${n.id}.${p.field}`, ids: [n.id], fix: p }));
+        for (const p of checkTasksNode(n)) out.push(structuredError({ code: 'E_SCHEMA_INVALID', severity: 'block', locatable: false, path: `nodes.${n.id}.${p.field}`, ids: [n.id], fix: p }));
       }
       return out;
     })();
@@ -720,7 +722,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         type: 'stage.start',
         // #36: a sub-pipeline node names the child flow and its sha256 at the moment
         // of the call (the same bytes the child run's manifest will record).
-        payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), ...(isFinallyNode(nodeDef) ? { finally: true } : {}), ...(isPipeline ? { pipeline: { path: pipelineRecordPath(nodeDef.pipeline, rootDir), sha256: pipelineSha(nodeDef.pipeline, rootDir), version: nodeDef.version ?? null, wait: nodeDef.wait ?? 'blocking' } } : {}) },
+        payload: { inputs: [], contextSha256: contextSha, timeout_s: effectiveTimeoutS(nodeDef, stageTimeoutS), ...(isFinallyNode(nodeDef) ? { finally: true } : {}), ...(isPipeline ? (typeof nodeDef.tasks === 'string' ? { pipeline: { tasks: true, wait: 'blocking' } } : { pipeline: { path: pipelineRecordPath(nodeDef.pipeline, rootDir), sha256: pipelineSha(nodeDef.pipeline, rootDir), version: nodeDef.version ?? null, wait: nodeDef.wait ?? 'blocking' } }) : {}) },
       });
       // #96 B: a fan-out node — resolve `over` once, then run the node's instances
       // concurrently (see runFanout). The node's own stage.start was written above;
@@ -792,8 +794,25 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         // assessment; their stage.end names each child run so the records page shows
         // them side by side. A single `pipeline:` node behaves exactly as before.
         const parallel = Array.isArray(nodeDef.parallel) ? nodeDef.parallel : null;
+        const isTaskDag = typeof nodeDef.tasks === 'string';
         let sub;
-        if (parallel && parallel.length) {
+        if (isTaskDag) {
+          // #流水线 (shangxinha 2026-12-20): a `tasks:` pipeline node runs a task
+          // DAG — every task is one child run, a task starts only when the tasks it
+          // depends on ended ok, independent tasks run at the same time (at most
+          // tasks_max). The node's stage.end carries {tasks, ok, failed, blocked}.
+          const rawTasks = (() => {
+            const m = /^\{\{\s*params\.([A-Za-z0-9_-]+)\s*\}\}$/.exec(nodeDef.tasks.trim());
+            if (m && Object.hasOwn(runParams, m[1])) return parseParamArray(runParams[m[1]]);
+            return resolveValueTemplate(nodeDef.tasks.trim(), { produced: ctxValues, stage, callValues });
+          })();
+          const plan = planTasks(rawTasks, stage);
+          if (plan.error) {
+            sub = { status: 'failed', error: plan.error, submit: { v: 1, status: 'failed', artifacts: [], summary: `tasks ${stage}: ${plan.error.code}`, evidence: [{ check: 'tasks', cmd: 'tasks', exit: 1 }] } };
+          } else {
+            sub = await runTaskDag({ stage, nodeDef, plan, parentRun: id, iteration, rootDir, runDir, runParams, writeWarnIfHalf, writer, id });
+          }
+        } else if (parallel && parallel.length) {
           const kids = parallel.map((p) => String(p));
           // #124: the children run CONCURRENTLY (Promise.all). Each child gets a
           // distinct run id (the 2nd..nth through the child-id collision suffix, as
@@ -821,7 +840,7 @@ export async function runLinear({ rootDir, flowPath: flowInput, fake, runId, all
         writeWarnIfHalf(writer, runDir, id, stage);
         writer.append({
           run_id: id, stage, iteration, actor: { kind: 'orchestrator', name: 'forge' }, type: 'stage.end',
-          payload: { status: sub.status, submit: sub.submit, tools: [], ...(parallel ? { parallel } : {}), ...(sub.error ? { error: sub.error } : {}) },
+          payload: { status: sub.status, submit: sub.submit, tools: [], ...(parallel ? { parallel } : {}), ...(isTaskDag ? { tasks: true } : {}), ...(sub.error ? { error: sub.error } : {}) },
         });
         if (sub.submit?.outputs) ctxValues.set(`${stage}@${iteration}`, new Map([['sub_pipeline', sub.submit.outputs.sub_pipeline]]));
         const takenSub = pickEdge(graph.out.get(stage) ?? [], sub.status, sub.submit.status);
@@ -1573,13 +1592,99 @@ function pipelineChildParams(node, { produced, stage, flowParams }) {
   return out;
 }
 
+// Task-DAG pipeline node (#流水线, shangxinha 2026-12-20: 「有联系的流水线之间如何规划
+// 任务串行调度约束，无关联任务保持并行」). Each task of a validated plan (task-dag.js)
+// is one child run, named `<parent>-<stage>-<taskId>`. A task is started when every
+// task in its `deps` ended ok; at most `tasks_max` tasks run at once, so independent
+// tasks overlap and ordered ones follow each other. A failed task blocks only its
+// dependents (they are reported `blocked`, no child run is started for them).
+async function runTaskDag({ stage, nodeDef, plan, parentRun, iteration, rootDir, runDir, runParams, writeWarnIfHalf, writer, id }) {
+  const max = tasksMaxOf(nodeDef);
+  const taskIds = plan.order;
+  const started = Date.now();
+  const results = {}; // id -> {id, domain, flow, status, run_id?, code?, error?, deps}
+  const depsLeft = new Map(taskIds.map((t) => [t, new Set(plan.deps[t])]));
+  const blocked = new Set();
+  const startedSet = new Set(); // a task starts once
+  const markBlocked = (t, by) => {
+    for (const d of taskIds) {
+      if (depsLeft.get(d)?.has(t)) {
+        depsLeft.get(d).delete(t);
+        if (!blocked.has(d)) { blocked.add(d); results[d] = { id: d, domain: plan.tasks[d].domain ?? null, flow: null, status: 'blocked', blocked_by: by, deps: plan.deps[d] }; markBlocked(d, by); }
+      }
+    }
+  };
+  let running = 0;
+  let wake = null;
+  const kick = () => { if (wake) { const w = wake; wake = null; w(); } };
+  const startOne = async (tid) => {
+    // one worker per task id: the pump runs it once (a duplicate start would race
+    // two children for the same run id)
+    const task = plan.tasks[tid];
+    const flow = flowOfTask(task, rootDir, fs, path) ?? '';
+    const childNode = { pipeline: flow, ...(task.version ? { version: task.version } : {}) };
+    // child params: the task's own params (a domain task gets `task` / `request`);
+    // a string value may carry the parent's {{params.x}} and {{node.output}} refs.
+    const rawParams = taskParams(task);
+    const childParams = {};
+    for (const [k, v] of Object.entries(rawParams)) {
+      childParams[k] = typeof v === 'string' ? expandParams(v, runParams) : v;
+    }
+    writeWarnIfHalf(writer, runDir, id, `${stage}-${tid}`);
+    let res = null;
+    try {
+      res = await runSubPipeline({ node: childNode, parentRun, stage, iteration, rootDir, runDir, childParams, childId: `${parentRun}-${stage}-${iteration}-${tid}`, task: tid });
+    } catch (e) {
+      res = { status: 'failed', submit: null, error: { code: 'E_SUBPIPELINE_FAILED', message: String(e?.message ?? e) } };
+    }
+    const sp = res?.submit?.outputs?.sub_pipeline ?? null;
+    const status = sp?.status ?? res.status;
+    results[tid] = { id: tid, domain: task.domain ?? null, flow, status, ...(sp?.run_id ? { run_id: sp.run_id } : {}), ...(sp?.code ? { code: sp.code } : {}), deps: plan.deps[tid] };
+    if (status !== 'ok') markBlocked(tid, tid);
+    else for (const d of taskIds) depsLeft.get(d)?.delete(tid);
+  };
+  await new Promise((resolve) => {
+    const pump = () => {
+      if (readAbort(runDir)) { kick(); return; }
+      for (const tid of taskIds) {
+        if (running >= max) break;
+        if (startedSet.has(tid) || results[tid] || blocked.has(tid)) continue;
+        if (depsLeft.get(tid).size) continue;
+        startedSet.add(tid);
+        running += 1;
+        const done = () => { running -= 1; pump(); };
+        // startOne never rejects (a child failure is a status, not a throw); the task
+        // is recorded when its child ends and the pump runs again.
+Promise.resolve(startOne(tid)).then(done, (e) => { results[tid] = { id: tid, domain: plan.tasks[tid].domain ?? null, flow: null, status: 'failed', error: String(e?.message ?? e), deps: plan.deps[tid] }; markBlocked(tid, tid); done(); });
+
+      }
+      if (Object.keys(results).length === taskIds.length && running === 0) { resolve(); return; }
+      if (running === 0) { resolve(); return; } // nothing can start: abort or deadlock guard
+      wake = pump;
+    };
+    pump();
+  });
+  const list = taskIds.map((tid) => results[tid] ?? { id: tid, domain: plan.tasks[tid].domain ?? null, flow: null, status: 'pending', deps: plan.deps[tid] });
+  const okN = list.filter((r) => r.status === 'ok').length;
+  const failedN = list.filter((r) => r.status !== 'ok' && r.status !== 'blocked').length;
+  const blockedN = list.filter((r) => r.status === 'blocked').length;
+  const failed = failedN + blockedN;
+  const summary = `tasks ${stage}: ${okN}/${list.length} ok` + (failedN ? `, ${failedN} failed` : '') + (blockedN ? `, ${blockedN} blocked` : '');
+  const firstFail = list.find((r) => r.status !== 'ok' && r.status !== 'blocked');
+  return {
+    status: failed ? 'failed' : 'ok',
+    error: failed ? structuredError({ code: 'E_TASKS_FAILED', severity: 'block', locatable: false, path: `runs/${id}/events.jsonl#${stage}`, ids: [`stage:${stage}`], fix: { action: 'one or more tasks failed; their dependents are blocked', tasks: list.filter((r) => r.status !== 'ok').map((r) => ({ id: r.id, status: r.status, code: r.code ?? null })), failed: firstFail?.id ?? null } }) : null,
+    submit: { v: 1, status: failed ? 'failed' : 'ok', artifacts: [], summary, evidence: [{ check: 'tasks', cmd: taskIds.join(' '), exit: failed ? 1 : 0, ms: Date.now() - started }], outputs: { sub_pipeline: { tasks: list, ok: okN, failed: failedN, blocked: blockedN, max } } },
+  };
+}
+
 // Run one child run to completion (blocking) or start it and detach (async).
 // Returns { status, submit, error? } in the same shape every other node ends with.
-async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runDir, childParams }) {
+async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runDir, childParams, childId: givenChildId = null, task = null }) {
   const sub = { status: 'failed', submit: null, ctrl: null, child: null };
   const pipeline = node?.pipeline;
   const where = `nodes.${stage}`;
-  const done = (error) => ({ status: 'failed', error, submit: { v: 1, status: 'failed', artifacts: [], summary: `sub-pipeline ${stage}: ${error.code}`, evidence: [{ check: 'pipeline', cmd: String(pipeline ?? ''), exit: 1 }] } });
+  const done = (error) => ({ status: 'failed', error, submit: { v: 1, status: 'failed', artifacts: [], summary: `sub-pipeline ${task ? `${stage} task ${task}` : stage}: ${error.code}`, evidence: [{ check: 'pipeline', cmd: String(pipeline ?? ''), exit: 1 }] } });
   if (typeof pipeline !== 'string' || !pipeline.trim()) return done(structuredError({ code: 'E_SUBPIPELINE_NOT_FOUND', severity: 'block', locatable: false, path: `${where}.pipeline`, ids: [stage], fix: { action: 'name the child flow: `pipeline: flows/<name>.yaml`' } }));
   const childAbs = path.resolve(rootDir, pipeline);
   const rec = recordFlowPath(childAbs, rootDir);
@@ -1594,7 +1699,7 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
   // The child names a run after the parent's (`<parent>-<stage>-<turn>`); a run
   // already ended under that id would refuse the start, so it gets the next free
   // number of the same shape. A run still live under it is not ours to touch.
-  let childId = `${parentRun}-${stage}-${iteration}`;
+  let childId = givenChildId ?? `${parentRun}-${stage}-${iteration}`;
   // #124: a child run dir may exist before its manifest (a parallel sibling's start is
   // still in flight) — any existing run dir counts as taken.
   for (let n = 2; fs.existsSync(path.join(rootDir, '.forge', 'runs', childId)); n++) {

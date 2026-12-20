@@ -256,3 +256,8 @@ Triggers / finally / retry (#流水线:#39; the behaviour is in `docs/triggers-a
 - A finally node's own failure keeps its own code on its `stage.end` and is listed
   in `run.end.payload.finallyErrors` as `{stage, code}`; the run's status is the
   one the real turn ended with, unchanged.
+
+- `E_TASKS_INPUT` (block, not locatable) — 任务 DAG 节点的 `tasks:` 解析不出数组，或依赖环/未知依赖；节点 failed，不建子 run。
+- `E_TASKS_FAILED` (block, not locatable) — 任务 DAG 里一个或多个任务失败（下游标 `blocked`）；`fix.tasks` 列出它们。
+
+任务 DAG 节点（`type: pipeline` + `tasks:`，见 `docs/sub-pipeline.md`）：
