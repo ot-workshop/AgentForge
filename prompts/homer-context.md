@@ -90,6 +90,9 @@
  - 中止：人对父 run forge abort 时，在跑的子 run 会收到它自己的 abort 请求（同一份
  - 校验：- wait 只接受 blocking / async，其它值是 E_SCHEMA_INVALID；
  - 例子：test/fixtures/pipeline/ 下的 9 个小 flow 是测试用的（parent / child / fail / async / abort /
+ - 任务 DAG 调度：tasks:（#流水线, 2026-12-20 shangxinha「有联系的流水线之间如何规划任务串行调度约束，无关联任务保持并行」）：一个 type: pipeline 节点可以不起一条子流水线，而按一份任务清单起多条：
+  - 校验：- tasks 必须是 "{{…}}" 模板；与 pipeline: / parallel: 互斥；tasks_max 是 1..16 的整数。
+  - run 锁的 stale 清理：.events.lock 的 owner.json 里 pid 已不在本机进程表里（编排进程死了、被 kill、并行子 run 的父崩了），
 
 ## docs/triggers-and-finally.md
 - 触发、收尾与重试（#流水线:#39）：三件，都只作用于节点生命周期，不改"谁来推进"：推进仍然只有编排器。

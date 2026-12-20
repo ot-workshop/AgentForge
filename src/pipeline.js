@@ -1,3 +1,4 @@
+import { checkTasksNode } from './task-dag.js';
 // Sub-pipeline node (#流水线:#36): `type: pipeline` starts a separate run of the
 // flow named by `pipeline:` (a new build in the bk-ci sense, polled by the parent
 // for `wait: blocking`). This module holds the node's own declaration rules; the
@@ -21,8 +22,12 @@ export function checkPipelineNode(node) {
   if (par !== undefined && (!Array.isArray(par) || !par.length || par.some((p) => typeof p !== 'string' || !p.trim()))) {
     problems.push({ action: 'parallel is a non-empty list of flows (flows/<name>.yaml)', field: 'parallel' });
   }
-  if (!Array.isArray(par) || !par.length) {
-    if (typeof node?.pipeline !== 'string' || !node.pipeline.trim()) problems.push({ action: 'a pipeline node names `pipeline: flows/<name>.yaml` (or parallel: [...])', field: 'pipeline' });
+  const hasTasks = node?.tasks !== undefined;
+  if (hasTasks) {
+    // 任务 DAG 调度（tasks: "{{planner.tasks}}"）：与 pipeline/parallel 互斥，字段规则见 task-dag.js
+    problems.push(...checkTasksNode(node));
+  } else if (!Array.isArray(par) || !par.length) {
+    if (typeof node?.pipeline !== 'string' || !node.pipeline.trim()) problems.push({ action: 'a pipeline node names `pipeline: flows/<name>.yaml` (or parallel: [...] or tasks: "{{...}}")', field: 'pipeline' });
   }
   if (node?.run !== undefined) problems.push({ action: 'a pipeline node runs no command; use type script', field: 'run' });
   if (node?.test !== undefined) problems.push({ action: 'a pipeline node has no `test:`; use type judge', field: 'test' });

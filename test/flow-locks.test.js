@@ -9,6 +9,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { acquireFlowLock, flowLockHolders, pidAlive, flowConcurrency } from '../src/flow-locks.js';
+import { acquireRunLock, LOCK_NAME } from '../src/lock.js';
 import { createServer } from '../src/serve.js';
 import { parseYaml } from '../src/yamlish.js';
 
@@ -339,4 +340,18 @@ test('#97 default: a flow that says no concurrency runs 10 at once, and the 11th
     server.closeAllConnections?.();
     server.close();
   }
+});
+
+// 死掉的编排进程留下的 .events.lock 不再永久锁死一个 run（#流水线 12-19 的 stale 锁事故）：
+// owner pid 不在 → 清掉并接管；owner 还活着（本进程）→ 照旧拒绝。
+test('run lock: a stale .events.lock (dead owner pid) is cleared; a live owner still refuses', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-runlock-'));
+  const lockPath = path.join(dir, LOCK_NAME);
+  fs.mkdirSync(lockPath);
+  fs.writeFileSync(path.join(lockPath, 'owner.json'), JSON.stringify({ pid: 2147483646, since: '2026-12-19T00:00:00Z' }));
+  const l1 = acquireRunLock(dir);
+  assert.ok(l1 && fs.existsSync(path.join(lockPath, 'owner.json')));
+  assert.throws(() => acquireRunLock(dir), /locked by another writer/);
+  l1.release();
+  assert.equal(fs.existsSync(lockPath), false);
 });

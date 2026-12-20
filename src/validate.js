@@ -828,7 +828,7 @@ export function validateFlow(flow, opts = {}) {
       // #36: a sub-pipeline node names a child flow; the file itself is judged
       // below (the child flow is validated when the run reaches the node).
       for (const p of checkPipelineNode(n)) errors.push(code('E_SCHEMA_INVALID', { path: `${file}#${n.id}.${p.field}`, ids: [n.id], fix: p }));
-      if (typeof n.pipeline === 'string' && !fs.existsSync(path.join(projectRoot, n.pipeline))) {
+      if (n.tasks === undefined && typeof n.pipeline === 'string' && !fs.existsSync(path.join(projectRoot, n.pipeline))) {
         errors.push(code('E_SUBPIPELINE_NOT_FOUND', { locatable: false, path: `${file}#${n.id}.pipeline`, ids: [n.id], fix: { action: 'the child flow must exist inside this project', pipeline: n.pipeline } }));
       }
       // #124: every flow in a parallel list must exist too
