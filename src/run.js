@@ -1709,7 +1709,10 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
     // that already exists under this stage (even still live = a sibling child of
     // this same parent node) simply takes the next number; only a foreign live run
     // (a different parent's) refuses.
-    const evs = fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')) ? readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events : [];
+    // A sibling may be between mkdir and its first write (or writing its line right
+    // now): a read that fails or a half-written tail is simply "no events yet".
+    let evs = [];
+    try { evs = readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events; } catch { /* being created */ }
     // #124: a sibling child of the SAME parent node (started at the same time by
     // `parallel:`) takes the next number; only a foreign live run refuses. The
     // sibling's lock is not read here — its run.start says who it is.
@@ -1744,10 +1747,14 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
   // `spawnSync` would block the timers that carry the parent's abort down.
   // The child runs in its own process. Both waits keep this loop on its timers (a
   // `spawnSync` here would block the timers that carry the parent's abort down).
+  // out/err are declared at function scope: the #124 retry loop below reuses them.
+  let out = '';
+  let err = '';
   const ok = await new Promise((resolve) => {
+    // this call's own child id: siblings (parallel:/tasks:) advance each other's id
+    const myId = childId;
     const child = spawnRuntime(process.execPath, args, { cwd: rootDir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    let err = '';
+    let settled = false;
     child.stdout.on('data', (c) => (out += c));
     child.stderr.on('data', (c) => (err += c));
     let killed = false;
@@ -1759,25 +1766,47 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
     // Polled on this loop, not an event: a child that took an abort carries its own
     // `run.end{aborted}`, and the parent reads that end rather than the exit code.
     const watch = setInterval(() => {
-      const dir = path.join(rootDir, '.forge', 'runs', childId);
+      const dir = path.join(rootDir, '.forge', 'runs', myId);
       // The child's own end is the answer: a child that took an abort carries
       // `run.end{aborted}`. Until it is there, keep carrying the parent's abort down.
       const file = path.join(dir, 'events.jsonl');
       const a = readAbort(runDir);
       // `cascade: false`: the child carries its own children down itself.
       if (a && !fs.existsSync(path.join(dir, ABORT_FILE))) {
-        try { writeAbortRequest({ rootDir, runId: childId, name: a.name, reason: a.reason || 'parent aborted', cascade: false }); } catch { /* nothing live to stop yet */ }
+        try { writeAbortRequest({ rootDir, runId: myId, name: a.name, reason: a.reason || 'parent aborted', cascade: false }); } catch { /* nothing live to stop yet */ }
       }
       if (!fs.existsSync(file)) return;
       const ended = readEvents(file).events.some((e) => e.type === 'run.end');
       if (!ended) return;
+      settled = true;
       clearTimeout(timer);
       clearInterval(watch);
       resolve({ code: 0, out, err });
     }, 50);
     // The exit is only the fallback: a child killed before it could end has no
     // `run.end`, and the exit code is then the parent's only fact about it.
-    child.on('close', (childCode) => { exited = killed ? null : childCode; });
+    // A child whose orchestrator died (SIGKILL, crash, OOM) never writes its own
+    // `run.end`; the parent must not wait on it forever (a task DAG parent hung
+    // for hours on a dead frontend child). When `close` arrives without `run.end`,
+    // the wait ends.
+    // Exception: a child that REFUSED TO START (the #124 id race — E_EVENTS_LOCKED /
+    // E_RUN_EXISTS / E_INVALID_ARGS on stderr) is NOT stale: the retry loop below
+    // restarts it on the next free id. Report `refused` and let the caller retry.
+    // (`stale` is only for a child that started and then died without finishing.)
+    child.on('close', (childCode) => {
+      exited = killed ? null : childCode;
+      if (settled) return;
+      // give the event log one more read: the child may have ended just before exit
+      const file = path.join(rootDir, '.forge', 'runs', myId, 'events.jsonl');
+      const ended = fs.existsSync(file) && readEvents(file).events.some((e) => e.type === 'run.end');
+      if (!ended) {
+        settled = true;
+        clearTimeout(timer);
+        clearInterval(watch);
+        const refused = exitOf(exited) !== 0 && /already exists|is locked|E_EVENTS_LOCKED|E_INVALID_ARGS|E_RUN_EXISTS|E_RUN_IN_PROGRESS/.test(String(err || ''));
+        resolve({ code: exitOf(exited) || 1, out, err, ...(refused ? { refused: true } : { stale: true }) });
+      }
+    });
     child.on('error', (e) => { err += String(e?.message ?? e); exited = null; });
   });
   let childEvents = fs.existsSync(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')) ? readEvents(path.join(rootDir, '.forge', 'runs', childId, 'events.jsonl')).events : [];
@@ -1787,7 +1816,9 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
   for (let retry = 0; retry < 5; retry++) {
     const endedHere = childEvents.some((e) => e.type === 'run.end');
     if (endedHere) break;
-    const refused = exitOf(ok.code) !== 0 && /already exists|is locked|E_INVALID_ARGS|E_RUN_EXISTS|E_RUN_IN_PROGRESS/.test(String(err || ''));
+    // #124 id race: the wait resolved `refused` (the child exited before starting
+    // because a sibling took the id/lock) — restart on the next free id below.
+    const refused = ok.refused === true;
     if (!refused) break;
     let id = childId;
     let n = 2;
@@ -1812,12 +1843,16 @@ async function runSubPipeline({ node, parentRun, stage, iteration, rootDir, runD
     if (childEvents.some((e) => e.type === 'run.end')) break;
   }
   const end = [...childEvents].reverse().find((e) => e.type === 'run.end');
-  const status = end?.payload?.status ?? (exitOf(ok.code) === 0 ? 'ok' : 'failed');
+  // A child whose orchestrator died left no run.end (`ok.stale`): it is a failed
+  // child, not a hang — report it as E_RUNTIME_STALE so the parent's stage.end
+  // names the reason (and a task DAG can block its dependents).
+  const stale = !end && ok.stale === true;
+  const status = end?.payload?.status ?? (stale ? 'failed' : (exitOf(ok.code) === 0 ? 'ok' : 'failed'));
   // A failed child run names its own failing node: `run.end.payload` may carry a
   // code (aborted, limit) or only `failed`; then the last failed stage.end's code
   // is the child's reason.
   const lastFailedStage = [...childEvents].reverse().find((e) => e.type === 'stage.end' && (e.payload?.status ?? '') !== 'ok');
-  const code = end?.payload?.code ?? (end?.payload?.status && end.payload.status !== 'ok' ? (lastFailedStage?.payload?.error?.code ?? 'E_SUBPIPELINE_FAILED') : (exitOf(ok.code) === 0 ? null : 'E_STAGE_FAILED'));
+  const code = stale ? 'E_RUNTIME_STALE' : (end?.payload?.code ?? (end?.payload?.status && end.payload.status !== 'ok' ? (lastFailedStage?.payload?.error?.code ?? 'E_SUBPIPELINE_FAILED') : (exitOf(ok.code) === 0 ? null : 'E_STAGE_FAILED')));
   const outputs = { sub_pipeline: { run_id: childId, status, ...(code ? { code } : {}) } };
   const failed = status !== 'ok';
   return {
