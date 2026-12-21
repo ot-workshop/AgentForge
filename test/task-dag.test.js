@@ -149,4 +149,13 @@ test('task DAG rerun: --from the tasks node re-resolves {{planner.tasks}} from t
   assert.equal(end.payload.status, 'ok', JSON.stringify(end.payload));
   assert.deepEqual(end.payload.submit.outputs.sub_pipeline.tasks.map((t) => t.id), ['art']);
   assert.ok(ev2.some((e) => e.type === 'stage.end' && e.stage === 'after' && e.payload.status === 'ok'));
+  // a rerun of the rerun keeps the earlier prior steps too (planner ran in rr1, was
+  // a prior step of rr2 — rr3's prior must still carry its `tasks` output)
+  const r3 = runIt(['rerun', '--run', 'rr2', '--from', 'do-domains', '--new-run', 'rr3']);
+  assert.equal(r3.status, 0, r3.stdout + r3.stderr);
+  const ev3 = readEvents(path.join(root, '.forge', 'runs', 'rr3', 'events.jsonl')).events;
+  const end3 = ev3.find((e) => e.type === 'stage.end' && e.stage === 'do-domains');
+  assert.equal(end3.payload.status, 'ok', JSON.stringify(end3.payload));
+  assert.deepEqual(end3.payload.submit.outputs.sub_pipeline.tasks.map((t) => t.id), ['art']);
+  assert.deepEqual(ev3.find((e) => e.type === 'run.start').payload.resumed_from.prior.map((p) => p.stage), ['planner']);
 });

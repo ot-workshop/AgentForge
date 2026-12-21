@@ -2396,6 +2396,12 @@ export function resumePoint(original, fromStage = null) {
   // order, deduplicated by (stage, iteration). They get no events in the new run;
   // their results ride in `resumed_from.prior`, copied from the original submit.
   const prior = [];
+  // A rerun of a rerun keeps the earlier prior steps: the original run's own
+  // `resumed_from.prior` (which never wrote stage.end events in its stream) comes
+  // first, then the steps it did run. Without this a second `rerun --from` lost
+  // every earlier node's outputs ({{planner.tasks}} resolved to nothing).
+  const startEv = events.find((e) => e.type === 'run.start');
+  for (const p of startEv?.payload?.resumed_from?.prior ?? []) prior.push({ ...p });
   for (const ev of events) {
     // A bound stop redoes its last turn as well: that turn is not a prior result then.
     if (ev.seq >= target.seq && !(target.backTo && ev.seq === target.seq && ev.type === 'stage.end')) break;
