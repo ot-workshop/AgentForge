@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { readEvents } from '../src/eventlog.js';
 import { validateFlow } from '../src/validate.js';
 import { planTasks, checkTasksNode } from '../src/task-dag.js';
@@ -158,4 +158,39 @@ test('task DAG rerun: --from the tasks node re-resolves {{planner.tasks}} from t
   assert.equal(end3.payload.status, 'ok', JSON.stringify(end3.payload));
   assert.deepEqual(end3.payload.submit.outputs.sub_pipeline.tasks.map((t) => t.id), ['art']);
   assert.deepEqual(ev3.find((e) => e.type === 'run.start').payload.resumed_from.prior.map((p) => p.stage), ['planner']);
+});
+
+// 子 run 的编排进程在 stage 中途被杀（没写 run.end）：父的 tasks: 节点不能永远等下去，
+// 要判该任务 failed（E_RUNTIME_STALE），其余任务照常，run 收尾。
+test('task DAG: a child orchestrator that dies without run.end fails fast (E_RUNTIME_STALE), no hang', async () => {
+  const root = workspace();
+  // a child flow whose stage kills its own orchestrator process (simulates SIGKILL/OOM)
+  fs.writeFileSync(path.join(root, 'tools', 'die.mjs'), "process.kill(process.ppid, 'SIGKILL'); await new Promise((r) => setTimeout(r, 500));\n");
+  fs.writeFileSync(path.join(root, 'flows', 'dies.yaml'), `id: dies\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n    params:\n      task: { type: string, default: "" }\n  - id: boom\n    type: script\n    run: node $PROJECT/tools/die.mjs\n    outputs:\n      x: { type: json }\nedges:\n  - { from: start, to: boom }\n`);
+  fs.writeFileSync(path.join(root, 'flows', 'plan3.yaml'), `id: plan3\nversion: 1\nentry: start\nnodes:\n  - id: start\n    type: start\n    params:\n      tasks: { type: string, default: "[]" }\n  - id: do-domains\n    type: pipeline\n    tasks: "{{params.tasks}}"\nedges:\n  - { from: start, to: do-domains }\n`);
+  const tasks = [{ id: 'dead', flow: 'flows/dies.yaml', task: 'd' }, { id: 'art', domain: 'art', task: 'art' }];
+  // the parent must be started detached: the dying child kills `process.ppid` (its
+  // own orchestrator), and with spawnSync that is the test process itself — so use
+  // a detached parent and wait for its end by polling the event file.
+  const t0 = Date.now();
+  const p = spawn(process.execPath, [FORGE, 'run', '--run', 'dagdie', '--flow', 'flows/plan3.yaml', '--param', `tasks=${JSON.stringify(tasks)}`], { cwd: root, detached: true, env: { ...process.env, FORGE_ROOT: root, FORGE_FAKE: '1' }, stdio: 'ignore' });
+  const evFile = path.join(root, '.forge', 'runs', 'dagdie', 'events.jsonl');
+  const t1 = Date.now();
+  let done = false;
+  while (Date.now() - t1 < 20000) {
+    if (fs.existsSync(evFile)) {
+      try { if (readEvents(evFile).events.some((e) => e.type === 'run.end')) { done = true; break; } } catch { /* being written */ }
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const ms = Date.now() - t0;
+  try { process.kill(-p.pid, 'SIGKILL'); } catch { /* gone */ }
+  assert.ok(done, 'the run must end on its own, not hang');
+  assert.ok(ms < 15000, `took ${ms}ms`);
+  const evs = readEvents(evFile).events;
+  const end = evs.find((e) => e.type === 'stage.end' && e.stage === 'do-domains');
+  assert.equal(end.payload.status, 'failed');
+  const sp = end.payload.submit.outputs.sub_pipeline;
+  assert.deepEqual(sp.tasks.map((t) => [t.id, t.status]), [['dead', 'failed'], ['art', 'ok']]);
+  assert.equal(sp.tasks[0].code, 'E_RUNTIME_STALE');
 });
